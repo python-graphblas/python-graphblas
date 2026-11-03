@@ -903,7 +903,8 @@ def _array_literal_udt(dtype, value):
         return lookup_dtype(np.dtype((np.uint8, value.shape)))
     # Otherwise a bool array converts as it is (a BOOL array UDT cannot be registered),
     # and bool casts safely into every numeric element.
-    if np_type.names is not None or value.dtype.kind not in "iufc":
+    if np_type.names is not None or value.dtype.kind not in "iufc" or value.size == 0:
+        # An empty array's layout cannot be a UDT, so numpy says why it does not fit.
         return None
     if value.size == 0:
         # Typed by its own shape, an empty array would have size 0, which no UDT has.
