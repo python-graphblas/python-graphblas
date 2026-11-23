@@ -200,6 +200,19 @@ def asarray(obj, /, *, dtype=None, device=None, copy=None, fill_value=None):
         return _from_graphblas(obj, dtype, fill_value)
     if _is_sparse(obj) and (hasattr(obj, "tocoo") or hasattr(obj, "coords")):
         return _from_sparse(obj, dtype, fill_value)
+    if hasattr(obj, "__binsparse__") and hasattr(obj, "__binsparse_descriptor__"):
+        from .sparse import from_binsparse
+
+        out = from_binsparse(obj)
+        if fill_value is not None and not _utils.same_value(fill_value, out._fill):
+            raise ValueError(
+                f"fill_value={fill_value!r} differs from the binsparse array's {out._fill!r}"
+            )
+        if dtype is not None and as_dtype(dtype) != out.dtype:
+            from ._elementwise import cast
+
+            out = cast(out, as_dtype(dtype))
+        return out
     dt = None if dtype is None else as_dtype(dtype)
     if isinstance(obj, (list, tuple)):
         stacked = _stack_arrays(obj)

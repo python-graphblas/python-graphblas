@@ -34,6 +34,7 @@ from . import (
     _sorting,
     _statistical,
     linalg,
+    sparse,
 )
 from ._array import Array
 from ._constants import *  # noqa: F403

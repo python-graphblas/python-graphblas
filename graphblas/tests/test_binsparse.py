@@ -1,0 +1,80 @@
+"""In-memory binsparse interchange (prototype of data-apis/array-api#912): round trips of
+Matrix, Vector and graphblas.array_api Arrays through ``__binsparse__``.
+"""
+
+import numpy as np
+import pytest
+
+import graphblas as gb
+from graphblas.io import _binsparse
+
+from .conftest import autocompute
+
+suitesparse = gb.backend == "suitesparse"
+
+
+def _consistent(obj):
+    d = obj.__binsparse_descriptor__()["binsparse"]
+    arrays = obj.__binsparse__()
+    assert d["data_types"].keys() == arrays.keys()
+    for k, a in arrays.items():
+        if k not in {"values", "fill_value"}:
+            assert d["data_types"][k] == a.dtype.name
+
+
+@pytest.mark.skipif(not suitesparse, reason="SuiteSparse formats")
+@autocompute
+def test_matrix_and_vector_round_trips():
+    rng = np.random.default_rng(0)
+    M = gb.Matrix.from_coo(*rng.integers(0, 50, (2, 40)), rng.normal(size=40), nrows=50, ncols=60,
+                           dup_op=gb.binary.plus)  # fmt: skip
+    Mc = M.dup()
+    Mc.ss.config["format"] = "by_col"
+    cases = {
+        "CSR": M,
+        "CSC": Mc,
+        "DCSR": gb.Matrix.from_coo([0, 10**9], [3, 10**10], [1.0, 2.0], nrows=2**40, ncols=2**40),
+        "DMATR": gb.Matrix.from_dense(np.arange(6.0).reshape(2, 3)),
+    }
+    for fmt, A in cases.items():
+        assert A.__binsparse_descriptor__()["binsparse"]["format"] == fmt
+        _consistent(A)
+        assert gb.io.from_binsparse(A).isequal(A, check_dtype=True)
+    iso = gb.Matrix.from_coo([0, 1, 2], [2, 1, 0], True, nrows=3, ncols=3)
+    assert iso.__binsparse_descriptor__()["binsparse"]["data_types"]["values"] == "iso[bint8]"
+    assert gb.io.from_binsparse(iso).isequal(iso, check_dtype=True)
+    z = gb.Vector.from_coo([1, 5], [1 + 2j, -2.0], size=8)
+    assert z.__binsparse_descriptor__()["binsparse"]["data_types"]["values"] == "complex[float64]"
+    assert gb.io.from_binsparse(z).isequal(z, check_dtype=True)
+    # A consumer may ask for another format
+    want = _binsparse.descriptor(
+        "COOR",
+        (50, 60),
+        M.nvals,
+        {"indices_0": "uint64", "indices_1": "uint64", "values": "float64"},
+    )
+    assert sorted(M.__binsparse__(descriptor=want)) == ["indices_0", "indices_1", "values"]
+    assert gb.io.from_binsparse(M, descriptor=want).isequal(M)
+    with pytest.raises(TypeError, match="cannot write"):
+        M.__binsparse__(descriptor={"binsparse": {**want["binsparse"], "format": "ELL"}})
+
+
+@pytest.mark.skipif(not suitesparse, reason="SuiteSparse formats")
+def test_array_round_trips_keep_the_fill():
+    xp = pytest.importorskip("graphblas.array_api")
+    rng = np.random.default_rng(1)
+    for fill in [0.0, 1.0, np.nan]:
+        a = np.where(rng.random((3, 4, 5)) < 0.3, rng.normal(size=(3, 4, 5)), fill)
+        for x in [xp.asarray(a, fill_value=fill), xp.asarray(a[0], fill_value=fill),
+                  xp.asarray(a[0, 0], fill_value=fill)]:  # fmt: skip
+            _consistent(x)
+            y = xp.sparse.from_binsparse(x)
+            assert y.shape == x.shape
+            assert np.array_equal(y.todense(), x.todense(), equal_nan=True)
+            assert np.array_equal(y.fill_value, x.fill_value, equal_nan=True)
+    x = xp.asarray(np.where(rng.random((4, 6)) < 0.3, 2.0, 1.0), fill_value=1.0)
+    assert x.__binsparse_descriptor__()["binsparse"]["fill"] is True
+    with pytest.raises(ValueError, match="no fill value"):
+        gb.io.from_binsparse(x)
+    with pytest.raises(BufferError):
+        xp.sparse.from_binsparse(x, copy=False)
