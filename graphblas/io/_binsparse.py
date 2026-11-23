@@ -46,7 +46,11 @@ def _decode_values(name, values, nvals):
         values = values.astype(bool)
     elif name.startswith("complex["):
         inner = np.dtype(name[8:-1])
-        values = np.ascontiguousarray(values, inner).view(np.dtype(f"complex{inner.itemsize * 16}"))
+        complex_dtype = np.dtype(f"complex{inner.itemsize * 16}")
+        if values.dtype != complex_dtype:
+            # The spec's interleaved reals; DLPack also carries complex arrays as they are,
+            # which SciPy's and pydata/sparse's prototypes send (their open PRs).
+            values = np.ascontiguousarray(values, inner).view(complex_dtype)
     elif name not in _NAMES:
         raise TypeError(f"binsparse: unsupported data type {name!r}")
     if iso:
@@ -265,6 +269,8 @@ def parse(obj, descriptor=None):
     b = desc["binsparse"]
     if tuple(int(v) for v in b["version"].split(".")) != (0, 1):
         raise TypeError(f"binsparse: unsupported version {b['version']!r}")
+    if b.get("structure", "general") != "general":
+        raise TypeError(f"binsparse: structure {b['structure']!r} is not supported yet")
     shape = tuple(int(n) for n in b["shape"])
     nvals = int(b["number_of_stored_values"])
     types = b["data_types"]

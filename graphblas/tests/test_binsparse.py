@@ -59,6 +59,37 @@ def test_matrix_and_vector_round_trips():
         M.__binsparse__(descriptor={"binsparse": {**want["binsparse"], "format": "ELL"}})
 
 
+class _Exported:
+    """An object that hands out given binsparse arrays, as another library would."""
+
+    def __init__(self, desc, arrays):
+        self.desc, self.arrays = desc, arrays
+
+    def __binsparse_descriptor__(self):
+        return self.desc
+
+    def __binsparse__(self, *, descriptor=None):
+        return self.arrays
+
+
+def test_read_what_other_libraries_send():
+    # complex[float64] as interleaved float64 (the spec) or as complex128 (SciPy's PR sends it)
+    types = {"pointers_to_1": "int32", "indices_1": "int32", "values": "complex[float64]"}
+    desc = _binsparse.descriptor("CSR", (2, 3), 2, types)
+    indptr, indices = np.array([0, 1, 2], np.int32), np.array([1, 0], np.int32)
+    values = np.array([1 + 2j, 3j])
+    expected = gb.Matrix.from_coo([0, 1], [1, 0], values, nrows=2, ncols=3)
+    for vals in [values, values.view(np.float64)]:
+        M = gb.io.from_binsparse(_Exported(desc, {"pointers_to_1": indptr, "indices_1": indices,
+                                                  "values": vals}))  # fmt: skip
+        assert M.isequal(expected, check_dtype=True)
+    # A structure this side does not expand must not be read as a general matrix
+    desc["binsparse"]["structure"] = "symmetric_lower"
+    with pytest.raises(TypeError, match="structure 'symmetric_lower'"):
+        gb.io.from_binsparse(_Exported(desc, {"pointers_to_1": indptr, "indices_1": indices,
+                                              "values": values}))  # fmt: skip
+
+
 @pytest.mark.skipif(not suitesparse, reason="SuiteSparse formats")
 def test_array_round_trips_keep_the_fill():
     xp = pytest.importorskip("graphblas.array_api")
