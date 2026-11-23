@@ -141,8 +141,11 @@ def _matrix_parts(A, fmt=None):
             first, second = ("rows", "cols") if fmt == "coor" else ("cols", "rows")
             arrays = {"indices_0": info[first], "indices_1": info[second]}
             return fmt.upper(), arrays, values, iso
-        # full: every position, in row-major or column-major order
-        return ("DMATR" if fmt == "fullr" else "DMATC"), {}, values, iso
+        # full: every position as one 1-d array, in row-major or column-major order
+        # (SuiteSparse exports a 2-d array, C or Fortran contiguous)
+        if fmt == "fullr":
+            return "DMATR", {}, values.ravel(order="C"), iso
+        return "DMATC", {}, values.ravel(order="F"), iso
     indptr, cols, values = A.to_csr(sort=True)
     return "CSR", {"pointers_to_1": indptr, "indices_1": cols}, values, False
 
@@ -154,6 +157,7 @@ _ARRAYS = {
     "DCSC": ("indices_0", "pointers_to_1", "indices_1"),
     "DMATR": (),
     "DMATC": (),
+    "DMAT": (),
     "CVEC": ("indices_0",),
     "DVEC": (),
 }

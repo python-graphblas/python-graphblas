@@ -18,6 +18,7 @@ def _consistent(obj):
     arrays = obj.__binsparse__()
     assert d["data_types"].keys() == arrays.keys()
     for k, a in arrays.items():
+        assert np.from_dlpack(a).ndim == 1, k  # binsparse arrays are 1-d
         if k not in {"values", "fill_value"}:
             assert d["data_types"][k] == a.dtype.name
 
@@ -35,7 +36,9 @@ def test_matrix_and_vector_round_trips():
         "CSC": Mc,
         "DCSR": gb.Matrix.from_coo([0, 10**9], [3, 10**10], [1.0, 2.0], nrows=2**40, ncols=2**40),
         "DMATR": gb.Matrix.from_dense(np.arange(6.0).reshape(2, 3)),
+        "DMATC": gb.Matrix.from_dense(np.arange(6.0).reshape(2, 3)),
     }
+    cases["DMATC"].ss.config["format"] = "by_col"
     for fmt, A in cases.items():
         assert A.__binsparse_descriptor__()["binsparse"]["format"] == fmt
         _consistent(A)
@@ -57,6 +60,13 @@ def test_matrix_and_vector_round_trips():
     assert gb.io.from_binsparse(M, descriptor=want).isequal(M)
     with pytest.raises(TypeError, match="cannot write"):
         M.__binsparse__(descriptor={"binsparse": {**want["binsparse"], "format": "ELL"}})
+    # Every 2-d format a consumer may ask for, of a full Matrix (the dense ones need it)
+    F = cases["DMATR"]
+    for fmt in ["CSR", "CSC", "DCSR", "DCSC", "DMATR", "DMATC", "DMAT", "COOR", "COOC", "COO"]:
+        names = _binsparse._ARRAYS.get(fmt, ("indices_0", "indices_1"))
+        types = dict.fromkeys(names, "uint64") | {"values": "float64"}
+        want = _binsparse.descriptor(fmt, (2, 3), 6, types)
+        assert gb.io.from_binsparse(F, descriptor=want).isequal(F), fmt
 
 
 class _Exported:
