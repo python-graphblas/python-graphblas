@@ -635,7 +635,7 @@ def _binary_arrays(spec, a, b, op, ct, rdt, fill):
             out = _one_sided(spec, a, b, fa, fb, op, ct, rdt, shape)
             if out is not None:
                 return out
-        _utils.expansion_check(Ta, Tb, shape)
+        _utils.expansion_check(Ta, Tb, shape, spec.name, (a._fill, b._fill))
         expr = Ta.ewise_union(Tb, op, gb_scalar(fa, ct), gb_scalar(fb, ct), allow_expansion=True)
         return _result(expr.new(dtype=gb_dtype(rdt)), fill)
     da, db = a.dtype, b.dtype
@@ -649,7 +649,7 @@ def _binary_arrays(spec, a, b, op, ct, rdt, fill):
             B = Ta.ewise_mult(Tb, binary.second[gb_dtype(db)]).new()
             return _result(_utils.map_values(spec.ufunc, [A, B], rdt), _utils.scalar(e, rdt))
     # numpy over the values: both operands' values on the union of entries, aligned
-    _utils.expansion_check(Ta, Tb, shape)
+    _utils.expansion_check(Ta, Tb, shape, spec.name, (a._fill, b._fill))
     A = Ta.ewise_union(
         Tb, binary.first[gb_dtype(da)], gb_scalar(a._fill, da), gb_scalar(0, da),
         allow_expansion=True,
@@ -820,7 +820,7 @@ def _one_sided(spec, a, b, fa, fb, op, ct, rdt, shape):
         if Ty.nvals == Y.size:
             _utils.mult_expansion_check(Ta, Tb, shape)
             return _result(Ta.ewise_mult(Tb, op).new(dtype=gb_dtype(rdt)), fill)
-        _utils.expansion_check(Ta, Tb, shape)
+        _utils.expansion_check(Ta, Tb, shape, spec.name, (a._fill, b._fill))
         R = Tensor(gb_dtype(rdt), shape)
         fa_s, fb_s = gb_scalar(fa, ct), gb_scalar(fb, ct)
         R(Tx.S) << Ta.ewise_union(Tb, op, fa_s, fb_s, allow_expansion=True)

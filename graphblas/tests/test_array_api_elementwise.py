@@ -599,18 +599,41 @@ def test_broadcast_expansion_is_guarded():
     with gb.config.set(array_api_densify_limit=1000), pytest.raises(xp.DensifyError):
         x + y
     assert_array_equal(x + y, x.todense() + y.todense())
-    # The message counts the entries the union stores: a row with one stored entry added to a
-    # sparse 300 x 300 matrix repeats that entry in all 300 rows. Nothing is dense.
+    # The message says what the union stores, why, and how to keep it sparse: a row with one
+    # stored entry added to a sparse 300 x 300 matrix repeats that entry in all 300 rows
     A = xp.from_coo(([0, 5], [1, 2]), [1.0, 2.0], shape=(300, 300))
     v = xp.from_coo(([7],), [0.5], shape=(300,))
     with (
         gb.config.set(array_api_densify_limit=299),
-        pytest.raises(
-            xp.DensifyError, match=r"to \(300, 300\) would store 300 copies of a broadcast operand"
-        ),
+        pytest.raises(xp.DensifyError) as info,
     ):
         A + v
+    message = str(info.value)
+    assert message.startswith(
+        "add of shapes (300, 300) and (300,) would store 300 copies of the (300,) operand's 1 "
+        "entry, more than the limit of 299. With fills 0.0 and 0.0, the result stores an "
+        "entry wherever either operand does, so each entry of the (300,) operand is repeated "
+        "300 times, along the axes it broadcasts over."
+    )
+    assert "A @ x + xp.vecdot(v, x) gives the values of (A + v) @ x" in message
+    assert message.endswith("to allow it.")
     assert (A + v).nnz == 302
+    # The product form the message suggests gives the same values
+    x = xp.asarray(np.random.default_rng(43).random(300))
+    np.testing.assert_allclose(
+        (A @ x + xp.vecdot(v, x)).todense(), ((A + v) @ x).todense(), rtol=1e-12
+    )
+    # Two operands that both broadcast, and an op with no product form to suggest
+    with (
+        gb.config.set(array_api_densify_limit=1000),
+        pytest.raises(
+            xp.DensifyError,
+            match=r"^pow of shapes \(100, 1\) and \(1, 100\) would store 20000 copies of the "
+            r"broadcast operands' entries, .*fills 0.0 and 1.0, .*repeated along the axes it "
+            r"broadcasts over\. Raise ",
+        ),
+    ):
+        xp.pow(x[:100, None], x[None, :100] + 1)
 
 
 def test_values_mapped_on_every_storage_format():

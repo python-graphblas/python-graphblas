@@ -101,24 +101,55 @@ def differs(values, fill):
     return values != fill
 
 
-def expansion_check(Ta, Tb, shape):
+def expansion_check(Ta, Tb, shape, name=None, fills=None):
     """Raise DensifyError if a union of ``Ta`` and ``Tb`` broadcast to ``shape`` would
     replicate more entries than the limit.
 
     A union replicates each broadcast operand's entries along the axes it broadcasts over.
+    ``name`` and ``fills``, of the function that takes the union, let the error say why, and
+    how to keep such a result sparse.
     """
     if Ta.shape == Tb.shape:
         return
     replicated = 0
+    repeated = []
     for T in (Ta, Tb):
         factor = _broadcast_factor(T.shape, shape)
         if factor > 1:
             replicated += factor * T.nvals
-    check_entries(
-        replicated,
-        f"broadcasting shapes {Ta.shape} and {Tb.shape} to {shape}",
-        "copies of a broadcast operand's entries",
+            repeated.append((T, factor))
+    if replicated <= densify_limit():
+        return
+    if name is None:
+        check_entries(
+            replicated,
+            f"broadcasting shapes {Ta.shape} and {Tb.shape} to {shape}",
+            "copies of a broadcast operand's entries",
+        )
+    if len(repeated) == 1:
+        [(T, factor)] = repeated
+        entries = "1 entry" if T.nvals == 1 else f"{T.nvals} entries"
+        stored = f"copies of the {T.shape} operand's {entries}"
+        repeats = (
+            f"each entry of the {T.shape} operand is repeated {factor} times, along the axes "
+            "it broadcasts over"
+        )
+    else:
+        stored = "copies of the broadcast operands' entries"
+        repeats = "each broadcast operand's entries are repeated along the axes it broadcasts over"
+    fa, fb = (np.asarray(f).item() for f in fills)
+    why = (
+        f"With fills {fa!r} and {fb!r}, the result stores an entry wherever either operand "
+        f"does, so {repeats}."
     )
+    if name in {"add", "subtract"}:
+        sign = "+" if name == "add" else "-"
+        why += (
+            f" When the result only feeds a product, apply the broadcast operand after it: "
+            f"A @ x {sign} xp.vecdot(v, x) gives the values of (A {sign} v) @ x without storing "
+            f"A {sign} v, as for a PageRank's correction for dangling nodes."
+        )
+    check_entries(replicated, f"{name} of shapes {Ta.shape} and {Tb.shape}", stored, why)
 
 
 def mult_expansion_check(Ta, Tb, shape):
@@ -146,13 +177,14 @@ def mult_expansion_check(Ta, Tb, shape):
             check_entries(replicated, what)
 
 
-def check_entries(n, what, stored="entries"):
+def check_entries(n, what, stored="entries", why=None):
     """Raise DensifyError if ``what`` would store ``n`` entries, more than the limit;
-    ``stored`` names them in the message.
+    ``stored`` names them in the message, and ``why``, if given, follows that sentence.
     """
     if n > (limit := densify_limit()):
+        why = "" if why is None else f" {why}"
         raise DensifyError(
-            f"{what} would store {n} {stored}, more than the limit of {limit}. Raise "
+            f"{what} would store {n} {stored}, more than the limit of {limit}.{why} Raise "
             "`graphblas.config` option array_api_densify_limit "
             "(`with gb.config.set(array_api_densify_limit=...)`) to allow it."
         )
