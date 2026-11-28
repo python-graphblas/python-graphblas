@@ -148,8 +148,6 @@ def test_asarray_scipy_sparse():
 
 
 def test_asarray_pydata_sparse():
-    # (separate from the scipy.sparse cases: pydata/sparse needs Numba and scipy does not, so
-    # a run without Numba skips only these)
     sparse = pytest.importorskip("sparse")
     s = sparse.COO.from_numpy(np.array([[1.0, 2.0], [2.0, 3.0]]), fill_value=2.0)
     x = xp.asarray(s)

@@ -91,8 +91,6 @@ def test_scipy_sparse_input_errors():
 
 
 def test_pydata_sparse_input_errors():
-    # (separate from the scipy.sparse cases: pydata/sparse needs Numba and scipy does not, so
-    # a run without Numba skips only these)
     sparse = pytest.importorskip("sparse")
     s = sparse.GCXS.from_numpy(np.array([[1.0, 0.0], [0.0, 3.0]]))
     assert_array_equal(xp.asarray(s), np.array([[1.0, 0.0], [0.0, 3.0]]))
