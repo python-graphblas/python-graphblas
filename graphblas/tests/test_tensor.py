@@ -6,6 +6,7 @@ import operator
 import os
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 import numpy as np
@@ -1683,6 +1684,104 @@ def test_assign_view_of_shared_store(base, target):
         check(C, f(tv), f(tp))
         for S, sv, sp in others:
             check(S, sv, sp)
+
+
+def _race(work, read, n=300):
+    """Run ``work`` n times and ``read`` 4n times in two threads; return what went wrong."""
+    errors = []
+
+    def run(f, k):
+        for _ in range(k):
+            try:
+                if (msg := f()) is not None:
+                    errors.append(msg)
+            except Exception as exc:
+                errors.append(repr(exc))
+
+    prev = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)  # switch threads often, to widen any window
+    try:
+        threads = [
+            threading.Thread(target=run, args=(work, n)),
+            threading.Thread(target=run, args=(read, 4 * n)),
+        ]
+        for th in threads:
+            th.start()
+        for th in threads:
+            th.join()
+    finally:
+        sys.setswitchinterval(prev)
+    return errors
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("case", ["mttkrp factor", "from_matrix(copy=False)", "view", "ss.matrix"])
+def test_other_threads_read_operands_unchanged(case, monkeypatch):
+    """While a Tensor operation runs on the Numba kernels or reads the stored arrays, another
+    thread reading a Matrix the user passed in (an ``mttkrp`` factor, the Matrix of
+    ``from_matrix(copy=False)`` or ``T.ss.matrix``) or another Tensor that shares the store (a
+    view) sees it unchanged. Those operations take the arrays out of their Matrix while they
+    run, so they work on a copy when anything else can see that Matrix.
+    """
+    from graphblas.core import _has_numba, tensor
+
+    if not _has_numba:
+        pytest.skip("the paths that read the stored arrays in place need Numba")
+    monkeypatch.setattr(tensor, "_TTM_KERNEL_MIN_NNZ", 1)
+    monkeypatch.setattr(tensor, "_TTM_ENGINES", ("numba", "products"))
+    monkeypatch.setattr(tensor, "_MTTKRP_KERNEL_MIN_NNZ", 1)
+    rng = np.random.default_rng(97)
+    if case == "mttkrp factor":
+        T, _, _ = random_tensor((30, 40, 50), rng, density=0.05, layout=((0, 1), (2,)))
+        A, B, C = (Matrix.from_dense(rng.random((n, 4))) for n in (30, 40, 50))
+        seen = C
+
+        def work():
+            return T.mttkrp([A, B, C], 0).new()
+
+    elif case == "from_matrix(copy=False)":
+        seen = Matrix.from_coo(*np.nonzero(rng.random((600, 700)) < 0.01), 1.5, nrows=600)
+        assert seen.ss.format == "csr"
+        T = Tensor.from_matrix(seen, copy=False)
+        U = rng.random((700, 3))
+
+        def work():
+            return T.tensordot(U, ([1], [0])).new()  # the Numba TTM, in the stored order
+
+    elif case == "view":
+        T, _, _ = random_tensor((30, 40, 50), rng, density=0.05, layout=((0, 1), (2,)))
+        seen = T.permute_dims((2, 0, 1))
+        assert seen._store is T._store
+        points = tuple(c[:500] for c in T.to_coo()[0])
+
+        def work():
+            return T.vindex[points]  # the Numba lookup
+
+    else:
+        T, _, _ = random_tensor((40, 50, 60, 30), rng, density=0.01, layout=((0, 1, 2), (3,)))
+        seen = T.ss.matrix
+
+        def work():
+            return T[:, :, :, 3:12].new()  # a column range filtered from the stored arrays
+
+    want = work()
+    nvals, total = seen.nvals, seen.reduce_scalar().new().value
+
+    def check_work():
+        got = work()
+        if not got.isequal(want):
+            return f"work: nvals {got.nvals}, expected {want.nvals}"
+        return None
+
+    def read():
+        n, s = seen.nvals, seen.reduce_scalar().new().value
+        if n != nvals or s != total:
+            return f"read: nvals {n}, sum {s}; expected {nvals}, {total}"
+        return None
+
+    errors = _race(check_work, read)
+    assert not errors, f"{len(errors)} failures, first: {errors[:3]}"
+    assert seen.nvals == nvals
 
 
 # --------------------------------------------------------------------------------------------
@@ -5061,6 +5160,7 @@ def test_ttm_udt_paths(monkeypatch, capfd):
 
 _JIT_FAILURE_SCRIPT = """
 import sys
+import threading
 import warnings
 if sys.argv[2] == "nonumba":
     sys.modules["numba"] = None
@@ -5349,6 +5449,7 @@ def test_kernels_take_real_value_types(dtype, monkeypatch):
 
 _JIT_NEW_KERNEL_SCRIPT = """
 import sys
+import threading
 import warnings
 sys.modules["numba"] = None  # (so the UDT engine takes the dense case too)
 import numpy as np
@@ -5602,6 +5703,7 @@ def test_ttm_compacted(monkeypatch):
 
 _KERNEL_CACHE_SCRIPT = """
 import sys
+import threading
 import numpy as np
 import graphblas as gb
 from graphblas import Matrix
@@ -6000,6 +6102,7 @@ def test_mttkrp_without_numba():
     """With Numba blocked, the Tensor imports and MTTKRP runs the GraphBLAS products."""
     script = """
 import sys
+import threading
 sys.modules["numba"] = None
 import numpy as np
 import graphblas as gb

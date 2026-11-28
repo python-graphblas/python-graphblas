@@ -317,9 +317,9 @@ def lookup(t, coords, n):
 def _lookup_numba(t, rows, cols):
     from . import _has_numba
 
-    M = t._M
-    if not _has_numba or M.dtype._is_udt:
+    if not _has_numba or t.dtype._is_udt:
         return None
+    M = _t._unloadable(t, t._M)
     fmt = tl.stored_format(M)
     np_type = M.dtype.np_type
     with tl._Unloaded(M) as cont:
@@ -801,7 +801,8 @@ def _extract_recipe(updater, t, sel, keys):
                                   ["slices: extract", "column range: filter in place"], i,
                                   nvals=M._nvals)  # fmt: skip
             if i == 1:
-                _store(updater, _column_range(M, cidx.start, cidx.stop), shape, layout, fresh=True)
+                sub = _column_range(_t._unloadable(t, M), cidx.start, cidx.stop)
+                _store(updater, sub, shape, layout, fresh=True)
                 return
         elif census.on:
             census.note("extract", "slices: extract")

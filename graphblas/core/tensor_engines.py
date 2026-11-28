@@ -165,7 +165,7 @@ def _ttm_numba(updater, a, b, op, a_axes, b_axes):
     # so (free axes | axis), every free axis in the rows, is always a target)
     _, _, state = tl.plan(a._shape, a._layout.state, targets, a._M._nvals, nthreads)
     layout = Layout.from_state(state)
-    X = _in_layout(a, layout, updater.opts.get("nthreads"))
+    X = _unloadable(a, _in_layout(a, layout, updater.opts.get("nthreads")))
     if tl.stored_format(X) not in {"csr", "hypercsr"}:
         return None
     from . import tensor_numba
@@ -255,6 +255,8 @@ def _mttkrp_expr(self, factors, mode, op):
         raise ValueError(f"mttkrp needs {self.ndim} factors (one per axis); got {len(factors)}")
     others = [a for a in range(self.ndim) if a != mode]
     mats = {a: _as_factor(factors[a], self._shape[a], "mttkrp") for a in others}
+    # Factor Matrices made here (from an ndarray or a Tensor), which nothing else can see
+    own = frozenset(a for a in others if mats[a] is not factors[a])
     ranks = {M._ncols for M in mats.values()}
     if len(ranks) != 1:
         raise DimensionMismatch(f"mttkrp: factors have different ranks {sorted(ranks)}")
@@ -266,7 +268,7 @@ def _mttkrp_expr(self, factors, mode, op):
         "mttkrp",
         _t._mttkrp_recipe,
         [self],
-        (self, mats, mode, R, op),
+        (self, mats, mode, R, op, own),
         dtype=op.return_type,
         shape=(self._shape[mode], R),
         op=op,
@@ -274,13 +276,14 @@ def _mttkrp_expr(self, factors, mode, op):
     )
 
 
-def _mttkrp_numba(x, mats, mode, nthreads, *, layout=None):
+def _mttkrp_numba(x, mats, mode, nthreads, *, layout=None, own=frozenset()):
     """MTTKRP of a tensor of 3 or more axes (of a type in ``_KERNEL_VALUE_TYPES``) with full
     FP64 factors and plus_times[FP64] by a Numba kernel over the stored arrays
     (``tensor_numba``) in ``layout`` (default: as stored), as a Matrix; or None to use the
     GraphBLAS products: no Numba, fewer axes, another type or semiring, sparse factors, an
     empty group, bitmap / full storage, per-thread buffers too large for this layout, or a
-    mode far longer than the data.
+    mode far longer than the data. A factor whose axis is not in ``own`` (a Matrix the caller
+    passed in) is copied, not read in place (``_factor_array``).
     """
     if not _t._has_numba or x.ndim < 3 or x._M._nvals < max(_t._MTTKRP_KERNEL_MIN_NNZ, 1):
         return None
@@ -296,7 +299,7 @@ def _mttkrp_numba(x, mats, mode, nthreads, *, layout=None):
         # longer than the entries (a hypersparse output) takes the products, sized by the
         # entries (a mode of 2^40 at R = 3 would need 24 TiB)
         return None
-    X = _in_layout(x, layout, nthreads)
+    X = _unloadable(x, _in_layout(x, layout, nthreads))
     if tl.stored_format(X) not in {"csr", "hypercsr"}:
         return None
     from . import tensor_numba
@@ -308,7 +311,7 @@ def _mttkrp_numba(x, mats, mode, nthreads, *, layout=None):
         views = {}
         for ax, M in mats.items():
             if (arr := views.get(id(M))) is None:
-                arr = views[id(M)] = _factor_array(M, stack)
+                arr = views[id(M)] = _factor_array(M, stack, view=ax in own)
             F[ax] = arr
         Fs = [F[ax] if ax != mode else np.empty((0, R)) for ax in order]
         cont = stack.enter_context(tl._Unloaded(X))
@@ -339,12 +342,13 @@ def _mttkrp_numba(x, mats, mode, nthreads, *, layout=None):
     )  # fmt: skip
 
 
-def _factor_array(M, stack):
-    """A full FP64 factor as an (n x R) array: a view of its values through the Container
-    while ``stack`` is open (Enron's 244268 x 64 factor is 125 MB to copy), else a copy.
+def _factor_array(M, stack, *, view):
+    """A full FP64 factor as an (n x R) array: with ``view``, a view of its values through the
+    Container while ``stack`` is open (Enron's 244268 x 64 factor is 125 MB to copy), else a
+    copy. Only a Matrix nothing else can see may be viewed: unloaded, it reads as empty.
     """
     nrows, ncols = M._nrows, M._ncols  # (M reads as empty while unloaded)
-    if tl.stored_format(M) == "fullr" and not M.ss.is_iso and nrows * ncols > 0:
+    if view and tl.stored_format(M) == "fullr" and not M.ss.is_iso and nrows * ncols > 0:
         cont = stack.enter_context(tl._Unloaded(M))
         x = stack.enter_context(tl._VectorArray(cont.x, np.float64))
         return x.array.reshape(nrows, ncols)  # (a full Matrix holds nrows * ncols values)
@@ -419,7 +423,7 @@ def _krp_embedding(F, R):
     return tl.from_coo(j * R + r, r, v, F.dtype, F._nrows * R, R)
 
 
-def _mttkrp_recipe(updater, x, mats, mode, R, op):
+def _mttkrp_recipe(updater, x, mats, mode, R, op, own=frozenset()):
     if x._M._nvals == 0 or any(F._nvals == 0 for F in mats.values()):
         # Every term needs an entry of each, so an operand with no entries gives no entries.
         # SuiteSparse's product can return entries over a dimension of size 0 (see
@@ -439,7 +443,8 @@ def _mttkrp_recipe(updater, x, mats, mode, R, op):
         for a in range(x.ndim):
             if a != mode:
                 terms.append(letters[a] + letters[-1])
-                tensors.append(Tensor.from_matrix(mats[a], copy=False))
+                # (a factor Matrix the caller passed in is copied, so the einsum never unloads it)
+                tensors.append(Tensor.from_matrix(mats[a], copy=a not in own))
         output = letters[mode] + letters[-1]
         if census.on:
             census.note("mttkrp", f"einsum, {grouping}", nvals=x._M._nvals, ndim=x.ndim)
@@ -450,7 +455,8 @@ def _mttkrp_recipe(updater, x, mats, mode, R, op):
     numba_kernel = kernel and "numba" in _t._MTTKRP_ENGINES
     if (
         numba_kernel
-        and (T := _t._mttkrp_numba(x, mats, mode, nthreads or _nthreads(updater))) is not None
+        and (T := _t._mttkrp_numba(x, mats, mode, nthreads or _nthreads(updater), own=own))
+        is not None
     ):
         # In the stored layout: no relayout
         if census.on:
@@ -462,7 +468,7 @@ def _mttkrp_recipe(updater, x, mats, mode, R, op):
     order = _mttkrp_order(x, mode, R, _nthreads(updater), products=False)
     if numba_kernel:
         dst = tl.as_layout(((mode, *order[:-1]), (order[-1],)), x._shape)
-        T = _t._mttkrp_numba(x, mats, mode, nthreads or _nthreads(updater), layout=dst)
+        T = _t._mttkrp_numba(x, mats, mode, nthreads or _nthreads(updater), layout=dst, own=own)
         if T is not None:
             # Relayout, then the kernel that owns its output rows
             if census.on:
@@ -521,6 +527,7 @@ from .tensor import (  # noqa: E402
     _refuse_positional,
     _sampled_nonempty_rows,
     _store,
+    _unloadable,
 )
 
 # isort: on

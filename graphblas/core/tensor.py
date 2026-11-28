@@ -2187,6 +2187,19 @@ def _in_layout(t, layout, nthreads):
     return tl.relayout(t._M, t._shape, t._layout, layout, nthreads=nthreads)[0]
 
 
+def _unloadable(t, M):
+    """``M``, or a copy of it if it is ``t``'s stored Matrix and anything else can see that
+    Matrix: another Tensor sharing the store, or a Matrix handed out (``to_matrix(copy=False)``,
+    ``ss.matrix``, ``from_matrix(copy=False)``). For a caller that unloads ``M`` into a
+    Container while it works: until it is loaded back, ``M`` is empty to every other reader,
+    in other threads too.
+    """
+    copy = M is t._M and t._shared()
+    if census.on:
+        census.note("unload", "copy: shared" if copy else "in place")
+    return M.dup() if copy else M
+
+
 # The default split puts as many axes in the rows as the data fills. A row group indexes only
 # its nonempty rows (h), so selectors and expansions over it scale with the data, while a
 # column group costs per position (NELL-2's (0|1,2) has a column group of 2.6e8 positions).
