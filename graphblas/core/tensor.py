@@ -957,6 +957,18 @@ class Tensor(BaseType):
             raise ValueError(f"to_scalar needs a 0-d Tensor; this one has shape {self._shape}")
         return self._M[0, 0].new()
 
+    def __reduce__(self):
+        # The stored Matrix pickles itself, as a Matrix does, with the shape and layout
+        rows, cols = self._layout
+        return _tensor_from_pickle, (self._M, self._shape, rows, cols, self._pinned, self.name)
+
+    def __copy__(self):
+        # Not through __reduce__, which would share the Matrix outside the copy-on-write
+        return self.dup(name=self.name)
+
+    def __deepcopy__(self, memo):
+        return self.dup(name=self.name)
+
     def dup(self, dtype=None, *, layout=None, clear=False, name=None):
         """Return a copy, optionally with another dtype or layout, or empty (``clear=True``).
 
@@ -1582,6 +1594,13 @@ _INFIX = {
     "pow": ("pow", "mult"),
 }
 _COMPARISONS = ("eq", "ne", "lt", "le", "gt", "ge")
+
+
+def _tensor_from_pickle(M, shape, rows, cols, pinned, name):
+    """The Tensor that ``Tensor.__reduce__`` pickled, over its unpickled Matrix."""
+    if not tl.is_by_row(M):
+        M.ss.config["format"] = "by_row"
+    return Tensor._from_M(M, shape, Layout(rows, cols), pinned=pinned, name=name)
 
 
 class TensorExpression(BaseExpression):

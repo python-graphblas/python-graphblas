@@ -1,9 +1,11 @@
+import copy
 import functools
 import gc
 import itertools
 import math
 import operator
 import os
+import pickle
 import subprocess
 import sys
 import threading
@@ -1743,6 +1745,48 @@ def test_a_matrix_handed_out_reaches_only_its_tensor_and_views(source):
         X._check_invariants()
         X[1, 1] = -1.0
     assert M.nvals == 4  # three entries and M[0, 0]: no write above reached M
+
+
+@pytest.mark.parametrize("protocol", range(pickle.HIGHEST_PROTOCOL + 1))
+def test_pickle(protocol):
+    """A Tensor pickles with its values, dtype, shape, layout, pinned flag and name, as a
+    Matrix does; the copy is independent. ``copy.copy`` and ``copy.deepcopy`` give an
+    independent Tensor too (a copy-on-write dup).
+    """
+    rng = np.random.default_rng(6)
+    udt = dtypes.register_anonymous(np.dtype([("tensor_pickle", np.int32)]))
+    cases = [
+        random_tensor((3, 4, 5), rng, layout=((2, 0), (1,)))[0],
+        random_tensor((3, 4), rng, dtype=dtypes.INT8, iso=True)[0],
+        Tensor.from_dense(np.arange(6.0).reshape(6, 1, 1), layout=((0, 1, 2), ())),
+        Tensor(dtypes.FC64, (2, 0, 3)),
+        Tensor.from_coo((), [7], dtypes.UINT64, shape=()),
+        Tensor.from_coo(([0, 2],), np.ones(2, udt.np_type), udt, shape=(4,)),
+        random_tensor((4, 5), rng)[0].T,
+        Tensor(dtypes.BOOL, (2, 3), layout=((1,), (0,)), name="pinned"),
+    ]
+    for T in cases:
+        R = pickle.loads(pickle.dumps(T, protocol=protocol))
+        R._check_invariants()
+        assert (R.dtype, R.shape, R.layout, R._pinned, R.name) == (
+            T.dtype, T.shape, T.layout, T._pinned, T.name
+        )  # fmt: skip
+        # to_coo, not isequal, which needs Numba for a UDT
+        (got_coords, got_values), (coords, values) = R.to_coo(), T.to_coo()
+        for got_axis, axis in zip(got_coords, coords, strict=True):
+            np.testing.assert_array_equal(got_axis, axis)
+        np.testing.assert_array_equal(got_values, values)
+        assert R._M is not T._M
+    T = cases[0]
+    coords, values = T.to_coo()
+    for C in [copy.copy(T), copy.deepcopy(T)]:
+        C._check_invariants()
+        assert C.isequal(T, check_dtype=True)
+        C[0, 0, 0] = -1.0
+        C[2, 3, 4] = -2.0
+        got_coords, got_values = T.to_coo()
+        np.testing.assert_array_equal(np.array(got_coords), np.array(coords))
+        np.testing.assert_array_equal(got_values, values)
 
 
 def test_copy_on_write():
