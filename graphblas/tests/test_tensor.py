@@ -66,10 +66,26 @@ def random_tensor(shape, rng, *, density=0.3, dtype=dtypes.FP64, layout=None, is
     return T, values, present
 
 
+def assert_valid(M):
+    """Assert that SuiteSparse finds every part of ``M`` (a Matrix, or a Tensor's stored
+    Matrix) valid: ``GxB_Matrix_fprint`` checks the whole structure even when it prints
+    nothing. The Numba kernels' arrays go to SuiteSparse unchecked
+    (``tensor_layout.matrix_from_arrays``), so a kernel bug that keeps the values but breaks
+    the structure, such as a listed row with no entries, shows only here.
+    """
+    from graphblas.core import ffi, lib
+
+    if type(M) is Tensor:
+        M = M._M
+    info = lib.GxB_Matrix_fprint(M.gb_obj[0], b"M", lib.GxB_SILENT, ffi.NULL)
+    assert info == lib.GrB_SUCCESS, f"GxB_Matrix_fprint found an invalid Matrix ({info})"
+
+
 def check(T, values, present, *, approx=False):
     """Compare a Tensor with its numpy model, entry by entry."""
     assert type(T) is Tensor
     T._check_invariants()
+    assert_valid(T)
     assert T.shape == values.shape
     assert T.nvals == present.sum()
     coords, vals = T.to_coo()
@@ -4792,6 +4808,7 @@ def test_give_buffer_fallback(monkeypatch):
     assert kept.flags.owndata
     M = tl.matrix_from_arrays(dtypes.FP64, 2, 3, "fullr", x=np.arange(6.0), nvals=6)
     assert M.isequal(Matrix.from_dense(np.arange(6.0).reshape(2, 3)))
+    assert_valid(M)
     rng = np.random.default_rng(82)
     X, xv, xp = random_tensor((6, 7, 8), rng, density=0.05)
     U = rng.random((8, 3))
@@ -4835,6 +4852,7 @@ def test_ttm_numba_free_axes_past_2_60(monkeypatch):
         for r in range(3):
             want[(i, j, r)] = want.get((i, j, r), 0.0) + v * U[k, r]
     assert _as_dict(R) == want
+    assert_valid(R)
 
 
 @pytest.mark.usefixtures("numba_boundscheck")
