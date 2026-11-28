@@ -7,7 +7,7 @@ import numpy as np
 from .. import binary, config, monoid, unary
 from ..core.scalar import Scalar
 from ..core.tensor import Tensor
-from ..core.tensor_ewise import _broadcast_factor
+from ..core.tensor_ewise import _broadcast_factor, _lift_rank, _outer_plan
 from ..dtypes import DataType, lookup_dtype
 
 
@@ -112,15 +112,31 @@ def expansion_check(Ta, Tb, shape):
 
 def mult_expansion_check(Ta, Tb, shape):
     """Raise DensifyError if an intersection (``ewise_mult``) of ``Ta`` and ``Tb`` broadcast
-    to ``shape`` would replicate more entries than the limit.
+    to ``shape`` would store more entries than the limit.
 
-    An intersection replicates entries only when both operands broadcast (an outer product).
+    Only when both operands broadcast. If they share no axis, the Tensor takes one kron of
+    their entries, which stores nnz(a) * nnz(b) of them; otherwise it replicates the cheaper
+    operand, as the Tensor's own guard counts (``tensor_ewise._check_expansion``).
     """
     fa = _broadcast_factor(Ta.shape, shape)
     fb = _broadcast_factor(Tb.shape, shape)
     if fa > 1 and fb > 1:
-        replicated = min(fa * Ta.nvals, fb * Tb.nvals)
-        check_dense(replicated, f"an outer product of shapes {Ta.shape} and {Tb.shape}")
+        what = f"an outer product of shapes {Ta.shape} and {Tb.shape}"
+        ndim = len(shape)
+        if _outer_plan(_lift_rank(Ta, ndim), _lift_rank(Tb, ndim), shape) is not None:
+            check_entries(Ta.nvals * Tb.nvals, what)
+        else:
+            check_entries(min(fa * Ta.nvals, fb * Tb.nvals), what)
+
+
+def check_entries(n, what):
+    """Raise DensifyError if ``what`` would store ``n`` entries, more than the limit."""
+    if n > (limit := densify_limit()):
+        raise DensifyError(
+            f"{what} would store {n} entries, more than the limit of {limit}. Raise "
+            "`graphblas.config` option array_api_densify_limit "
+            "(`with gb.config.set(array_api_densify_limit=...)`) to allow it."
+        )
 
 
 def empty_tensor(dtype, shape):

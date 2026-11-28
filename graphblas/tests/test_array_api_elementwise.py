@@ -739,6 +739,29 @@ def test_intersection_of_broadcast_operands_is_guarded():
         assert func(*args).nnz == nnz
 
 
+def test_outer_product_is_limited_by_the_entries_it_stores():
+    # Operands that share no axis make an outer product of nnz(a) * nnz(b) entries, which the
+    # densify limit counts. Replicating either operand along the other's axis would count
+    # 2 * 1000 here, and refused a result of 4 entries.
+    a = xp.from_coo(([1, 7],), [1.0, 2.0], shape=(1000,))
+    b = xp.from_coo(([3, 9],), [3.0, 4.0], shape=(1000,))
+    expected = np.outer(a.todense(), b.todense())
+    for func in [
+        lambda: xp.multiply(a[:, None], b[None, :]),
+        lambda: a[:, None] * b,
+        lambda: xp.linalg.outer(a, b),
+    ]:
+        with gb.config.set(array_api_densify_limit=4):
+            R = func()
+        assert R.nnz == 4
+        assert_array_equal(R, expected)
+        with (
+            gb.config.set(array_api_densify_limit=3),
+            pytest.raises(xp.DensifyError, match="outer product .* would store 4 entries"),
+        ):
+            func()
+
+
 def test_absorbing_fills_intersect():
     # A fill that absorbs the op (inf + y is inf) on both operands: the result is the
     # intersection of their entries, and a broadcast operand is not replicated
