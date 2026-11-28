@@ -774,6 +774,20 @@ def test_outer_product_is_limited_by_the_entries_it_stores():
             func()
 
 
+def test_shared_axis_counts_the_replicated_operand():
+    # Operands that share an axis (the last one here) make no kron: the Tensor replicates the
+    # cheaper operand, 2 entries here, though nnz(a) * nnz(b) is 1. The limit counts the 2.
+    a = xp.from_coo(([3], [0], [1]), [2.0], shape=(100, 1, 4))
+    b = xp.from_coo(([0], [1], [1]), [5.0], shape=(1, 2, 4))
+    with gb.config.set(array_api_densify_limit=2):
+        assert (a * b).nnz == 1
+    with (
+        gb.config.set(array_api_densify_limit=1),
+        pytest.raises(xp.DensifyError, match="would store 2 entries"),
+    ):
+        a * b
+
+
 def test_absorbing_fills_intersect():
     # A fill that absorbs the op (inf + y is inf) on both operands: the result is the
     # intersection of their entries, and a broadcast operand is not replicated
