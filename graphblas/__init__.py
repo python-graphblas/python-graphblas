@@ -116,7 +116,9 @@ _COLLECTIONS = {"Matrix", "Recorder", "Scalar", "Vector", "io", "ss", "viz"}
 # attributes of graphblas only once it has (see _load and core.operator._publish_namespaces).
 _NAMESPACES = {"agg", "binary", "indexbinary", "indexunary", "monoid", "op", "select", "semiring",
                "unary"}  # fmt: skip
-_namespaces_ready = False
+# True once graphblas.core.operator has filled them, which it already has when graphblas is
+# reloaded
+_namespaces_ready = "graphblas.core.operator" in _sys.modules
 
 
 def __getattr__(name):
@@ -381,9 +383,15 @@ class _Module(type(_threading)):
         # module is imported, while the import of graphblas.core.operator that fills it
         # is still running; another thread reading it then would see it half filled. So
         # a namespace becomes an attribute only when core.operator publishes it.
-        if name in _NAMESPACES and not _namespaces_ready:
+        d = self.__dict__  # read with get: a reload, such as IPython's, may have cleared it
+        if name in d.get("_NAMESPACES", ()) and not d.get("_namespaces_ready", True):
             return
         super().__setattr__(name, value)
+
+    def __reduce__(self):
+        # cloudpickle and dill pickle a module by its name, but choose that by the exact
+        # type, which is no longer ModuleType
+        return _import_module, (self.__name__,)
 
 
 _sys.modules[__name__].__class__ = _Module

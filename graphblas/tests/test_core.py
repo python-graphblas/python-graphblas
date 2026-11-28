@@ -173,6 +173,19 @@ def test_index_max():
     assert gb.MAX_SIZE == 2**60  # True for all current backends
 
 
+def test_module_pickles_by_name():
+    """The graphblas module pickles by name, as cloudpickle pickles any importable module.
+
+    Its class is a subclass of ModuleType (see graphblas._Module), and cloudpickle and dill
+    choose their module reducer by the exact type.
+    """
+    import pickle
+
+    assert pickle.loads(pickle.dumps(gb)) is gb
+    cloudpickle = pytest.importorskip("cloudpickle")
+    assert cloudpickle.loads(cloudpickle.dumps(gb)) is gb
+
+
 _FIRST_USE_SCRIPT = """
 import threading
 import graphblas as gb
