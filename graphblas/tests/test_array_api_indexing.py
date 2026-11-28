@@ -141,19 +141,26 @@ def test_setitem(case):
     assert_array_equal(y, expected)
 
 
-@pytest.mark.parametrize("key", [slice(0, 1), "index array"])
+@pytest.mark.parametrize("key", ["slice", "index array", "boolean mask", "two index arrays"])
 def test_setitem_drops_cached_facts(key):
-    # A write clears what the Array has cached about its stored values: after x[0] = inf,
+    # A write clears what the Array has cached about its stored values: after x[0, 0] = inf,
     # x * y has numpy's NaN (inf * 0) at y's unstored zeros, though the first x * y cached
-    # that x was finite. A stale "finite" would make the product skip those positions.
-    x = xp.asarray([1.0, 2.0, 3.0, 4.0])
-    y = xp.asarray([0.0, 5.0, 0.0, 6.0])
-    assert_array_equal(x * y, np.array([0.0, 10.0, 0.0, 24.0]))
+    # that x was finite. A stale "finite" would make the product skip those positions. A
+    # slice and one index array assign a region; a mask and two index arrays scatter.
+    x = xp.asarray([[1.0, 2.0], [3.0, 4.0]])
+    y = xp.asarray([[0.0, 5.0], [0.0, 6.0]])
+    assert_array_equal(x * y, np.array([[0.0, 10.0], [0.0, 24.0]]))
     assert x._facts.get("finite") is True
-    x[xp.asarray([0]) if key == "index array" else key] = np.inf
+    keys = {
+        "slice": (slice(0, 1), slice(0, 1)),
+        "index array": (xp.asarray([0]), slice(0, 1)),
+        "boolean mask": xp.asarray(np.array([[True, False], [False, False]])),
+        "two index arrays": (xp.asarray([0]), xp.asarray([0])),
+    }
+    x[keys[key]] = np.inf
     with np.errstate(invalid="ignore"):
         expected = x.todense() * y.todense()
-    assert np.isnan(expected[0])
+    assert np.isnan(expected[0, 0])
     assert_array_equal(x * y, expected)
 
 
