@@ -3951,6 +3951,28 @@ def test_select_with_a_thunk_of_another_type_matches_matrix(dtype, values, thunk
             assert got.to_matrix().isequal(want, check_dtype=True), (op, thunk)
 
 
+@pytest.mark.parametrize("name", ["any", "all"])
+@pytest.mark.parametrize("ndim", [1, 2, 3])
+def test_any_all_over_no_axes_of_a_tensor_stored_n_by_1(name, ndim):
+    """``any`` and ``all`` cast to BOOL; over no axes, of a Tensor stored as one column (every
+    axis in the rows), the result is stored by row as every Tensor is, so ``to_coo`` comes
+    back in C order.
+    """
+    rng = np.random.default_rng(4)
+    shape = (2, 3, 2)[:ndim]
+    X = (rng.integers(-2, 3, shape) * (rng.random(shape) < 0.6)).astype(np.int8)
+    T = Tensor.from_dense(X, missing_value=0, layout=(tuple(range(ndim)), ()))
+    assert T._M.shape[1] == 1
+    R = getattr(T, name)(axis=()).new()
+    R._check_invariants()
+    coords, values = R.to_coo()
+    want = np.nonzero(X)
+    for got_axis, want_axis in zip(coords, want, strict=True):
+        np.testing.assert_array_equal(got_axis, want_axis)
+    np.testing.assert_array_equal(values, X[want] != 0)
+    assert R.dtype == dtypes.BOOL
+
+
 def test_select_and_apply_take_a_0d_tensor():
     # a full reduction is a 0-d Tensor, which serves as the scalar operand
     X = Tensor.from_coo(([0, 1, 1], [0, 0, 1], [1, 2, 0]), [1.0, 5.0, 3.0], shape=(2, 2, 3))

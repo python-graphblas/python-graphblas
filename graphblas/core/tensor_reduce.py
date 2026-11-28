@@ -216,7 +216,10 @@ def _reduce_recipe(updater, a, op, axes, keepdims, cast):
     shape, layout = a._shape, a._layout
     M = a._M
     if cast is not None and M.dtype != cast:
-        M = M.dup(cast)
+        # Matrix.dup would hold an n x 1 Matrix by column, as SuiteSparse holds a Vector
+        D = tl.new_matrix(cast, M._nrows, M._ncols)
+        D << M
+        M = D
     elif not axes:
         _store(updater, M, shape, layout, share=a)
         return
