@@ -173,6 +173,73 @@ def test_index_max():
     assert gb.MAX_SIZE == 2**60  # True for all current backends
 
 
+_FIRST_USE_SCRIPT = """
+import threading
+import graphblas as gb
+
+uses = {
+    "binary": lambda: gb.binary.plus["INT64"],
+    "semiring": lambda: gb.semiring.plus_times["INT64"],
+    "monoid": lambda: gb.monoid.plus["INT64"],
+    "unary": lambda: __import__("graphblas").unary.abs["INT64"],
+    "select": lambda: gb.select.tril,
+    "agg": lambda: gb.agg.sum,
+    "op": lambda: gb.op.plus,
+    "indexunary": lambda: gb.indexunary.rowindex,
+    "Matrix": lambda: gb.Matrix(int, 2, 2),
+    "Vector": lambda: gb.Vector(int, 2),
+    "Scalar": lambda: gb.Scalar.from_value(1),
+    "dtypes": lambda: gb.dtypes.INT64,
+    "exceptions": lambda: gb.exceptions.DimensionMismatch,
+}
+names = list(uses) * 3
+barrier = threading.Barrier(len(names))
+errors = []
+
+
+def use(name):
+    barrier.wait()
+    try:
+        uses[name]()
+    except Exception as exc:
+        errors.append(f"{name}: {type(exc).__name__}: {exc}")
+
+
+threads = [threading.Thread(target=use, args=(name,)) for name in names]
+for t in threads:
+    t.start()
+for t in threads:
+    t.join()
+print(errors)
+"""
+
+
+@pytest.mark.slow
+def test_threads_first_use():
+    """Threads that first touch graphblas at once all succeed, in fresh processes.
+
+    This catches GraphBLAS initialized twice, an operator namespace read before the import
+    of graphblas.core.operator has filled it, and _DeadlockError from two threads entering
+    that import cycle through different modules.
+    """
+    import os
+    import subprocess
+    import sys
+
+    env = dict(os.environ, PYTHONPATH=str(pathlib.Path(gb.__file__).parents[1]))
+    for _ in range(3):
+        result = subprocess.run(
+            [sys.executable, "-c", _FIRST_USE_SCRIPT],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            env=env,
+            check=False,
+        )
+        assert result.returncode == 0, result.stderr[-2000:]
+        assert result.stdout.strip() == "[]", result.stdout[-2000:]
+
+
 def test_config_attribute_assignment_raises():
     # Assigning to an option as an attribute raises and names ``config.set``,
     # rather than creating an instance attribute that leaves the option alone
