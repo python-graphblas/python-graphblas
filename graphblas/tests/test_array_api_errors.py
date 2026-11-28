@@ -150,16 +150,15 @@ def test_object_protocol_errors():
 
 
 def test_dlpack_export_past_the_limit_raises_buffererror():
-    # BufferError is the standard's error for an array that cannot be exported, and what a
-    # consumer catches to fall back to another conversion
+    # Past the limit, the export raises an error that is both the namespace's DensifyError
+    # and the standard's BufferError
     x = xp.zeros((10, 10))
     x[1, 2] = 3.0
     with gb.config.set(array_api_densify_limit=10):
-        with pytest.raises(BufferError, match="more than the limit of 10") as info:
-            x.__dlpack__()
-        assert isinstance(info.value.__cause__, xp.DensifyError)
-        with pytest.raises(BufferError, match="limit"):
-            np.from_dlpack(x)
+        for export in [x.__dlpack__, lambda: np.from_dlpack(x)]:
+            with pytest.raises(BufferError, match="more than the limit of 10") as info:
+                export()
+            assert isinstance(info.value, xp.DensifyError)
     np.testing.assert_array_equal(np.from_dlpack(x)[1], [0, 0, 3] + [0] * 7)
 
 
@@ -175,7 +174,7 @@ def test_dlpack_export_is_marked_as_a_copy():
     class Version(ctypes.Structure):
         _fields_ = [("major", ctypes.c_uint32), ("minor", ctypes.c_uint32)]
 
-    class ManagedTensorVersioned(ctypes.Structure):  # (its leading fields)
+    class ManagedTensorVersioned(ctypes.Structure):
         _fields_ = [
             ("version", Version),
             ("manager_ctx", ctypes.c_void_p),
@@ -183,9 +182,8 @@ def test_dlpack_export_is_marked_as_a_copy():
             ("flags", ctypes.c_uint64),
         ]
 
-    get_pointer = ctypes.pythonapi.PyCapsule_GetPointer
-    get_pointer.restype = ctypes.c_void_p
-    get_pointer.argtypes = [ctypes.py_object, ctypes.c_char_p]
+    proto = ctypes.PYFUNCTYPE(ctypes.c_void_p, ctypes.py_object, ctypes.c_char_p)
+    get_pointer = proto(("PyCapsule_GetPointer", ctypes.pythonapi))
     for x in [xp.asarray([1.0, 0.0]), xp.asarray([1.0, 2.0])]:
         capsule = x.__dlpack__(max_version=(1, 0))
         managed = ManagedTensorVersioned.from_address(get_pointer(capsule, b"dltensor_versioned"))

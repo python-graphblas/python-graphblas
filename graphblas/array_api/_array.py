@@ -1,5 +1,6 @@
 """The Array: a Tensor of stored entries plus a fill value for every other position."""
 
+import functools
 import math
 
 import numpy as np
@@ -12,6 +13,52 @@ API_VERSIONS = ("2021.12", "2022.12", "2023.12", "2024.12", "2025.12")
 # MAINT 2026-11-16: ndarray.__dlpack__ accepts max_version and dl_device from NumPy 2.1 on;
 # drop this once that is the minimum
 _NP_DLPACK_KWARGS = np.lib.NumpyVersion(np.__version__) >= "2.1.0"
+
+
+_DLPACK_FLAG_BITMASK_IS_COPIED = 1 << 1
+
+
+@functools.cache
+def _versioned_capsule_struct():
+    """``(get_pointer, ManagedTensorVersioned)`` to reach the fields of a versioned DLPack
+    capsule through ctypes, or None where ``ctypes.pythonapi`` is missing (Pyodide).
+    """
+    try:
+        import ctypes
+
+        pythonapi = ctypes.pythonapi
+    except (ImportError, AttributeError):  # pragma: no cover (Pyodide)
+        return None
+    # A prototype of its own, so that ctypes.pythonapi.PyCapsule_GetPointer is left as it is
+    proto = ctypes.PYFUNCTYPE(ctypes.c_void_p, ctypes.py_object, ctypes.c_char_p)
+    get_pointer = proto(("PyCapsule_GetPointer", pythonapi))
+
+    class Version(ctypes.Structure):
+        _fields_ = [("major", ctypes.c_uint32), ("minor", ctypes.c_uint32)]
+
+    class ManagedTensorVersioned(ctypes.Structure):
+        # The leading fields of DLManagedTensorVersioned in dlpack.h
+        _fields_ = [
+            ("version", Version),
+            ("manager_ctx", ctypes.c_void_p),
+            ("deleter", ctypes.c_void_p),
+            ("flags", ctypes.c_uint64),
+        ]
+
+    return get_pointer, ManagedTensorVersioned
+
+
+def _mark_copied(capsule):
+    """Set ``DLPACK_FLAG_BITMASK_IS_COPIED`` on NumPy's versioned DLPack capsule, in place.
+
+    NumPy sets the flag only when it copies itself, which would copy the dense array a second
+    time. Without ``ctypes.pythonapi`` (Pyodide) the flag stays unset instead.
+    """
+    if (struct := _versioned_capsule_struct()) is None:  # pragma: no cover (Pyodide)
+        return
+    get_pointer, ManagedTensorVersioned = struct
+    managed = ManagedTensorVersioned.from_address(get_pointer(capsule, b"dltensor_versioned"))
+    managed.flags |= _DLPACK_FLAG_BITMASK_IS_COPIED
 
 
 def check_device(device):
@@ -255,23 +302,22 @@ class Array:
         try:
             dense = self.todense()
         except _utils.DensifyError as exc:
-            # BufferError is the standard's error for an array that cannot be exported, and
-            # what a consumer catches to fall back to another conversion
-            raise BufferError(str(exc)) from exc
+            raise _utils.DensifyBufferError(str(exc)) from None
         kwargs = {}
+        versioned = False
         if _NP_DLPACK_KWARGS:
             if max_version is not None:
                 kwargs["max_version"] = max_version
-                if tuple(max_version) >= (1, 0):
-                    # The export is always a copy, and the standard asks a versioned capsule
-                    # to say so (DLPACK_FLAG_BITMASK_IS_COPIED). NumPy sets that flag only
-                    # when it copies itself, so the dense array is copied once more.
-                    kwargs["copy"] = True
+                versioned = tuple(max_version) >= (1, 0)
             if dl_device is not None:
                 kwargs["dl_device"] = dl_device
-        # (An older NumPy exports an unversioned capsule whatever max_version asks for, which
-        # the standard allows: a consumer checks the version it gets. It has no flags.)
-        return dense.__dlpack__(stream=stream, **kwargs)
+        # An older NumPy exports an unversioned capsule whatever max_version asks for, which
+        # the standard allows: a consumer checks the version it gets. That capsule has no flags.
+        capsule = dense.__dlpack__(stream=stream, **kwargs)
+        if versioned:
+            # The export is always a copy, and the standard asks a versioned capsule to say so
+            _mark_copied(capsule)
+        return capsule
 
     def __dlpack_device__(self):
         return np.empty(0).__dlpack_device__()

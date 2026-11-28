@@ -21,6 +21,13 @@ class DensifyError(ValueError):
 DensifyError.__module__ = "graphblas.array_api"  # (its public name, in tracebacks too)
 
 
+class DensifyBufferError(DensifyError, BufferError):
+    """The DensifyError of a DLPack export: also a BufferError, the standard's error for an
+    array that cannot be exported, which a consumer catches to fall back to another
+    conversion.
+    """
+
+
 def densify_limit():
     return config.get("array_api_densify_limit", 10**8)
 
