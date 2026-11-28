@@ -144,6 +144,51 @@ def test_object_protocol_errors():
         xp.astype(x, None)
 
 
+def test_dlpack_export_past_the_limit_raises_buffererror():
+    # BufferError is the standard's error for an array that cannot be exported, and what a
+    # consumer catches to fall back to another conversion
+    x = xp.zeros((10, 10))
+    x[1, 2] = 3.0
+    with gb.config.set(array_api_densify_limit=10):
+        with pytest.raises(BufferError, match="more than the limit of 10") as info:
+            x.__dlpack__()
+        assert isinstance(info.value.__cause__, xp.DensifyError)
+        with pytest.raises(BufferError, match="limit"):
+            np.from_dlpack(x)
+    np.testing.assert_array_equal(np.from_dlpack(x)[1], [0, 0, 3] + [0] * 7)
+
+
+def test_dlpack_export_is_marked_as_a_copy():
+    # The export densifies, so it is always a copy, and a versioned capsule must say so with
+    # DLPACK_FLAG_BITMASK_IS_COPIED (1 << 1)
+    ctypes = pytest.importorskip("ctypes")
+    if not hasattr(ctypes, "pythonapi"):  # pragma: no cover (Pyodide)
+        pytest.skip("needs ctypes.pythonapi")
+    if np.lib.NumpyVersion(np.__version__) < "2.1.0":  # pragma: no cover (old NumPy)
+        pytest.skip("NumPy before 2.1 exports an unversioned capsule, which has no flags")
+
+    class Version(ctypes.Structure):
+        _fields_ = [("major", ctypes.c_uint32), ("minor", ctypes.c_uint32)]
+
+    class ManagedTensorVersioned(ctypes.Structure):  # (its leading fields)
+        _fields_ = [
+            ("version", Version),
+            ("manager_ctx", ctypes.c_void_p),
+            ("deleter", ctypes.c_void_p),
+            ("flags", ctypes.c_uint64),
+        ]
+
+    get_pointer = ctypes.pythonapi.PyCapsule_GetPointer
+    get_pointer.restype = ctypes.c_void_p
+    get_pointer.argtypes = [ctypes.py_object, ctypes.c_char_p]
+    for x in [xp.asarray([1.0, 0.0]), xp.asarray([1.0, 2.0])]:
+        capsule = x.__dlpack__(max_version=(1, 0))
+        managed = ManagedTensorVersioned.from_address(get_pointer(capsule, b"dltensor_versioned"))
+        assert managed.version.major == 1
+        assert managed.flags & (1 << 1)
+        np.testing.assert_array_equal(np.from_dlpack(x), x.todense())
+
+
 def test_clip_mixed_bounds():
     a = np.array([1, 5, 0, 9], np.int16)
     x = make(a, 0)

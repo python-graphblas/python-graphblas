@@ -252,15 +252,26 @@ class Array:
             # Checked here so that every NumPy version raises the standard's BufferError:
             # NumPy 2.1 to 2.4 raise ValueError for a device they cannot export to
             raise BufferError("unsupported device requested")
+        try:
+            dense = self.todense()
+        except _utils.DensifyError as exc:
+            # BufferError is the standard's error for an array that cannot be exported, and
+            # what a consumer catches to fall back to another conversion
+            raise BufferError(str(exc)) from exc
         kwargs = {}
         if _NP_DLPACK_KWARGS:
             if max_version is not None:
                 kwargs["max_version"] = max_version
+                if tuple(max_version) >= (1, 0):
+                    # The export is always a copy, and the standard asks a versioned capsule
+                    # to say so (DLPACK_FLAG_BITMASK_IS_COPIED). NumPy sets that flag only
+                    # when it copies itself, so the dense array is copied once more.
+                    kwargs["copy"] = True
             if dl_device is not None:
                 kwargs["dl_device"] = dl_device
         # (An older NumPy exports an unversioned capsule whatever max_version asks for, which
-        # the standard allows: a consumer checks the version it gets.)
-        return self.todense().__dlpack__(stream=stream, **kwargs)
+        # the standard allows: a consumer checks the version it gets. It has no flags.)
+        return dense.__dlpack__(stream=stream, **kwargs)
 
     def __dlpack_device__(self):
         return np.empty(0).__dlpack_device__()
