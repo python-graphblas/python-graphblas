@@ -1332,8 +1332,8 @@ def test_nonempty_rows_leaves_the_arrays_in_place(monkeypatch):
     Container, so another thread reading the Matrix meanwhile sees all of it.
     """
     H = Matrix.from_coo([0, 7, 2**40], [1, 2, 0], [1.0, 2.0, 3.0], nrows=2**41, ncols=4)
-    H.ss.config["format"] = "by_row"  # (whatever the global format)
-    H[5, 3] = 4.0  # (pending in non-blocking mode)
+    H.ss.config["format"] = "by_row"  # whatever the global format
+    H[5, 3] = 4.0  # pending in non-blocking mode
     unloaded = []
     enter = tl._Unloaded.__enter__
 
@@ -1358,13 +1358,13 @@ def test_row_counts_of_a_matrix_handed_out(fmt, udt, monkeypatch):
     rng = np.random.default_rng(8)
     n = 4000 if fmt == "csr" else 2**40
     rows = rng.choice(min(n, 2**20), 500, replace=False) * (1 if fmt == "csr" else 2**19)
-    rows = np.r_[rows, rows[:50]]  # (a few rows with two entries)
-    keys = np.unique(rows * 30 + rng.integers(0, 30, rows.size))  # (no duplicates)
+    rows = np.r_[rows, rows[:50]]  # a few rows with two entries
+    keys = np.unique(rows * 30 + rng.integers(0, 30, rows.size))  # no duplicates
     rows, cols = keys // 30, keys % 30
     dtype = dtypes.register_anonymous(np.dtype([("handed_out", np.int64)])) if udt else dtypes.FP64
     values = np.ones(rows.size, dtype.np_type) if udt else rng.random(rows.size)
     A = Matrix.from_coo(rows, cols, values, dtype, nrows=n, ncols=30)
-    A.ss.config["format"] = "by_row"  # (whatever the global format)
+    A.ss.config["format"] = "by_row"  # whatever the global format
     A.ss.config["sparsity_control"] = "sparse" if fmt == "csr" else "hypersparse"
     assert A.ss.format == fmt
     own = A.dup()
@@ -1649,7 +1649,7 @@ def test_a_result_does_not_share_a_matrix_operand():
         A[0, 0] = 9.0
         np.testing.assert_array_equal(C.to_dense(fill_value=0), want, err_msg=name)
         C[1, 1] = 5.0
-        assert A.nvals == 4, name  # (the entries above and A[0, 0], not C[1, 1])
+        assert A.nvals == 4, name  # the three entries and A[0, 0], not C[1, 1]
     A = fresh()
     C = Tensor(A.dtype, (3, 4))
     C << Tensor.from_matrix(A, copy=False)

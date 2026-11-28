@@ -390,7 +390,7 @@ def _row_pattern(M):
     """
     if M.dtype._is_udt:
         return None
-    ones = Vector.from_scalar(True, M._ncols, dtype=BOOL)  # (iso: O(1))
+    ones = Vector.from_scalar(True, M._ncols, dtype=BOOL)  # iso, so O(1)
     return M.mxv(ones, _semiring.any_pair[BOOL]).new()
 
 
