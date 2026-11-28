@@ -1327,6 +1327,27 @@ def test_plan_each_matches_plan():
     ]
 
 
+def test_nonempty_rows_leaves_the_arrays_in_place(monkeypatch):
+    """The nonempty rows of a hypersparse Matrix come from a row iterator, not through a
+    Container, so another thread reading the Matrix meanwhile sees all of it.
+    """
+    H = Matrix.from_coo([0, 7, 2**40], [1, 2, 0], [1.0, 2.0, 3.0], nrows=2**41, ncols=4)
+    H.ss.config["format"] = "by_row"  # (whatever the global format)
+    H[5, 3] = 4.0  # (pending in non-blocking mode)
+    unloaded = []
+    enter = tl._Unloaded.__enter__
+
+    def spy_enter(self):
+        unloaded.append(self.M)
+        return enter(self)
+
+    monkeypatch.setattr(tl._Unloaded, "__enter__", spy_enter)
+    assert H.ss.format == "hypercsr"
+    assert tl.nonempty_rows(H) == 4
+    assert tl.count_nonempty_rows(H) == 4
+    assert unloaded == []
+
+
 def test_flip_orientation_and_helpers():
     A = Matrix.from_coo([0, 1, 2], [1, 2, 0], [1.0, 2.0, 3.0], nrows=3, ncols=5)
     for fmt in ["sparse", "hypersparse", "bitmap"]:

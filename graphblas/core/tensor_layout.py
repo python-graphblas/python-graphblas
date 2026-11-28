@@ -352,14 +352,18 @@ def flip_orientation(M):
 
 
 def nonempty_rows(M):
-    """The number of nonempty rows of a hypersparse Matrix (O(1)); ``nrows`` otherwise."""
+    """The number of nonempty rows of a hypersparse Matrix (O(1)); ``nrows`` otherwise. A row
+    iterator reads it, which leaves ``M``'s arrays in place.
+    """
     if stored_format(M) != "hypercsr":
         return M._nrows
-    n = ffi.new("GrB_Index*")
-    with _Unloaded(M) as cont:
-        rc = lib.GrB_Vector_size(n, cont.h)
-    _check(rc, "GrB_Vector_size")
-    return n[0]
+    it = ffi.new("GxB_Iterator*")
+    _check(lib.GxB_Iterator_new(it), "GxB_Iterator_new")
+    try:
+        _check(lib.GxB_rowIterator_attach(it[0], M.gb_obj[0], NULL), "GxB_rowIterator_attach")
+        return lib.GxB_rowIterator_kount(it[0])
+    finally:
+        lib.GxB_Iterator_free(it)
 
 
 def nonempty_row_ids(M):
