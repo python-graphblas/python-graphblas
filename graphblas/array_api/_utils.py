@@ -116,8 +116,8 @@ def expansion_check(Ta, Tb, shape):
             replicated += factor * T.nvals
     check_entries(
         replicated,
-        f"broadcasting shapes {Ta.shape} and {Tb.shape} to {shape}, which repeats a "
-        "broadcast operand's entries along the axes it broadcasts over,",
+        f"broadcasting shapes {Ta.shape} and {Tb.shape} to {shape}",
+        "copies of a broadcast operand's entries",
     )
 
 
@@ -146,11 +146,13 @@ def mult_expansion_check(Ta, Tb, shape):
             check_entries(replicated, what)
 
 
-def check_entries(n, what):
-    """Raise DensifyError if ``what`` would store ``n`` entries, more than the limit."""
+def check_entries(n, what, stored="entries"):
+    """Raise DensifyError if ``what`` would store ``n`` entries, more than the limit;
+    ``stored`` names them in the message.
+    """
     if n > (limit := densify_limit()):
         raise DensifyError(
-            f"{what} would store {n} entries, more than the limit of {limit}. Raise "
+            f"{what} would store {n} {stored}, more than the limit of {limit}. Raise "
             "`graphblas.config` option array_api_densify_limit "
             "(`with gb.config.set(array_api_densify_limit=...)`) to allow it."
         )
