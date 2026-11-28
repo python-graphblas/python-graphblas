@@ -1624,8 +1624,8 @@ def test_shape_ops_small_ndim():
 
 def test_a_result_does_not_share_a_matrix_operand():
     """A result that would share its operand's storage (an einsum that only permutes) gets a
-    copy of a Matrix operand: the caller's Matrix and the result change apart. A Tensor
-    assigned from ``from_matrix(A, copy=False)`` shares A, as documented.
+    copy of a Matrix operand: the caller's Matrix and the result change apart
+    (test_a_matrix_handed_out_reaches_only_its_tensor and views for the other ways in).
     """
 
     def fresh():
@@ -1650,11 +1650,6 @@ def test_a_result_does_not_share_a_matrix_operand():
         np.testing.assert_array_equal(C.to_dense(fill_value=0), want, err_msg=name)
         C[1, 1] = 5.0
         assert A.nvals == 4, name  # the three entries and A[0, 0], not C[1, 1]
-    A = fresh()
-    C = Tensor(A.dtype, (3, 4))
-    C << Tensor.from_matrix(A, copy=False)
-    A[0, 0] = 9.0
-    assert C.to_dense(fill_value=0)[0, 0] == 9.0
 
 
 @pytest.mark.parametrize("change", ["by column", "resized"])
@@ -1669,7 +1664,7 @@ def test_a_matrix_operand_changed_before_compute(spec, change):
     expr = gb.einsum(spec, A)
     if change == "resized":
         A.resize(2, 2)
-        with pytest.raises(DimensionMismatch, match="2 x 2, not 3 x 4"):
+        with pytest.raises(DimensionMismatch, match="2 x 2 now, not 3 x 4"):
             expr.new()
         return
     A[0, 3] = 4.0
@@ -1678,6 +1673,50 @@ def test_a_matrix_operand_changed_before_compute(spec, change):
     R._check_invariants()
     want = A.to_dense(fill_value=0)
     np.testing.assert_array_equal(R.to_dense(fill_value=0), want if spec == "ij->ij" else want.T)
+
+
+@pytest.mark.parametrize(
+    "source", ["from_matrix(copy=False)", "ss.matrix", "to_matrix(copy=False)"]
+)
+def test_a_matrix_handed_out_reaches_only_its_tensor_and_views(source):
+    """A change made through a Matrix handed out reaches its Tensor and that Tensor's views,
+    which share the storage, and nothing made from it later: ``dup()``, ``C << T``, and the
+    results of operations that would share the storage take their own copy, as ``A.T.new()``
+    never tracks ``A``.
+    """
+    rng = np.random.default_rng(14)
+    if source == "from_matrix(copy=False)":
+        M = Matrix.from_coo([0, 1, 2], [1, 0, 2], [1.0, 2.0, 3.0], nrows=3, ncols=4)
+        M.ss.config["format"] = "by_row"
+        T = Tensor.from_matrix(M, copy=False)
+    else:
+        T = Tensor.from_coo(([0, 1, 2], [1, 0, 2]), [1.0, 2.0, 3.0], shape=(3, 4))
+        M = T.ss.matrix if source == "ss.matrix" else T.to_matrix(copy=False)
+        assert M is T._M
+
+    def assign(X):
+        C = Tensor(X.dtype, X.shape)
+        C << X
+        return C
+
+    made = {
+        "dup()": T.dup(),
+        "C << T": assign(T),
+        "C << T.T": assign(T.T),
+        "einsum ij->ij": gb.einsum("ij->ij", T).new(),
+        "einsum ij->ji": gb.einsum("ij->ji", T).new(),
+        "reduce over no axes": T.reduce(monoid.plus, axis=()).new(),
+    }
+    view = T.T
+    before = {name: X.to_dense(fill_value=0) for name, X in made.items()}
+    M[0, 0] = float(rng.integers(5, 9))
+    assert T.to_dense(fill_value=0)[0, 0] == M[0, 0].new().value
+    assert view.to_dense(fill_value=0)[0, 0] == M[0, 0].new().value
+    for name, X in made.items():
+        np.testing.assert_array_equal(X.to_dense(fill_value=0), before[name], err_msg=name)
+        X._check_invariants()
+        X[1, 1] = -1.0
+    assert M.nvals == 4  # three entries and M[0, 0]: no write above reached M
 
 
 def test_copy_on_write():

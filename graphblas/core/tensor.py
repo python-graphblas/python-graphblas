@@ -167,7 +167,7 @@ def _as_tensor(x, within):
     A Matrix stored by row is used without a copy; a Vector, a Matrix stored by column and an
     ndarray are copied once. The operation never takes the arrays out of the caller's Matrix
     (``_unloadable``, ``tensor_layout.handed_out``), so another thread may read it meanwhile,
-    and a result that would share it takes a copy (``_Store.borrowed``).
+    and a result that would share it takes a copy (``Tensor._share``).
     """
     typ = output_type(x)
     if typ is Tensor:
@@ -183,26 +183,25 @@ def _as_tensor(x, within):
             x = x.new()
         if type(x) is Vector:
             return Tensor.from_vector(x)
-        T = Tensor.from_matrix(x, copy=False)
-        T._store.borrowed = T._store.exported
-        return T
+        return Tensor.from_matrix(x, copy=False)
     if typ is np.ndarray:
         return Tensor.from_dense(x)
     return None
 
 
-def _operand_copy(t):
-    """A copy of the Matrix of ``t``, a caller's Matrix operand (``_Store.borrowed``), for a
-    result to store. It is copied as it is when the result is computed, which the caller may
-    have changed since the expression was built: stored by column, the copy is stored by row
+def _exported_copy(t):
+    """A copy of the Matrix of ``t``, whose store was handed out (``_Store.exported``), for a
+    Tensor that would share it (a ``dup()``, a result): the caller holds that Matrix and may
+    change it, and the copy keeps the new Tensor apart. It is copied as it is now, which the
+    caller may have changed since ``t`` was made: stored by column, the copy is stored by row
     again; resized, it no longer fits ``t``, which raises.
     """
     rows, cols = t._layout
     nrows, ncols = tl.prod(t._shape, rows), tl.prod(t._shape, cols)
     if (t._M._nrows, t._M._ncols) != (nrows, ncols):
         raise DimensionMismatch(
-            f"the Matrix operand is {t._M._nrows} x {t._M._ncols}, not {nrows} x {ncols} as "
-            "when the expression was built"
+            f"the shared Matrix is {t._M._nrows} x {t._M._ncols} now, not {nrows} x {ncols} "
+            "as when the Tensor was made"
         )
     M = t._M.dup()
     if not tl.is_by_row(M):
@@ -305,15 +304,13 @@ class _Owners:
 
 class _Store:
     # `exported`: the Matrix was handed out (`to_matrix(copy=False)`, `ss.matrix`,
-    # `from_matrix(copy=False)`), so the next in-place change must copy first.
-    # `borrowed`: the Matrix is a caller's operand, wrapped for one operation (`_as_tensor`):
-    # a result that would share it gets a copy instead.
-    __slots__ = "owners", "exported", "borrowed", "__weakref__"
+    # `from_matrix(copy=False)`, a Matrix operand), so the next in-place change must copy
+    # first, and a Tensor that would share it (a `dup()`, a result) takes a copy instead.
+    __slots__ = "owners", "exported", "__weakref__"
 
     def __init__(self, owner):
         self.owners = _Owners(owner)
         self.exported = False
-        self.borrowed = False
 
 
 class Tensor(BaseType):
@@ -393,8 +390,8 @@ class Tensor(BaseType):
         self._layout = layout
 
     def _share(self, other):
-        if other._store.borrowed:
-            self._set_M(_operand_copy(other), other._layout)
+        if other._store.exported:
+            self._set_M(_exported_copy(other), other._layout)
             return
         if other._store is not self._store:
             self._store.owners.discard(self)
@@ -723,7 +720,8 @@ class Tensor(BaseType):
         """Create a 2-d Tensor from a Matrix (or ``A.T``).
 
         With ``copy=False`` and A stored by row, the Tensor uses A's data without a copy, so
-        changing A changes the Tensor; use it read-only. A Matrix stored by column is always
+        changing A changes the Tensor and its views; use it read-only. Its ``dup()`` and a
+        Tensor assigned from it take their own copy. A Matrix stored by column is always
         copied, without a transpose: the Tensor stores it in layout ``(1|0)``.
         """
         _check_backend()
@@ -963,7 +961,9 @@ class Tensor(BaseType):
         """Return a copy, optionally with another dtype or layout, or empty (``clear=True``).
 
         When the dtype and layout stay the same, the copy shares the data until one of them
-        changes (copy-on-write).
+        changes (copy-on-write), unless the data was handed out (``ss.matrix``,
+        ``to_matrix(copy=False)``, ``from_matrix(copy=False)``): then it is copied, so that a
+        change made through that Matrix does not reach the copy.
         """
         dtype = self.dtype if dtype is None else lookup_dtype(dtype)
         if clear:
@@ -976,9 +976,11 @@ class Tensor(BaseType):
             D = tl.new_matrix(dtype, M._nrows, M._ncols)
             D << M
             M = D
-        if M is self._M:
+        if M is self._M and not self._store.exported:
             T = Tensor._from_M(M, self._shape, lay, name=name, store=self._store)
         else:
+            if M is self._M:
+                M = _exported_copy(self)
             T = Tensor._from_M(M, self._shape, lay, name=name)
         T._pinned = self._pinned if layout is None else True
         return T
@@ -2004,9 +2006,9 @@ class _TensorSS:
     def matrix(self):
         """The stored Matrix itself; use it read-only.
 
-        Changes made through it reach this Tensor and every Tensor that shares its storage
-        (its views, ``dup()``, Tensors assigned from it). The Tensor's own next in-place
-        change copies the data first.
+        Changes made through it reach this Tensor and its views, which share its storage (and
+        a ``dup()`` taken before); a ``dup()`` or a Tensor assigned from it later takes its
+        own copy. The Tensor's own next in-place change copies the data first.
         """
         parent = self._parent
         parent._store.exported = True
