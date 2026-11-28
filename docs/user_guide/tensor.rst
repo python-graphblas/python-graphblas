@@ -421,14 +421,14 @@ sums; only the speed differs.
 Threads
 -------
 
-Do not share a Tensor between threads while an operation runs on it. Another thread that
-uses the same Tensor, a view of it (such as ``T.T``), a copy made with ``T.dup()`` (which
-shares ``T``'s storage until one of them changes), or a Matrix that shares its data
-(``Tensor.from_matrix(A, copy=False)``, ``T.ss.matrix`` or ``T.to_matrix(copy=False)``) can
-find it empty, get a wrong result, or crash. Give each thread its own Tensor built from the
-data, such as ``Tensor.from_coo(*T.to_coo(), shape=T.shape)``. A Matrix or Vector that you
-pass to a Tensor operation, as an operand, a mask or an ``mttkrp`` factor, is not changed,
-so other threads may read it meanwhile.
+Do not share a Tensor between threads while an operation runs on it. Another thread can
+find it empty, get a wrong result, or crash if it uses the same Tensor or anything that shares
+its storage: a view such as ``T.T``, a copy from ``T.dup()``, or a Matrix from
+``Tensor.from_matrix(A, copy=False)``, ``T.ss.matrix`` or ``T.to_matrix(copy=False)``.
+``T.dup()`` shares the storage until one of them changes. Give each thread its own Tensor
+built from the data, such as ``Tensor.from_coo(*T.to_coo(), shape=T.shape)``. A Matrix or
+Vector that you pass to a Tensor operation, as an operand, a mask or an ``mttkrp`` factor, is
+not changed, so other threads may read it meanwhile.
 
 Limits
 ------
