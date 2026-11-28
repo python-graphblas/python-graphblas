@@ -98,11 +98,12 @@ warning, under the same densify limit. Past it, ``np.asarray(x)`` raises ``xp.De
 and ``np.from_dlpack(x)`` raises a ``DensifyError`` that is also a ``BufferError``, the error
 DLPack consumers catch to try another conversion.
 
-Code that converts this way densifies without saying so. ``xr.dot`` of xarray DataArrays that
-wrap Arrays is one case (with xarray 2026.9 and opt_einsum 3.4): opt_einsum computes the
-product with numpy's ``tensordot`` on dense copies, so the result is a numpy array, or
-``xp.DensifyError`` past the limit. ``xp.einsum`` or ``xp.tensordot`` on the underlying Arrays
-(``da.data``) keeps the result sparse.
+Other code converts through numpy too, and densifies the same way. ``xr.dot`` of xarray
+DataArrays that wrap Arrays is one case, as checked with xarray 2026.9 and opt_einsum 3.4 (a
+newer release may behave differently): opt_einsum computes the product with numpy's
+``tensordot`` on dense copies, so the resulting DataArray holds a numpy array, or the call
+raises ``xp.DensifyError`` past the limit. ``xp.einsum`` or ``xp.tensordot`` on the underlying
+Arrays (``da.data``) keeps the result sparse.
 
 Contractions
 ------------
