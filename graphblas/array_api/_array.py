@@ -266,8 +266,8 @@ class Array:
         # the standard allows: a consumer checks the version it gets.
         # The export is always a copy, which the standard asks a versioned capsule to flag
         # (DLPACK_FLAG_BITMASK_IS_COPIED). The flag is left unset: NumPy sets it only when it
-        # copies itself, a second copy of the dense array, and the consumers tried (numpy,
-        # torch, jax) import the same array with the flag or without it.
+        # makes a copy itself, which would copy the dense array a second time; numpy, torch and
+        # jax import the same values either way.
         return dense.__dlpack__(stream=stream, **kwargs)
 
     def __dlpack_device__(self):
