@@ -138,7 +138,7 @@ def _with_layout(cls, M, shape, lay, layout, name):
 
 def _fill_hint(fill):
     """How to import a pydata/sparse array whose fill value is not 0."""
-    if fill != fill:  # (NaN: ``s - s.fill_value`` keeps a NaN fill)
+    if fill != fill:  # NaN: ``s - s.fill_value`` keeps the fill NaN
         return (
             "If the unstored positions are missing data, build the Tensor from the stored "
             'entries alone: ``c = s.asformat("coo")`` and '

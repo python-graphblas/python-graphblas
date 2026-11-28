@@ -6434,8 +6434,10 @@ def test_from_dense_nan_missing_value(dtype):
         if layout is not None:
             assert T.layout == layout
             assert T.layout_pinned
-    for nan in [float("nan"), np.float32("nan"), complex("nan")]:
-        assert Tensor.from_dense(x, missing_value=nan).nvals == present.sum()
+    nans = [float("nan"), np.float32("nan"), complex("nan"), np.array(np.nan)]
+    nans.append(Scalar.from_value(np.nan))
+    for nan in nans:
+        assert Tensor.from_dense(x, missing_value=nan).nvals == present.sum(), repr(nan)
     to = dtypes.FC32 if np.dtype(dtype).kind == "c" else dtypes.FP32
     T = Tensor.from_dense(x, missing_value=np.nan, dtype=to)
     assert T.dtype == to
