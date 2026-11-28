@@ -83,6 +83,11 @@ array. The positions these do not store get the fill. Going back:
 - ``x.tensor`` returns the stored entries as a :class:`~graphblas.Tensor`;
 - ``x.to_scipy_sparse(format)`` returns a scipy.sparse array, for a fill of 0.
 
+``np.asarray(x)`` and ``np.from_dlpack(x)`` also return a dense numpy array, without a
+warning, under the same densify limit. Past it, ``np.asarray(x)`` raises ``xp.DensifyError``,
+and ``np.from_dlpack(x)`` raises a ``DensifyError`` that is also a ``BufferError``, the error
+DLPack consumers catch to try another conversion.
+
 Contractions
 ------------
 
@@ -101,5 +106,16 @@ A contraction skips the positions an operand with fill 0 does not store, so ``0 
 there is not NaN, unlike numpy. Its result may be computed only when it is first used.
 :ref:`tn_array_api_contractions` gives the rules for other fills, for semirings, and for
 deferred results.
+
+Threads
+-------
+
+Do not share an Array between threads while an operation runs on it, even when every thread
+only reads it. Some operations take an Array's stored data out while they run, so another
+thread that uses it, or an Array or Tensor that shares its data (such as ``x.tensor`` or
+``xp.asarray(x, copy=True)``), can find it empty and get a wrong result. Give each thread its
+own Array built from the entries, such as
+``xp.from_coo(*x.to_coo(), shape=x.shape, fill_value=x.fill_value)``. The Threads section of
+:ref:`the Tensor page <tensor>` says the same of Tensors.
 
 See :ref:`api_array_api` for the extensions' reference.
