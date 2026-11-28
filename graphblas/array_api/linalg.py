@@ -12,14 +12,14 @@ eig, eigh, eigvals, eigvalsh, inv, pinv, qr, slogdet, solve, svd, svdvals, matri
 matrix_norm of order 2, -2 or "nuc", and matrix_power with ``n < 0``.
 """
 
-import math
-from typing import NamedTuple
+import math as _math
+from typing import NamedTuple as _NamedTuple
 
-import numpy as np
+import numpy as _np
 
-from ..core.tensor import Tensor
+from ..core.tensor import Tensor as _Tensor
 from . import _utils
-from ._array import Array
+from ._array import Array as _Array
 from ._linalg import matmul, matrix_transpose, tensordot, vecdot
 
 __all__ = [
@@ -51,34 +51,34 @@ __all__ = [
 ]
 
 
-class EighResult(NamedTuple):
-    eigenvalues: Array
-    eigenvectors: Array
+class EighResult(_NamedTuple):
+    eigenvalues: _Array
+    eigenvectors: _Array
 
 
-class EigResult(NamedTuple):
-    eigenvalues: Array
-    eigenvectors: Array
+class EigResult(_NamedTuple):
+    eigenvalues: _Array
+    eigenvectors: _Array
 
 
-class QRResult(NamedTuple):
-    Q: Array
-    R: Array
+class QRResult(_NamedTuple):
+    Q: _Array
+    R: _Array
 
 
-class SlogdetResult(NamedTuple):
-    sign: Array
-    logabsdet: Array
+class SlogdetResult(_NamedTuple):
+    sign: _Array
+    logabsdet: _Array
 
 
-class SVDResult(NamedTuple):
-    U: Array
-    S: Array
-    Vh: Array
+class SVDResult(_NamedTuple):
+    U: _Array
+    S: _Array
+    Vh: _Array
 
 
 def _check(x, name, ndim=2):
-    if not isinstance(x, Array):
+    if not isinstance(x, _Array):
         raise TypeError(f"{name} needs an Array, not {type(x).__name__}")
     if x.ndim < ndim:
         raise ValueError(f"{name} needs an array of at least {ndim} dimensions")
@@ -88,7 +88,7 @@ def _float(x):
     """``x`` in a floating-point dtype (numpy's linalg computes integers in float64)."""
     from ._elementwise import cast
 
-    return x if x.dtype.kind in "fc" else cast(x, np.dtype(np.float64))
+    return x if x.dtype.kind in "fc" else cast(x, _np.dtype(_np.float64))
 
 
 def _dense_call(name, func, *arrays):
@@ -98,8 +98,8 @@ def _dense_call(name, func, *arrays):
         _utils.check_dense(x.size, f"linalg.{name} (dense algebra)")
     out = func(*[x.todense() for x in arrays])
     if isinstance(out, tuple):
-        return tuple(_from_numpy(np.asarray(o)) for o in out)
-    return _from_numpy(np.asarray(out))
+        return tuple(_from_numpy(_np.asarray(o)) for o in out)
+    return _from_numpy(_np.asarray(out))
 
 
 # Sparse
@@ -112,15 +112,15 @@ def diagonal(x, /, *, offset=0):
     shape = (*x.shape[:-2], length)
     T = x._T()
     if T.nvals == 0 or length == 0:
-        return Array._new(Tensor(T.dtype, shape), x._fill)
+        return _Array._new(_Tensor(T.dtype, shape), x._fill)
     coords, values = T.to_coo(sort=False)
     i, j = coords[-2], coords[-1]
     keep = j - i == offset
     if not keep.any():
-        return Array._new(Tensor(T.dtype, shape), x._fill)
+        return _Array._new(_Tensor(T.dtype, shape), x._fill)
     k = i if offset >= 0 else j
     out = [c[keep] for c in coords[:-2]] + [k[keep]]
-    return Array._new(Tensor.from_coo(out, values[keep], T.dtype, shape=shape), x._fill)
+    return _Array._new(_Tensor.from_coo(out, values[keep], T.dtype, shape=shape), x._fill)
 
 
 def trace(x, /, *, offset=0, dtype=None):
@@ -153,7 +153,7 @@ def cross(x1, x2, /, *, axis=-1):
         raise ValueError(f"cross's axis must be negative and within both arrays, not {axis}")
     if x1.shape[axis] != 3 or x2.shape[axis] != 3:
         raise ValueError("cross needs vectors of size 3 along the axis")
-    np.broadcast_shapes(x1.shape, x2.shape)
+    _np.broadcast_shapes(x1.shape, x2.shape)
 
     def part(x, i):
         return x[(Ellipsis, i) + (slice(None),) * (-1 - axis)]
@@ -178,7 +178,7 @@ def vector_norm(x, /, *, axis=None, keepdims=False, ord=2):  # noqa: A002 (the A
     from ._statistical import min as min_
     from ._statistical import sum as sum_
 
-    if not isinstance(x, Array):
+    if not isinstance(x, _Array):
         raise TypeError(f"vector_norm needs an Array, not {type(x).__name__}")
     a = abs_(_float(x))
     if axis is None and x.ndim:
@@ -187,9 +187,9 @@ def vector_norm(x, /, *, axis=None, keepdims=False, ord=2):  # noqa: A002 (the A
         return sqrt(sum_(square(a), axis=axis, keepdims=keepdims))
     if ord == 1:
         return sum_(a, axis=axis, keepdims=keepdims)
-    if ord == math.inf:
+    if ord == _math.inf:
         return max_(a, axis=axis, keepdims=keepdims)
-    if ord == -math.inf:
+    if ord == -_math.inf:
         return min_(a, axis=axis, keepdims=keepdims)
     if ord == 0:
         from ._elementwise import cast
@@ -214,9 +214,9 @@ def matrix_norm(x, /, *, keepdims=False, ord="fro"):  # noqa: A002 (the Array AP
     elif ord in (1, -1):
         cols = sum_(a, axis=-2)
         out = max_(cols, axis=-1) if ord == 1 else min_(cols, axis=-1)
-    elif ord in (math.inf, -math.inf):
+    elif ord in (_math.inf, -_math.inf):
         rows = sum_(a, axis=-1)
-        out = max_(rows, axis=-1) if ord == math.inf else min_(rows, axis=-1)
+        out = max_(rows, axis=-1) if ord == _math.inf else min_(rows, axis=-1)
     elif ord in (2, -2, "nuc"):
         s = svdvals(x)
         if ord == 2:
@@ -264,73 +264,73 @@ def cholesky(x, /, *, upper=False):
     _check(x, "cholesky")
 
     def func(a):
-        L = np.linalg.cholesky(a)
-        return np.conj(np.swapaxes(L, -1, -2)) if upper else L
+        L = _np.linalg.cholesky(a)
+        return _np.conj(_np.swapaxes(L, -1, -2)) if upper else L
 
     return _dense_call("cholesky", func, _float(x))
 
 
 def det(x, /):
     _check(x, "det")
-    return _dense_call("det", np.linalg.det, _float(x))
+    return _dense_call("det", _np.linalg.det, _float(x))
 
 
 def eigh(x, /):
     _check(x, "eigh")
-    return EighResult(*_dense_call("eigh", lambda a: tuple(np.linalg.eigh(a)), _float(x)))
+    return EighResult(*_dense_call("eigh", lambda a: tuple(_np.linalg.eigh(a)), _float(x)))
 
 
 def eigvalsh(x, /):
     _check(x, "eigvalsh")
-    return _dense_call("eigvalsh", np.linalg.eigvalsh, _float(x))
+    return _dense_call("eigvalsh", _np.linalg.eigvalsh, _float(x))
 
 
 def _complex(a):
     """``a`` in the complex dtype of its precision: the standard's eig and eigvals return complex
     values for real input, where numpy's return real ones when every eigenvalue is real.
     """
-    return a.astype(np.result_type(a.dtype, np.complex64), copy=False)
+    return a.astype(_np.result_type(a.dtype, _np.complex64), copy=False)
 
 
 def eig(x, /):
     _check(x, "eig")
     return EigResult(
-        *_dense_call("eig", lambda a: tuple(map(_complex, np.linalg.eig(a))), _float(x))
+        *_dense_call("eig", lambda a: tuple(map(_complex, _np.linalg.eig(a))), _float(x))
     )
 
 
 def eigvals(x, /):
     _check(x, "eigvals")
-    return _dense_call("eigvals", lambda a: _complex(np.linalg.eigvals(a)), _float(x))
+    return _dense_call("eigvals", lambda a: _complex(_np.linalg.eigvals(a)), _float(x))
 
 
 def inv(x, /):
     _check(x, "inv")
-    return _dense_call("inv", np.linalg.inv, _float(x))
+    return _dense_call("inv", _np.linalg.inv, _float(x))
 
 
 def pinv(x, /, *, rtol=None):
     _check(x, "pinv")
-    if isinstance(rtol, Array):
+    if isinstance(rtol, _Array):
         rtol = rtol.todense()
-    return _dense_call("pinv", lambda a: np.linalg.pinv(a, rtol=rtol), _float(x))
+    return _dense_call("pinv", lambda a: _np.linalg.pinv(a, rtol=rtol), _float(x))
 
 
 def matrix_rank(x, /, *, rtol=None):
     _check(x, "matrix_rank")
-    if isinstance(rtol, Array):
+    if isinstance(rtol, _Array):
         rtol = rtol.todense()
-    return _dense_call("matrix_rank", lambda a: np.linalg.matrix_rank(a, rtol=rtol), _float(x))
+    return _dense_call("matrix_rank", lambda a: _np.linalg.matrix_rank(a, rtol=rtol), _float(x))
 
 
 def qr(x, /, *, mode="reduced"):
     _check(x, "qr")
-    return QRResult(*_dense_call("qr", lambda a: tuple(np.linalg.qr(a, mode=mode)), _float(x)))
+    return QRResult(*_dense_call("qr", lambda a: tuple(_np.linalg.qr(a, mode=mode)), _float(x)))
 
 
 def slogdet(x, /):
     _check(x, "slogdet")
-    return SlogdetResult(*_dense_call("slogdet", lambda a: tuple(np.linalg.slogdet(a)), _float(x)))
+    return SlogdetResult(*_dense_call("slogdet", lambda a: tuple(_np.linalg.slogdet(a)), _float(x)))
 
 
 def solve(x1, x2, /):
@@ -340,8 +340,8 @@ def solve(x1, x2, /):
 
     def func(a, b):
         if b.ndim == 1:  # (the standard's rule: a vector only when x2 is 1-d)
-            return np.linalg.solve(a, b[..., None])[..., 0]
-        return np.linalg.solve(a, b)
+            return _np.linalg.solve(a, b[..., None])[..., 0]
+        return _np.linalg.solve(a, b)
 
     return _dense_call("solve", func, a, b)
 
@@ -349,11 +349,11 @@ def solve(x1, x2, /):
 def svd(x, /, *, full_matrices=True):
     _check(x, "svd")
     out = _dense_call(
-        "svd", lambda a: tuple(np.linalg.svd(a, full_matrices=full_matrices)), _float(x)
+        "svd", lambda a: tuple(_np.linalg.svd(a, full_matrices=full_matrices)), _float(x)
     )
     return SVDResult(*out)
 
 
 def svdvals(x, /):
     _check(x, "svdvals")
-    return _dense_call("svdvals", lambda a: np.linalg.svd(a, compute_uv=False), _float(x))
+    return _dense_call("svdvals", lambda a: _np.linalg.svd(a, compute_uv=False), _float(x))

@@ -48,6 +48,14 @@ MATMUL_SHAPES = [
 ]
 
 
+def test_linalg_shows_only_its_functions_and_result_types():
+    # The module's own imports (numpy, Array, Tensor, ...) are private, so that dir() and tab
+    # completion show the standard's linalg functions and the named tuples they return
+    public = {name for name in dir(xp.linalg) if not name.startswith("_")}
+    results = {"EighResult", "EigResult", "QRResult", "SlogdetResult", "SVDResult"}
+    assert public == set(xp.linalg.__all__) | results
+
+
 @pytest.mark.parametrize("shapes", MATMUL_SHAPES, ids=str)
 def test_matmul(shapes):
     for dtype in [np.float64, np.int64, np.float32, np.complex128, np.uint8, np.bool_]:
