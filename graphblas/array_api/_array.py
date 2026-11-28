@@ -176,7 +176,10 @@ class Array:
         """The stored entries as a ``graphblas.Tensor``, in which an unstored position has no
         entry.
 
-        It is a copy that shares the data until either side changes.
+        It is a copy that shares the data until either side changes. Its stored Matrix,
+        ``x.tensor.ss.matrix``, is that shared data itself, which its docs say to use
+        read-only: a write through it would change ``x`` behind what ``x`` caches about its
+        values.
         """
         return self._T().dup()
 
