@@ -130,6 +130,11 @@ def _nthreads(updater):
     return tl._nthreads() if nthreads is None else nthreads
 
 
+def _is_nan(x):
+    """Whether ``x`` is a float or complex NaN."""
+    return isinstance(x, (float, complex, np.floating, np.complexfloating)) and bool(np.isnan(x))
+
+
 def _is_scalar_like(x):
     return isinstance(x, (bool, int, float, complex, np.generic)) or output_type(x) is Scalar
 
@@ -715,7 +720,8 @@ class Tensor(BaseType):
         """Create a Tensor from a numpy array or array-like.
 
         Every position becomes an entry, except those equal to ``missing_value`` when it is
-        given, as in ``Matrix.from_dense``.
+        given, as in ``Matrix.from_dense``. A NaN ``missing_value`` leaves the NaN positions
+        missing.
         """
         _check_backend()
         values = np.asarray(values)
@@ -726,7 +732,14 @@ class Tensor(BaseType):
             lay = tl.as_layout(layout, shape)
         nrows, ncols = tl.prod(shape, lay.rows), tl.prod(shape, lay.cols)
         arr = np.transpose(values, lay.rows + lay.cols).reshape(nrows, ncols)
-        M = Matrix.from_dense(arr, missing_value, dtype=dtype)  # (stored by row: import_fullr)
+        if not _is_nan(missing_value):
+            M = Matrix.from_dense(arr, missing_value, dtype=dtype)  # (stored by row: import_fullr)
+        elif arr.dtype.kind in "fc":
+            # NaN never equals NaN, so Matrix.from_dense's comparison would keep them all
+            r, c = np.nonzero(~np.isnan(arr))
+            M = tl.from_coo(r, c, arr[r, c], dtype, nrows, ncols)
+        else:
+            M = Matrix.from_dense(arr, dtype=dtype)  # (no value of an integer array is NaN)
         return cls._from_M(M, shape, lay, pinned=layout is not None, name=name)
 
     def __array__(self, dtype=None, *, copy=None):

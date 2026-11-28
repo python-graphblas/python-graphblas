@@ -6409,6 +6409,32 @@ def test_slices_past_2_31_positions():
     assert _as_dict(U[:, [1, 3], :].new()) == {(5, 1, 2): 6.0, (h + 1, 0, 0): 5.0}
 
 
+@pytest.mark.parametrize("dtype", [np.float64, np.float32, np.complex128])
+def test_from_dense_nan_missing_value(dtype):
+    """``from_dense(values, missing_value=np.nan)`` leaves the NaN positions missing, as any
+    other ``missing_value`` leaves its positions; comparing with NaN would keep them, since
+    NaN is never equal to NaN. An integer array keeps every position.
+    """
+    rng = np.random.default_rng(41)
+    x = rng.random((3, 4, 5)).astype(dtype)
+    x[rng.random(x.shape) < 0.4] = np.nan
+    present = ~np.isnan(x)
+    for layout in [None, Layout((2,), (0, 1))]:
+        T = Tensor.from_dense(x, missing_value=np.nan, layout=layout)
+        check(T, np.where(present, x, 0), present)
+        if layout is not None:
+            assert T.layout == layout
+            assert T.layout_pinned
+    for nan in [float("nan"), np.float32("nan"), complex("nan")]:
+        assert Tensor.from_dense(x, missing_value=nan).nvals == present.sum()
+    to = dtypes.FC32 if np.dtype(dtype).kind == "c" else dtypes.FP32
+    T = Tensor.from_dense(x, missing_value=np.nan, dtype=to)
+    assert T.dtype == to
+    assert T.nvals == present.sum()
+    ints = rng.integers(0, 5, (3, 4))
+    assert Tensor.from_dense(ints, missing_value=np.nan).nvals == ints.size
+
+
 def test_dense_and_matrices():
     rng = np.random.default_rng(55)
     d = rng.random((3, 4, 5))
