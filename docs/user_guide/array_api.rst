@@ -71,6 +71,12 @@ An operation that would store more positions densely than
 ``xp.DensifyError`` instead of allocating them. Raise the limit with
 ``graphblas.config.set(array_api_densify_limit=...)``.
 
+A broadcast stays sparse when the fills absorb the operation, as ``inf + x`` is ``inf``.
+Otherwise the result stores an entry wherever either operand does: adding a vector ``v`` with
+fill 0 to a sparse matrix ``A`` stores ``v``'s entries in every row. When that sum only feeds
+a product, ``A @ x + xp.vecdot(v, x)`` gives the values of ``(A + v) @ x`` without storing
+``A + v``.
+
 Converting
 ----------
 
@@ -113,8 +119,8 @@ Threads
 Do not share an Array between threads while an operation runs on it, even when every thread
 only reads it. Some operations take an Array's stored data out while they run, so another
 thread that uses it, or an Array or Tensor that shares its data (such as ``x.tensor`` or
-``xp.asarray(x, copy=True)``), can find it empty and get a wrong result. Give each thread its
-own Array built from the entries, such as
+``xp.asarray(x, copy=True)``), can find it empty, get a wrong result, or crash. Give each
+thread its own Array built from the entries, such as
 ``xp.from_coo(*x.to_coo(), shape=x.shape, fill_value=x.fill_value)``. The Threads section of
 :ref:`the Tensor page <tensor>` says the same of Tensors.
 
