@@ -76,8 +76,10 @@ also does for a sparse matrix ``A`` with fill 0 times or divided by a vector ``v
 ``A * v`` stores only ``A``'s entries when ``v``'s values and fill are finite, and ``A / v``
 when they are neither 0 nor NaN. Otherwise the result stores an entry wherever either
 operand does: adding a vector ``v`` with fill 0 to ``A`` stores ``v``'s entries in every row.
-When that sum only feeds a product, ``A @ x + xp.vecdot(v, x)`` gives the values of
-``(A + v) @ x`` without storing ``A + v``.
+When that sum only feeds a product with a vector ``x``, ``A @ x + xp.vecdot(v, x)`` gives the
+values of ``(A + v) @ x`` without storing ``A + v``, as long as ``A``'s fill is 0 and ``v`` is
+added along ``A``'s rows (``v`` of shape ``(n,)`` or ``(1, n)``); ``A @ x - xp.vecdot(v, x)``
+likewise gives ``(A - v) @ x``. A PageRank can add its correction for dangling nodes this way.
 
 Converting
 ----------
@@ -121,8 +123,8 @@ Threads
 Do not share an Array between threads while an operation runs on it, even when every thread
 only reads it. Some operations take an Array's stored data out while they run, so another
 thread that uses it, or an Array or Tensor that shares its data (such as ``x.tensor`` or
-``xp.asarray(x, copy=True)``), can find it empty, get a wrong result or an error, or crash.
-Give each thread its own Array built from the entries, such as
+``xp.asarray(x, copy=True)``), can find it empty, which gives a wrong result, an error, or a
+crash. Give each thread its own Array built from the entries, such as
 ``xp.from_coo(*x.to_coo(), shape=x.shape, fill_value=x.fill_value)``. The Threads section of
 :ref:`the Tensor page <tensor>` says the same of Tensors.
 
