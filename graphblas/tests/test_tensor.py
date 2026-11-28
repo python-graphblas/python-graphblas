@@ -3920,6 +3920,37 @@ def test_broadcast_guard_counts_an_outer_product():
         assert (A * B).new().nvals == 2
 
 
+@pytest.mark.parametrize(
+    ("dtype", "values", "thunks"),
+    [
+        ("BOOL", [False, True], [-1, 0, 1, 2, 0.5]),
+        ("INT8", [-128, 1, 3, 127], [300, -129, 2.5, -2.5, 127.0]),
+        ("UINT8", [0, 7, 255], [-1, 256, 6.5]),
+        ("UINT64", [0, 5, 2**64 - 1], [2**64 - 1, 2**64, -1, 4.5]),
+        ("INT64", [-(2**63), 0, 2**63 - 1], [2**63, -(2**63) - 1, 0.5]),
+        ("FP32", [-1.5, 0.0, 16777217.0], [16777217, 2**53 + 1, 0.1]),
+    ],
+)
+def test_select_with_a_thunk_of_another_type_matches_matrix(dtype, values, thunks):
+    """``Tensor.select`` keeps the entries ``Matrix.select`` keeps, whatever the type of the
+    thunk: the comparison is in the values' own type, with the thunk adjusted as Matrix does
+    (``_value_select_in_own_type``), not cast to the Tensor's dtype.
+    """
+    A = Matrix.from_coo([0] * len(values), list(range(len(values))), values, dtype,
+                        nrows=1, ncols=len(values))  # fmt: skip
+    T = Tensor.from_matrix(A)
+    for thunk in thunks:
+        for op in ["valueeq", "valuene", "valuelt", "valuele", "valuegt", "valuege"]:
+            try:
+                want = A.select(op, thunk).new()
+            except Exception as exc:  # Matrix refuses it: so must the Tensor
+                with pytest.raises(type(exc)):
+                    T.select(op, thunk).new()
+                continue
+            got = T.select(op, thunk).new()
+            assert got.to_matrix().isequal(want, check_dtype=True), (op, thunk)
+
+
 def test_select_and_apply_take_a_0d_tensor():
     # a full reduction is a 0-d Tensor, which serves as the scalar operand
     X = Tensor.from_coo(([0, 1, 1], [0, 0, 1], [1, 2, 0]), [1.0, 5.0, 3.0], shape=(2, 2, 3))

@@ -1288,14 +1288,16 @@ class Tensor(BaseType):
         as for Matrix (``">"``, ``"valuegt"``). Index-based selectors and user-defined ones
         (which get the indices) raise NotImplementedError. ``thunk`` may be a 0-d Tensor.
         """
-        # Matrix.select resolves the op, strings included; its expression is never computed
-        thunk = _as_scalar_operand(thunk)
-        probe = self._M.select(op, thunk)
+        # Matrix.select resolves the op, strings included, and the thunk: in the values' own
+        # type, adjusted to select the same entries (_value_select_in_own_type). Its expression
+        # is never computed; the recipe runs its op and thunk on the stored Matrix.
+        probe = self._M.select(op, _as_scalar_operand(thunk))
         if not _is_value_op(probe.op):
             raise NotImplementedError(
                 "Tensor.select supports the built-in value selectors (select.value*) only; "
                 "index-based selectors would need logical coordinates"
             )
+        thunk = probe.args[1]
         return TensorExpression(
             "select",
             _select_recipe,
