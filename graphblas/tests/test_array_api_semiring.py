@@ -562,7 +562,8 @@ def test_einsum_with_scalars_and_ones_stays_sparse():
 def test_einsum_with_a_scalar_computes_densely_as_numpy_does():
     """A finite 0-d operand is factored out of a sparse einsum, but when the einsum computes
     densely, numpy gets every operand, so a sum of infinities of both signs comes out as in
-    numpy's einsum.
+    numpy's einsum. With zero fills the 0-d factor keeps the result sparse, storing every
+    value the operand stores, -0.0 included.
     """
     d = np.array([[0.0, 1.0]])
     c = np.array([-np.inf, 0.0])
@@ -571,8 +572,8 @@ def test_einsum_with_a_scalar_computes_densely_as_numpy_does():
         expected = np.einsum("da,,b->db", d, 3.0, c)
     np.testing.assert_array_equal(R.todense(), expected)
     # With zero fills, the 0-d factor still keeps the result sparse: it stores what the
-    # operand stores, -0.0 included, since -0.0 is a value and not the fill 0.0 (so
-    # np.count_nonzero, which counts -0.0 as zero, is not the count)
+    # operand stores, -0.0 included, since -0.0 is a value and not the fill 0.0.
+    # np.count_nonzero counts -0.0 as zero, so it is not the count.
     a = np.array([[0.0, -9.8, -2.4, 2.9], [-2.3, 0.0, 1.6, -3.7], [0.0, 1.6, 0.0, -0.0]])
     X = make(a, 0.0)
     R = xp.einsum("ij,->ij", X, xp.asarray(2.0))
