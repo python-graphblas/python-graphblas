@@ -142,14 +142,30 @@ def expansion_check(Ta, Tb, shape, name=None, fills=None):
         f"With fills {fa!r} and {fb!r}, the result stores an entry wherever either operand "
         f"does, so {repeats}."
     )
-    if name in {"add", "subtract"}:
-        sign = "+" if name == "add" else "-"
-        why += (
-            f" When the result only feeds a product, apply the broadcast operand after it: "
-            f"A @ x {sign} xp.vecdot(v, x) gives the values of (A {sign} v) @ x without storing "
-            f"A {sign} v, as for a PageRank's correction for dangling nodes."
-        )
+    if (hint := _product_hint(name, Ta, Tb, shape, repeated)) is not None:
+        why += f" {hint}"
     check_entries(replicated, f"{name} of shapes {Ta.shape} and {Tb.shape}", stored, why)
+
+
+def _product_hint(name, Ta, Tb, shape, repeated):
+    """How to keep ``A + v`` or ``A - v`` sparse when it only feeds a product ``@ x``, or None
+    where the form below does not give its values: ``A`` must be 2-d and ``v`` a row that
+    broadcasts over it, the second operand for subtract.
+    """
+    if name not in {"add", "subtract"} or len(shape) != 2 or len(repeated) != 1:
+        return None
+    [(v, _)] = repeated
+    A = Tb if v is Ta else Ta
+    if A.shape != shape or v.shape not in {(shape[1],), (1, shape[1])}:
+        return None
+    if name == "subtract" and v is Ta:
+        return None
+    sign = "+" if name == "add" else "-"
+    return (
+        f"When it only feeds a product with a vector x, with A the {A.shape} operand and v the "
+        f"{v.shape} one, A @ x {sign} xp.vecdot(v, x) gives the values of (A {sign} v) @ x "
+        f"without storing A {sign} v, as a PageRank's correction for dangling nodes can be."
+    )
 
 
 def mult_expansion_check(Ta, Tb, shape):

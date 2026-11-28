@@ -618,11 +618,31 @@ def test_broadcast_expansion_is_guarded():
     assert "A @ x + xp.vecdot(v, x) gives the values of (A + v) @ x" in message
     assert message.endswith("to allow it.")
     assert (A + v).nnz == 302
-    # The product form the message suggests gives the same values
+    # The product form the message suggests gives the same values, and it is suggested only
+    # where it holds: a 2-d operand and a row that broadcasts over it, second for subtract
     x = xp.asarray(np.random.default_rng(43).random(300))
     np.testing.assert_allclose(
         (A @ x + xp.vecdot(v, x)).todense(), ((A + v) @ x).todense(), rtol=1e-12
     )
+    row, column = xp.reshape(v, (1, 300)), xp.reshape(v, (300, 1))
+    for func, expected, hint in [
+        (lambda: v + A, lambda: A @ x + xp.vecdot(v, x), "A @ x + xp.vecdot(v, x)"),
+        (lambda: A - v, lambda: A @ x - xp.vecdot(v, x), "A @ x - xp.vecdot(v, x)"),
+        (lambda: A + row, lambda: A @ x + xp.vecdot(row, x), "A @ x + xp.vecdot(v, x)"),
+        (lambda: v - A, None, None),
+        (lambda: A + column, None, None),
+        (lambda: column + row, None, None),
+    ]:
+        with gb.config.set(array_api_densify_limit=299), pytest.raises(xp.DensifyError) as info:
+            func()
+        message = str(info.value)
+        if hint is None:
+            assert "vecdot" not in message
+        else:
+            assert hint in message
+            np.testing.assert_allclose(
+                expected().todense(), (func() @ x).todense(), rtol=1e-12, atol=1e-12
+            )
     # Two operands that both broadcast, and an op with no product form to suggest
     with (
         gb.config.set(array_api_densify_limit=1000),
