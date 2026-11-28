@@ -599,51 +599,29 @@ def test_broadcast_expansion_is_guarded():
     with gb.config.set(array_api_densify_limit=1000), pytest.raises(xp.DensifyError):
         x + y
     assert_array_equal(x + y, x.todense() + y.todense())
-    # The message says what the union stores, why, and how to keep it sparse: a row with one
-    # stored entry added to a sparse 300 x 300 matrix repeats that entry in all 300 rows
+    # The message says what the union stores and why: a row with one stored entry added to a
+    # sparse 300 x 300 matrix repeats that entry in all 300 rows. It suggests no rewrite, since
+    # none is right for every such sum.
     A = xp.from_coo(([0, 5], [1, 2]), [1.0, 2.0], shape=(300, 300))
     v = xp.from_coo(([7],), [0.5], shape=(300,))
-    with (
-        gb.config.set(array_api_densify_limit=299),
-        pytest.raises(xp.DensifyError) as info,
-    ):
-        A + v
-    message = str(info.value)
-    assert message.startswith(
-        "add of shapes (300, 300) and (300,) would store 300 copies of the (300,) operand's 1 "
-        "entry, more than the limit of 299. With fills 0.0 and 0.0, the result stores an "
-        "entry wherever either operand does, so each entry of the (300,) operand is repeated "
-        "300 times, along the axes it broadcasts over."
-    )
-    assert "A @ x + xp.vecdot(v, x) gives the values of (A + v) @ x" in message
-    assert message.endswith("to allow it.")
-    assert (A + v).nnz == 302
-    # The product form the message suggests gives the same values, and it is suggested only
-    # where it holds: a 2-d operand and a row that broadcasts over it, second for subtract
-    x = xp.asarray(np.random.default_rng(43).random(300))
-    np.testing.assert_allclose(
-        (A @ x + xp.vecdot(v, x)).todense(), ((A + v) @ x).todense(), rtol=1e-12
-    )
-    row, column = xp.reshape(v, (1, 300)), xp.reshape(v, (300, 1))
-    for func, expected, hint in [
-        (lambda: v + A, lambda: A @ x + xp.vecdot(v, x), "A @ x + xp.vecdot(v, x)"),
-        (lambda: A - v, lambda: A @ x - xp.vecdot(v, x), "A @ x - xp.vecdot(v, x)"),
-        (lambda: A + row, lambda: A @ x + xp.vecdot(row, x), "A @ x + xp.vecdot(v, x)"),
-        (lambda: v - A, None, None),
-        (lambda: A + column, None, None),
-        (lambda: column + row, None, None),
+    for func, name, shapes in [
+        (lambda: A + v, "add", "(300, 300) and (300,)"),
+        (lambda: v + A, "add", "(300,) and (300, 300)"),
+        (lambda: v - A, "subtract", "(300,) and (300, 300)"),
     ]:
         with gb.config.set(array_api_densify_limit=299), pytest.raises(xp.DensifyError) as info:
             func()
-        message = str(info.value)
-        if hint is None:
-            assert "vecdot" not in message
-        else:
-            assert hint in message
-            np.testing.assert_allclose(
-                expected().todense(), (func() @ x).todense(), rtol=1e-12, atol=1e-12
-            )
-    # Two operands that both broadcast, and an op with no product form to suggest
+        assert str(info.value) == (
+            f"{name} of shapes {shapes} would store 300 copies of the (300,) operand's 1 entry, "
+            "more than the limit of 299. With fills 0.0 and 0.0, the result stores an entry "
+            "wherever either operand does, so each entry of the (300,) operand is repeated 300 "
+            "times, along the axes it broadcasts over. Raise `graphblas.config` option "
+            "array_api_densify_limit (`with gb.config.set(array_api_densify_limit=...)`) to "
+            "allow it."
+        )
+    assert (A + v).nnz == 302
+    # Two operands that both broadcast
+    x = xp.asarray(np.random.default_rng(43).random(300))
     with (
         gb.config.set(array_api_densify_limit=1000),
         pytest.raises(
