@@ -136,7 +136,7 @@ def test_asarray_graphblas_objects():
     assert x.tensor.nvals == 2
 
 
-def test_asarray_scipy_and_pydata_sparse():
+def test_asarray_scipy_sparse():
     sp = pytest.importorskip("scipy.sparse")
     A = sp.csr_array(np.array([[0.0, 1.5], [2.0, 0.0]]))
     assert_array_equal(xp.asarray(A), np.array([[0.0, 1.5], [2.0, 0.0]]))
@@ -145,6 +145,11 @@ def test_asarray_scipy_and_pydata_sparse():
     assert_array_equal(xp.asarray(coo), np.array([[3.0, 0.0], [0.0, 3.0]]))
     assert coo.nnz == 3
     assert not coo.has_canonical_format
+
+
+def test_asarray_pydata_sparse():
+    # (separate from the scipy.sparse cases: pydata/sparse needs Numba and scipy does not, so
+    # a run without Numba skips only these)
     sparse = pytest.importorskip("sparse")
     s = sparse.COO.from_numpy(np.array([[1.0, 2.0], [2.0, 3.0]]), fill_value=2.0)
     x = xp.asarray(s)

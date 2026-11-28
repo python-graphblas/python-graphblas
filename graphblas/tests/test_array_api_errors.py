@@ -70,7 +70,7 @@ def test_creation_errors():
     assert_array_equal(xp.from_coo((), [], (), dtype=xp.int8), np.array(0, np.int8))
 
 
-def test_sparse_input_errors():
+def test_scipy_sparse_input_errors():
     sp = pytest.importorskip("scipy.sparse")
     A = sp.coo_array((np.array([1.0, 2.0]), (np.array([0, 0]), np.array([1, 1]))), shape=(2, 2))
     assert_array_equal(xp.asarray(A), np.array([[0.0, 3.0], [0.0, 0.0]]))  # duplicates summed
@@ -88,6 +88,11 @@ def test_sparse_input_errors():
     assert x.dtype == xp.int16
     assert x.nnz == 2
     assert_array_equal(x, np.eye(2, dtype=np.int16))
+
+
+def test_pydata_sparse_input_errors():
+    # (separate from the scipy.sparse cases: pydata/sparse needs Numba and scipy does not, so
+    # a run without Numba skips only these)
     sparse = pytest.importorskip("sparse")
     s = sparse.GCXS.from_numpy(np.array([[1.0, 0.0], [0.0, 3.0]]))
     assert_array_equal(xp.asarray(s), np.array([[1.0, 0.0], [0.0, 3.0]]))
