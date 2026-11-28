@@ -625,7 +625,12 @@ def _binary_arrays(spec, a, b, op, ct, rdt, fill):
             # broadcast operand only when both broadcast.
             _utils.mult_expansion_check(Ta, Tb, shape)
             R = Ta.ewise_mult(Tb, op).new(dtype=gb_dtype(rdt))
-            return _result(R, _utils.scalar(e, rdt))
+            out = _result(R, _utils.scalar(e, rdt))
+            if ct.kind == "f" and not np.isnan(e):
+                # _absorbing found no NaN in either operand, nor for add the opposite infinity,
+                # so no entry is NaN; recording it spares min and max a pass over the result
+                _utils.note_fact(out, "nan", False)
+            return out
         if spec.name in {"multiply", "divide"} and ct.kind == "f":
             out = _one_sided(spec, a, b, fa, fb, op, ct, rdt, shape)
             if out is not None:

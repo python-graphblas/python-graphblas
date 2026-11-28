@@ -15,6 +15,7 @@ import pytest
 import graphblas as gb
 import graphblas.array_api as xp
 from graphblas import backend
+from graphblas.array_api import _utils
 from graphblas.core.tensor import _has_container as tensor_has_container
 
 if backend != "suitesparse":
@@ -786,6 +787,51 @@ def test_shared_axis_counts_the_replicated_operand():
         pytest.raises(xp.DensifyError, match="would store 2 entries"),
     ):
         a * b
+
+
+def test_absorbing_intersection_records_that_it_stores_no_nan(monkeypatch):
+    # With an infinite fill that absorbs the op (inf + x, maximum with inf), the intersection is
+    # taken only when no operand stores NaN (nor, for add, the opposite infinity), so the result
+    # stores no NaN, and records it: min and max then skip their pass for NaN. A NaN fill also
+    # absorbs, but its intersection can make NaN (inf + -inf), so nothing is recorded there.
+    rng = np.random.default_rng(37)
+    n = 30
+    g = np.where(rng.random((n, n)) < 0.2, rng.random((n, n)) + 1, np.inf)
+    d = np.where(rng.random(n) < 0.6, rng.random(n), np.inf)
+    G, D = make(g, np.inf, rng), make(d, np.inf, rng)
+    scans = []
+    real_tensor_fact = _utils.tensor_fact
+    monkeypatch.setattr(
+        _utils, "tensor_fact", lambda T, name: scans.append(name) or real_tensor_fact(T, name)
+    )
+    for func, nf, reduce, nreduce in [
+        (xp.add, np.add, xp.min, np.min),
+        (xp.maximum, np.maximum, xp.max, np.max),
+    ]:
+        R = func(xp.expand_dims(D, 1), G)
+        assert R._facts == {"nan": False}
+        scans.clear()
+        assert_array_equal(reduce(R, axis=0), nreduce(nf(d[:, None], g), axis=0))
+        assert "nan" not in scans
+    # A write clears it; a view that is written to copies its storage first
+    R = xp.expand_dims(D, 1) + G
+    V = R.mT
+    V[1, 2] = np.nan
+    assert_array_equal(xp.min(R, axis=0), np.min(d[:, None] + g, axis=0))
+    assert_array_equal(xp.min(V, axis=0), np.min(V.todense(), axis=0))
+    assert np.isnan(np.min(V.todense(), axis=0)[2])
+    R[2, 1] = np.nan
+    assert_array_equal(xp.min(R, axis=0), np.min(R.todense(), axis=0))
+    assert np.isnan(np.min(R.todense(), axis=0)[1])
+    # NaN fills: inf + -inf at a position both store is NaN, and min must see it (row 0 is
+    # stored in full, so only that stored NaN makes its minimum NaN)
+    a = xp.asarray([[np.inf, 1.0], [5.0, 2.0]], fill_value=np.nan)
+    b = xp.asarray([[-np.inf, 2.0], [np.nan, 4.0]], fill_value=np.nan)
+    R = a + b
+    assert (R._facts or {}).get("nan") is not False
+    with np.errstate(invalid="ignore"):
+        expected = a.todense() + b.todense()
+    assert_array_equal(xp.min(R, axis=1), np.min(expected, axis=1))
 
 
 def test_absorbing_fills_intersect():

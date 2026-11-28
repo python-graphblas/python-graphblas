@@ -293,6 +293,15 @@ def tensor_fact(T, name):
     return bool(B.reduce_scalar(combine[lookup_dtype(bool)]).new().value)
 
 
+def note_fact(x, name, value):
+    """Record ``fact(x, name)``, which the caller knows from how it made ``x``, without a pass."""
+    if name not in _FACT_SCANS:  # pragma: no cover (safety)
+        raise KeyError(name)
+    if x._facts is None:
+        x._facts = {}
+    x._facts[name] = value
+
+
 def keep_facts(src, dst, names=("finite", "nan", "zero")):
     """Give ``dst`` the facts among ``names`` that ``src`` already knows, for a result whose
     stored values keep them (the ``keeps`` of ``_elementwise._unary``).
