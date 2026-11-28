@@ -141,6 +141,22 @@ def test_setitem(case):
     assert_array_equal(y, expected)
 
 
+@pytest.mark.parametrize("key", [slice(0, 1), "index array"])
+def test_setitem_drops_cached_facts(key):
+    # A write clears what the Array has cached about its stored values: after x[0] = inf,
+    # x * y has numpy's NaN (inf * 0) at y's unstored zeros, though the first x * y cached
+    # that x was finite. A stale "finite" would make the product skip those positions.
+    x = xp.asarray([1.0, 2.0, 3.0, 4.0])
+    y = xp.asarray([0.0, 5.0, 0.0, 6.0])
+    assert_array_equal(x * y, np.array([0.0, 10.0, 0.0, 24.0]))
+    assert x._facts.get("finite") is True
+    x[xp.asarray([0]) if key == "index array" else key] = np.inf
+    with np.errstate(invalid="ignore"):
+        expected = x.todense() * y.todense()
+    assert np.isnan(expected[0])
+    assert_array_equal(x * y, expected)
+
+
 def test_setitem_dtypes_and_errors():
     x = make(np.array([1, 0, 3], np.int8), 0)
     x[0] = 1.9
