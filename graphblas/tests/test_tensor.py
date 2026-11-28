@@ -1809,6 +1809,38 @@ def test_other_threads_read_operands_unchanged(case, monkeypatch):
     assert seen.nvals == nvals
 
 
+def test_dup_and_view_are_read_in_place(monkeypatch):
+    """A dup or a view shares its Tensor's store, and the operations that unload the stored
+    Matrix read it in place, without a copy: only a Matrix that was handed out is copied
+    first. A copy here would cost every deferred product that works on a copy-on-write dup.
+    """
+    from graphblas.core import _has_numba, tensor
+    from graphblas.core import tensor_census as census
+
+    if not _has_numba:
+        pytest.skip("the Numba TTM unloads the stored Matrix")
+    monkeypatch.setattr(tensor, "_TTM_KERNEL_MIN_NNZ", 1)
+    monkeypatch.setattr(tensor, "_TTM_ENGINES", ("numba", "products"))
+    rng = np.random.default_rng(3)
+    T, _, _ = random_tensor((20, 30, 40), rng, density=0.1, layout=((0, 1), (2,)))
+    U = rng.random((40, 3))
+
+    def unloads(X):
+        census.start()
+        try:
+            X.tensordot(U, ([2], [0])).new()
+        finally:
+            records = census.stop()
+        return {r["choice"] for r in records if r["point"] == "unload"}
+
+    for X in [T.dup(), T.permute_dims((0, 1, 2)), T]:
+        assert X._store is T._store
+        assert unloads(X) == {"in place"}
+    M = T.ss.matrix  # hands the stored Matrix out
+    assert unloads(T) == {"copy: handed out"}
+    assert M is T._M
+
+
 # --------------------------------------------------------------------------------------------
 # Expressions, <<, masks, accumulators
 

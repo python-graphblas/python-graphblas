@@ -739,13 +739,13 @@ class Tensor(BaseType):
         nrows, ncols = tl.prod(shape, lay.rows), tl.prod(shape, lay.cols)
         arr = np.transpose(values, lay.rows + lay.cols).reshape(nrows, ncols)
         if not _is_nan(missing_value):
-            M = Matrix.from_dense(arr, missing_value, dtype=dtype)  # by row: import_fullr
+            M = Matrix.from_dense(arr, missing_value, dtype=dtype)  # stored by row, as fullr
         elif arr.dtype.kind in "fc":
             # NaN never equals NaN, so Matrix.from_dense's comparison would keep them all
             r, c = np.nonzero(~np.isnan(arr))
             M = tl.from_coo(r, c, arr[r, c], dtype, nrows, ncols)
         else:
-            M = Matrix.from_dense(arr, dtype=dtype)  # a non-float array holds no NaN
+            M = Matrix.from_dense(arr, dtype=dtype)  # a non-float value cannot be NaN
         return cls._from_M(M, shape, lay, pinned=layout is not None, name=name)
 
     def __array__(self, dtype=None, *, copy=None):
