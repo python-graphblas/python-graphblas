@@ -136,6 +136,17 @@ def _with_layout(cls, M, shape, lay, layout, name):
     return cls._from_M(M, shape, lay, pinned=True, name=name)
 
 
+def _fill_hint(fill):
+    """How to import a pydata/sparse array whose fill value is not 0."""
+    if fill != fill:  # (NaN: ``s - s.fill_value`` keeps a NaN fill)
+        return (
+            "If the unstored positions are missing data, build the Tensor from the stored "
+            'entries alone: ``c = s.asformat("coo")`` and '
+            "``Tensor.from_coo(c.coords, c.data, shape=c.shape)``."
+        )
+    return "Convert ``s - s.fill_value`` (with a fill value of 0) instead."
+
+
 def from_pydata_sparse(cls, s, *, dup_op=None, layout=None, name=None):
     try:
         import sparse
@@ -150,7 +161,7 @@ def from_pydata_sparse(cls, s, *, dup_op=None, layout=None, name=None):
         raise ValueError(
             f"from_pydata_sparse needs a fill value of 0; got {s.fill_value!r}. A Tensor has "
             "no fill value (a missing entry has no value), so another fill value would be "
-            "lost. Convert ``s - s.fill_value`` (with a fill value of 0) instead."
+            f"lost. {_fill_hint(s.fill_value)}"
         )
     dtype = lookup_dtype(s.dtype)
     shape = tuple(int(n) for n in s.shape)

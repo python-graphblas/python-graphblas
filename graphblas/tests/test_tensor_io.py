@@ -469,6 +469,37 @@ def test_pydata_options_and_errors():
     _same_pydata(Tensor.from_pydata_sparse(s[1, 2]).to_pydata_sparse("gcxs"), s[1, 2])
 
 
+@needs_sparse
+@pytest.mark.parametrize("fill", [1.0, np.nan])
+@pytest.mark.parametrize("fmt", ["coo", "gcxs"])
+def test_pydata_fill_value_error_names_a_call_that_works(fill, fmt):
+    """The error for a fill value other than 0 suggests a call that works: ``s - s.fill_value``
+    for a number, and the stored entries through ``from_coo`` for NaN, where subtracting the
+    fill leaves it NaN.
+    """
+    rng = np.random.default_rng(31)
+    shape = (3, 4, 5)
+    coords, vals, present, _ = _model(shape, rng)
+    s = sparse.COO(coords, vals, shape=shape, fill_value=fill)
+    if fmt == "gcxs":
+        s = sparse.GCXS(s, compressed_axes=(0,))
+    with pytest.raises(ValueError, match="fill value of 0") as info:
+        Tensor.from_pydata_sparse(s)
+    msg = str(info.value)
+    if np.isnan(fill):
+        assert "s - s.fill_value" not in msg
+        assert 'c = s.asformat("coo")' in msg
+        assert "Tensor.from_coo(c.coords, c.data, shape=c.shape)" in msg
+        c = s.asformat("coo")
+        T = Tensor.from_coo(c.coords, c.data, shape=c.shape)
+        assert T.nvals == present.sum()
+        np.testing.assert_array_equal(T.to_dense(fill_value=fill), s.todense())
+    else:
+        assert "s - s.fill_value" in msg
+        T = Tensor.from_pydata_sparse(s - s.fill_value)
+        np.testing.assert_allclose(T.to_dense(fill_value=0) + fill, s.todense())
+
+
 @pytest.mark.parametrize("shape", SHAPES[1:], ids=str)
 @pytest.mark.parametrize("dtype", DTYPES, ids=lambda d: np.dtype(d).name)
 def test_scipy_round_trip(shape, dtype):
