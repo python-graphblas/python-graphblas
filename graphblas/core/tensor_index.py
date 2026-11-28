@@ -19,7 +19,7 @@ import math
 
 import numpy as np
 
-from .. import config
+from .. import _config_bool
 from ..dtypes import BOOL
 from ..exceptions import DimensionMismatch, IndexOutOfBound, InvalidIndex
 from . import tensor_census as census
@@ -560,7 +560,7 @@ def _computed_scalar(index):
     """
     if type(index) is Scalar or output_type(index) is not Scalar:
         return index
-    if not config.get("autocompute"):
+    if not _config_bool("autocompute"):
         raise TypeError(
             f"An index of type {type(index)} needs computing; use `.new()` first.\n\nHint: use "
             "`graphblas.config.set(autocompute=True)` to enable automatic computation of "

@@ -35,7 +35,7 @@ import weakref
 
 import numpy as np
 
-from .. import backend, binary, config, monoid, semiring
+from .. import _config_bool, backend, binary, monoid, semiring
 from ..dtypes import BOOL, FP64, lookup_dtype, unify
 from ..exceptions import DimensionMismatch, IndexOutOfBound
 from . import _has_numba, automethods, infixmethods, lib  # noqa: F401 (_has_numba: a knob)
@@ -150,7 +150,7 @@ def _compute(x, within):
     if isinstance(x, _TensorInfixExpr):
         x = x._to_expr()  # (`X | Y` of other dtypes than BOOL raises, as for Matrix)
     if isinstance(x, TensorExpression):  # (an extraction too: TensorIndexExpr)
-        if not config.get("autocompute"):
+        if not _config_bool("autocompute"):
             raise TypeError(
                 f"{within} needs a Tensor, not a TensorExpression; use `.new()` first.\n\n"
                 "Hint: use `graphblas.config.set(autocompute=True)` to enable "
@@ -180,7 +180,7 @@ def _as_tensor(x, within):
         return _compute(x, within)
     if typ in {Matrix, Vector, TransposedMatrix}:
         if type(x) not in {Matrix, Vector, TransposedMatrix}:
-            if not config.get("autocompute"):
+            if not _config_bool("autocompute"):
                 raise TypeError(
                     f"{within} needs a {typ.__name__}, not an expression; use `.new()` "
                     "first.\n\nHint: use `graphblas.config.set(autocompute=True)` to enable "

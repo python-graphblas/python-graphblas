@@ -4204,6 +4204,26 @@ def test_array_udt_to_pydata_sparse_refuses():
         T.to_pydata_sparse()
 
 
+def test_autocompute_option_read_as_a_boolean():
+    """The Tensor reads autocompute as #690's ``_config_bool`` does, so ``"false"`` (what
+    ``GRAPHBLAS_AUTOCOMPUTE=false`` sets) turns it off and ``"true"`` on, for an expression
+    operand (Tensor or Matrix) and a Scalar expression index.
+    """
+    T = Tensor.from_dense(np.arange(6.0).reshape(2, 3))
+    A = Matrix.from_dense(np.ones((2, 3)))
+    count = A.reduce_scalar(gb.agg.count)
+    for off in ["false", "0", "off"]:
+        with gb.config.set(autocompute=off):
+            with pytest.raises(TypeError, match="new"):
+                T.ewise_add(T.apply(gb.unary.ainv))
+            with pytest.raises(TypeError, match="new"):
+                T.ewise_add(A.apply(gb.unary.ainv))
+            with pytest.raises(TypeError, match="new"):
+                T[0, count]
+    with gb.config.set(autocompute="true"):
+        assert T.ewise_add(A.apply(gb.unary.ainv)).new().nvals == 6
+
+
 def test_select_and_apply_take_a_0d_tensor():
     # a full reduction is a 0-d Tensor, which serves as the scalar operand
     X = Tensor.from_coo(([0, 1, 1], [0, 0, 1], [1, 2, 0]), [1.0, 5.0, 3.0], shape=(2, 2, 3))
