@@ -153,8 +153,8 @@ def _as_tensor(x, within):
     """``x`` as a Tensor when it is Tensor-like: a Tensor, a Matrix (2-d) or Vector (1-d), an
     expression of one (computed with autocompute), or a numpy array (full). None otherwise.
 
-    A Matrix stored by row is used without a copy; a Vector, a Matrix stored by column and an
-    ndarray are copied once.
+    A Matrix, a Vector and an ndarray are copied once, so the operation never takes the arrays
+    out of the caller's object (see _unloadable): another thread may read it meanwhile.
     """
     typ = output_type(x)
     if typ is Tensor:
@@ -170,7 +170,7 @@ def _as_tensor(x, within):
             x = x.new()
         if type(x) is Vector:
             return Tensor.from_vector(x)
-        return Tensor.from_matrix(x, copy=False)
+        return Tensor.from_matrix(x)
     if typ is np.ndarray:
         return Tensor.from_dense(x)
     return None

@@ -1715,13 +1715,17 @@ def _race(work, read, n=300):
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize("case", ["mttkrp factor", "from_matrix(copy=False)", "view", "ss.matrix"])
+@pytest.mark.parametrize(
+    "case", ["mttkrp factor", "from_matrix(copy=False)", "view", "ss.matrix", "Matrix operand"]
+)
 def test_other_threads_read_operands_unchanged(case, monkeypatch):
-    """While a Tensor operation runs on the Numba kernels or reads the stored arrays, another
-    thread reading a Matrix the user passed in (an ``mttkrp`` factor, the Matrix of
-    ``from_matrix(copy=False)`` or ``T.ss.matrix``) or another Tensor that shares the store (a
-    view) sees it unchanged. Those operations take the arrays out of their Matrix while they
-    run, so they work on a copy when anything else can see that Matrix.
+    """While a Tensor operation runs, another thread reading a Matrix the caller passed in (an
+    ``mttkrp`` factor, an operand) sees it unchanged: the Tensor works on copies of those. The
+    operations that take the stored arrays out of their Matrix for their whole run (the Numba
+    TTM, MTTKRP and point lookup, the column-range filter) also copy it first when something
+    else can see it (the Matrix of ``from_matrix(copy=False)``, ``T.ss.matrix``, a view), which
+    the other cases check. Those are not safe in every operation: shorter reads of the arrays,
+    in cost estimates, still unload them in place.
     """
     from graphblas.core import _has_numba, tensor
 
@@ -1731,6 +1735,7 @@ def test_other_threads_read_operands_unchanged(case, monkeypatch):
     monkeypatch.setattr(tensor, "_TTM_ENGINES", ("numba", "products"))
     monkeypatch.setattr(tensor, "_MTTKRP_KERNEL_MIN_NNZ", 1)
     rng = np.random.default_rng(97)
+    n = 300
     if case == "mttkrp factor":
         T, _, _ = random_tensor((30, 40, 50), rng, density=0.05, layout=((0, 1), (2,)))
         A, B, C = (Matrix.from_dense(rng.random((n, 4))) for n in (30, 40, 50))
@@ -1757,12 +1762,25 @@ def test_other_threads_read_operands_unchanged(case, monkeypatch):
         def work():
             return T.vindex[points]  # the Numba lookup
 
-    else:
+    elif case == "ss.matrix":
         T, _, _ = random_tensor((40, 50, 60, 30), rng, density=0.01, layout=((0, 1, 2), (3,)))
         seen = T.ss.matrix
 
         def work():
             return T[:, :, :, 3:12].new()  # a column range filtered from the stored arrays
+
+    else:
+        # A Matrix operand of a Tensor operation: the broadcast's cost estimate counts the
+        # nonempty rows of a hypersparse operand through its Container
+        rows = rng.choice(2**20, 3000, replace=False)
+        cols = rng.integers(0, 64, rows.size)
+        seen = Matrix.from_coo(rows, cols, rng.random(rows.size), nrows=2**20, ncols=64)
+        assert seen.ss.format == "hypercsr"
+        v = Tensor.from_dense(rng.random(64))
+        n = 2000  # (a short window: more tries)
+
+        def work():
+            return (seen * v).new()
 
     want = work()
     nvals, total = seen.nvals, seen.reduce_scalar().new().value
@@ -1779,7 +1797,7 @@ def test_other_threads_read_operands_unchanged(case, monkeypatch):
             return f"read: nvals {n}, sum {s}; expected {nvals}, {total}"
         return None
 
-    errors = _race(check_work, read)
+    errors = _race(check_work, read, n)
     assert not errors, f"{len(errors)} failures, first: {errors[:3]}"
     assert seen.nvals == nvals
 
