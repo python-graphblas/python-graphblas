@@ -598,6 +598,17 @@ def test_broadcast_expansion_is_guarded():
     with gb.config.set(array_api_densify_limit=1000), pytest.raises(xp.DensifyError):
         x + y
     assert_array_equal(x + y, x.todense() + y.todense())
+    # The message counts the entries the union stores: a row with one stored entry added to a
+    # sparse 300 x 300 matrix (as a PageRank's correction for dangling nodes is) repeats that
+    # entry in all 300 rows. Nothing is dense.
+    A = xp.from_coo(([0, 5], [1, 2]), [1.0, 2.0], shape=(300, 300))
+    v = xp.from_coo(([7],), [0.5], shape=(300,))
+    with (
+        gb.config.set(array_api_densify_limit=299),
+        pytest.raises(xp.DensifyError, match=r"to \(300, 300\), .*would store 300 entries,"),
+    ):
+        A + v
+    assert (A + v).nnz == 302
 
 
 def test_values_mapped_on_every_storage_format():

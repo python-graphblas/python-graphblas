@@ -107,7 +107,11 @@ def expansion_check(Ta, Tb, shape):
         factor = _broadcast_factor(T.shape, shape)
         if factor > 1:
             replicated += factor * T.nvals
-    check_dense(replicated, f"broadcasting shapes {Ta.shape} and {Tb.shape} to {shape}")
+    check_entries(
+        replicated,
+        f"broadcasting shapes {Ta.shape} and {Tb.shape} to {shape}, which repeats a "
+        "broadcast operand's entries along the axes it broadcasts over,",
+    )
 
 
 def mult_expansion_check(Ta, Tb, shape):
