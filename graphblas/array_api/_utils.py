@@ -118,19 +118,25 @@ def mult_expansion_check(Ta, Tb, shape):
     """Raise DensifyError if an intersection (``ewise_mult``) of ``Ta`` and ``Tb`` broadcast
     to ``shape`` would store more entries than the limit.
 
-    Only when both operands broadcast. If they share no axis, the Tensor takes one kron of
-    their entries, which stores nnz(a) * nnz(b) of them; otherwise it replicates the cheaper
-    operand, as the Tensor's own guard counts (``tensor_ewise._check_expansion``).
+    Only when both operands broadcast does an intersection store more than either operand.
+    If ``tensor_ewise._outer_plan`` takes the outer product as one kron, the result stores
+    nnz(a) * nnz(b) entries; otherwise the Tensor replicates the cheaper operand. Both counts
+    are the Tensor guard's own (``tensor_ewise._check_expansion``).
     """
     fa = _broadcast_factor(Ta.shape, shape)
     fb = _broadcast_factor(Tb.shape, shape)
     if fa > 1 and fb > 1:
+        replicated = min(fa * Ta.nvals, fb * Tb.nvals)
+        if replicated <= densify_limit():
+            # The kron's count is never larger: it runs only where b varies on axes where a
+            # has size 1, so nnz(b) <= fa
+            return
         what = f"an outer product of shapes {Ta.shape} and {Tb.shape}"
         ndim = len(shape)
         if _outer_plan(_lift_rank(Ta, ndim), _lift_rank(Tb, ndim), shape) is not None:
             check_entries(Ta.nvals * Tb.nvals, what)
         else:
-            check_entries(min(fa * Ta.nvals, fb * Tb.nvals), what)
+            check_entries(replicated, what)
 
 
 def check_entries(n, what):
