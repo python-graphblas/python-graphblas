@@ -1386,6 +1386,31 @@ def test_row_counts_of_a_matrix_handed_out(fmt, udt, monkeypatch):
     assert not any(unloaded)
 
 
+def test_engine_choice_estimates_the_rows_of_a_matrix_handed_out(monkeypatch):
+    """The TTM engine choice takes the uniform estimate of a sparse Matrix handed out instead of
+    counting its rows by an ``mxv``; it decides as the count does, since SuiteSparse keeps a
+    Matrix sparse only above the hyper switch. A Matrix of the Tensor's own is counted.
+    """
+    from graphblas.core import tensor_engines
+
+    rng = np.random.default_rng(21)
+    idx = rng.choice(2000 * 300, 20000, replace=False)
+    A = Matrix.from_coo(idx // 300, idx % 300, 1.0, nrows=2000, ncols=300)
+    assert A.ss.format == "csr"
+    own = A.dup()
+    exact = tl.count_nonempty_rows(own)
+    patterns = []
+    real = tl._row_pattern
+    monkeypatch.setattr(tl, "_row_pattern", lambda M: patterns.append(M) or real(M))
+    assert tensor_engines._nonempty_rows_to_choose(own) == exact
+    Tensor.from_matrix(A, copy=False)
+    est = tensor_engines._nonempty_rows_to_choose(A)
+    assert patterns == []
+    assert est == tl.expected_rows(2000, 20000)
+    switch = tl._global_hyper_switch() * 2000
+    assert (est >= switch) == (exact >= switch)
+
+
 def test_flip_orientation_and_helpers():
     A = Matrix.from_coo([0, 1, 2], [1, 2, 0], [1.0, 2.0, 3.0], nrows=3, ncols=5)
     for fmt in ["sparse", "hypersparse", "bitmap"]:

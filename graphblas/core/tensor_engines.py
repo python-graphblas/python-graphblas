@@ -78,6 +78,19 @@ def _ttm_factor(b, kb):
     return U
 
 
+def _nonempty_rows_to_choose(M):
+    """The nonempty rows of ``M`` for an engine choice: exact, but the uniform estimate (as
+    ``_sampled_fibers`` takes) for a sparse Matrix handed out (``tensor_layout.handed_out``),
+    whose count would read the entries in place by an ``mxv``. Under the default sparsity
+    control SuiteSparse makes a Matrix hypersparse when its nonempty rows fall under the hyper
+    switch, so a sparse one is above it and both decide alike; only a Matrix held sparse by
+    its own sparsity control may differ, which changes the speed, not the result.
+    """
+    if tl.stored_format(M) == "csr" and tl.handed_out(M):
+        return tl.expected_rows(M._nrows, M._nvals)
+    return tl.count_nonempty_rows(M)
+
+
 def _ttm_udt(updater, a, b, op, a_axes, b_axes):
     """TTM by one ``mxv`` with FP64[R] values (``tensor_udt.ttm``), when the JIT is on:
     ``(src, layout, shape)`` as from ``_contract``, or None. The contracted axis must be the
@@ -110,7 +123,7 @@ def _ttm_udt(updater, a, b, op, a_axes, b_axes):
             # A hypersparse output as SuiteSparse decides it (nonempty rows under its hyper
             # switch, 1/16): Uber's 14% of fibers, a sparse output, ran 1.4-1.5x faster with
             # Numba, NELL-2's 0.3% 1.24x faster with UDT
-            or tl.count_nonempty_rows(a._M) >= tl._global_hyper_switch() * a._M._nrows
+            or _nonempty_rows_to_choose(a._M) >= tl._global_hyper_switch() * a._M._nrows
         )
     ):
         return None  # (the Numba engine is faster here: see _TTM_UDT_MAX_R)
