@@ -262,6 +262,12 @@ def test_facts_of_stored_values():
     assert _utils.fact(make(np.array([-np.inf]), 0.0), "neginf")
     assert not _utils.fact(w, "posinf")
     assert not _utils.fact(i, "neginf")
+    # "finite" takes one sum when the sum is finite; a sum that overflows, or one of inf and
+    # -inf, is looked at value by value
+    assert _utils.fact(make(np.array([1e308, 1e308, 2.0]), 0.0), "finite")
+    assert _utils.fact(make(np.array([3e38, 3e38], np.float32), 0.0), "finite")
+    assert not _utils.fact(make(np.array([np.inf, -np.inf]), 0.0), "finite")
+    assert not _utils.fact(make(np.array([1.0, complex(1, np.inf)]), 0j), "finite")
     # abs, negative, positive and conj keep all three; roundings keep two
     v = make(np.array([-1.5, np.nan, 0.0]), 0.0)
     for k in ["finite", "nan", "zero"]:

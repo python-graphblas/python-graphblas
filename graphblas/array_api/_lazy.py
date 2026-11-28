@@ -46,12 +46,14 @@ class Contraction:
     einsum. ``finite`` says, for each operand, whether its values are finite: True, False, or
     None when not checked yet. ``nterms`` is the number of terms each result position sums
     (the product of the contracted sizes). ``product`` says whether it is one product of its
-    two operands, so that a mask goes into that product.
+    two operands, so that a mask goes into that product. ``facts`` holds, for each operand,
+    the operand Array's facts dict at the call, where ``all_finite`` keeps the operand's
+    largest magnitude, or None for a snapshot that is not an operand's whole data.
     """
 
-    __slots__ = "tensors", "build", "gbdt", "spec", "finite", "nterms", "product"
+    __slots__ = "tensors", "build", "gbdt", "spec", "finite", "nterms", "product", "facts"
 
-    def __init__(self, tensors, build, gbdt, spec, finite, nterms, product=False):
+    def __init__(self, tensors, build, gbdt, spec, finite, nterms, product=False, facts=None):
         self.tensors = tensors
         self.build = build
         self.gbdt = gbdt
@@ -59,6 +61,7 @@ class Contraction:
         self.finite = finite
         self.nterms = nterms
         self.product = product
+        self.facts = facts
 
     def compute(self, mask=None, **opts):
         return self.build(*self.tensors).new(dtype=self.gbdt, mask=mask, **opts)
@@ -77,9 +80,23 @@ class Contraction:
         if dt.kind not in "fc":
             return True  # (integers wrap, as numpy's do: 0 times a wrapped sum is 0)
         bound = float(self.nterms)
-        for T in self.tensors:
-            bound *= _max_abs(T)  # (an overflow here is inf, and fails the test)
+        for i in range(len(self.tensors)):
+            bound *= self._max_abs(i)  # (an overflow here is inf, and fails the test)
         return bound < float(np.finfo(dt).max) / 2
+
+    def _max_abs(self, i):
+        """``_max_abs`` of operand ``i``, kept in that operand's facts dict from the call.
+
+        A write to the operand afterwards replaces the Array's dict (``_facts = None``), so a
+        value kept in the old one stays with this snapshot, the data it describes.
+        """
+        facts = None if self.facts is None else self.facts[i]
+        if facts is not None and (value := facts.get("max_abs")) is not None:
+            return value
+        value = _max_abs(self.tensors[i])
+        if facts is not None:
+            facts["max_abs"] = value
+        return value
 
 
 def _all_finite(T):
@@ -143,7 +160,12 @@ def contraction(arrays, build, shape, dtype, fill, spec=None, nterms=1, product=
         return Array._new(build(*tensors).new(dtype=gbdt), fill)
     snapshots = [T.dup() for T in tensors]
     finite = [_known_finite(x) for x in arrays]
-    node = Contraction(snapshots, build, gbdt, spec, finite, nterms, product)
+    facts = []
+    for x in arrays:
+        if x._facts is None:
+            x._facts = {}
+        facts.append(x._facts)
+    node = Contraction(snapshots, build, gbdt, spec, finite, nterms, product, facts)
     return Array._deferred(node, shape, dtype, fill)
 
 

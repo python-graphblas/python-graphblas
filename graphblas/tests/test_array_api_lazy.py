@@ -367,6 +367,56 @@ def test_sddmm_overflow_outside_s(masks):
     assert [m is None for m in masks] == [True]
 
 
+def test_sddmm_keeps_the_magnitude_bound_with_the_operands_facts(monkeypatch):
+    # multiply(S, A @ B) computes A @ B only at S's entries when no sum can overflow, which it
+    # bounds by each operand's largest magnitude (_max_abs). Each bound is kept with its
+    # operand's facts, so the same A and B pay for it once. It must not outlive the data: a
+    # write to A drops it; a pending product whose operand is written to afterwards keeps its
+    # snapshot's bound to itself; a copy-on-write view that is written to has its own.
+    calls = []
+    real_max_abs = _lazy._max_abs
+    monkeypatch.setattr(_lazy, "_max_abs", lambda T: calls.append(T) or real_max_abs(T))
+    s = np.zeros((4, 4))
+    s[1:, ::2] = 1.0  # (nothing in row 0)
+    a = np.ones((4, 3))
+    b = np.full((3, 4), 10.0)
+    S, B = xp.asarray(s), xp.asarray(b)
+
+    def expected(A):
+        with np.errstate(invalid="ignore", over="ignore"):
+            return s * (A.todense() @ b)
+
+    A = xp.asarray(a)
+    assert_array_equal(xp.multiply(S, A @ B), expected(A))
+    assert len(calls) == 2
+    calls.clear()
+    assert_array_equal(xp.multiply(S, A @ B), expected(A))
+    assert calls == []
+    # Row 0 of A @ B now overflows, outside S's entries, where numpy's 0 * inf is NaN
+    A[0, :] = 1e307
+    assert np.isnan(expected(A)[0]).all()
+    assert_array_equal(xp.multiply(S, A @ B), expected(A))
+    # A pending product keeps its operands' data and bound as they were at the call
+    A = xp.asarray(a)
+    P = A @ B
+    A[0, :] = 1e307
+    assert_array_equal(xp.multiply(S, P), s * (a @ b))
+    assert_array_equal(xp.multiply(S, A @ B), expected(A))
+    # Views and copies share A's data until written to; the written one is bounded anew
+    A = xp.asarray(a)
+    xp.multiply(S, A @ B)
+    for V in [A[:, :], xp.asarray(A, copy=True), A.mT.mT]:
+        V[0, :] = 1e307
+        assert_array_equal(xp.multiply(S, A @ B), s * (a @ b))
+        assert_array_equal(xp.multiply(S, V @ B), expected(V))
+    # A slice of a pending product bounds its sliced operands and keeps nothing on A: rows 0
+    # and 1 of A are small, but row 3 overflows in A @ B
+    A = xp.asarray(a)
+    A[3, :] = 1e307
+    assert_array_equal(xp.multiply(S[:2], (A @ B)[:2]), s[:2] * (a[:2] @ b))
+    assert_array_equal(xp.multiply(S, A @ B), expected(A))
+
+
 def test_sddmm_with_inf_stays_sparse(masks):
     # An operand with an inf, or values whose products may overflow, computes the product
     # whole: a sparse product, as without deferral, with no densify check on its logical size

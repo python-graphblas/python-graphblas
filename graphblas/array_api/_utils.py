@@ -286,6 +286,11 @@ def tensor_fact(T, name):
     if T.nvals == 0:
         return empty
     dt = T.dtype
+    # For "finite", a finite sum of the values means that every value is finite (inf and NaN
+    # carry through a sum), in one reduction and no copy. A sum that is not finite may be an
+    # overflow, so then the values are looked at one by one.
+    if name == "finite" and np.isfinite(T.reduce_scalar(monoid.plus[dt]).new().value):
+        return True
     if not callable(op):
         B = T.apply(binary.eq[dt], right=gb_scalar(op, np_dtype(dt))).new()
     else:
