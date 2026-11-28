@@ -1388,8 +1388,9 @@ def test_row_counts_of_a_matrix_handed_out(fmt, udt, monkeypatch):
 
 def test_engine_choice_estimates_the_rows_of_a_matrix_handed_out(monkeypatch):
     """The TTM engine choice takes the uniform estimate of a sparse Matrix handed out instead of
-    counting its rows by an ``mxv``; it decides as the count does, since SuiteSparse keeps a
-    Matrix sparse only above the hyper switch. A Matrix of the Tensor's own is counted.
+    counting its rows by an ``mxv``; SuiteSparse keeps a Matrix sparse only above the hyper
+    switch, so it decides as the count does except just above the switch. A Matrix of the
+    Tensor's own is counted.
     """
     from graphblas.core import tensor_engines
 

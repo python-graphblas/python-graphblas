@@ -83,8 +83,9 @@ def _nonempty_rows_to_choose(M):
     ``_sampled_fibers`` takes) for a sparse Matrix handed out (``tensor_layout.handed_out``),
     whose count would read the entries in place by an ``mxv``. Under the default sparsity
     control SuiteSparse makes a Matrix hypersparse when its nonempty rows fall under the hyper
-    switch, so a sparse one is above it and both decide alike; only a Matrix held sparse by
-    its own sparsity control may differ, which changes the speed, not the result.
+    switch, so a sparse one is above it, and both decide alike except just above the switch
+    (an estimate under it for skewed rows) or for a Matrix held sparse by its own sparsity
+    control. That changes the speed, not the result.
     """
     if tl.stored_format(M) == "csr" and tl.handed_out(M):
         return tl.expected_rows(M._nrows, M._nvals)
