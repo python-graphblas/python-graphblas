@@ -3,6 +3,7 @@
 and slicing ``P`` slices its operands.
 """
 
+import math
 import os
 import zlib
 
@@ -172,6 +173,36 @@ def test_snapshots(masks):
     Q @= make(2 * np.eye(4), 0.0)
     assert not pending(Q)
     assert_close(Q, 2 * a[:, :4])
+
+
+def test_deferred_products_read_their_snapshots_in_place(monkeypatch):
+    # A pending product holds a copy-on-write dup of each operand's Tensor, which shares the
+    # operand's stored Matrix. An engine that unloads that Matrix while it runs (the Numba TTM
+    # here) reads it in place: copying every shared store would copy each operand per call.
+    pytest.importorskip("numba")
+    from graphblas.core import tensor
+    from graphblas.core import tensor_census as census
+
+    monkeypatch.setattr(tensor, "_TTM_KERNEL_MIN_NNZ", 1)
+    monkeypatch.setattr(tensor, "_TTM_ENGINES", ("numba", "products"))
+    rng = np.random.default_rng(3)
+    shape = (20, 30, 40)
+    coords = np.unravel_index(rng.choice(math.prod(shape), 2000, replace=False), shape)
+    X = xp.from_coo(coords, rng.random(2000), shape=shape)
+    u = rng.random((40, 3))
+    U = xp.asarray(u)
+    expected = np.tensordot(X.todense(), u, axes=([2], [0]))
+    for P in [xp.tensordot(X, U, axes=([2], [0])), xp.einsum("ijk,kr->ijr", X, U)]:
+        assert pending(P)
+        assert P._pending.tensors[0]._store is X._T()._store
+        census.start()
+        try:
+            xp.compute(P)
+        finally:
+            records = census.stop()
+        assert ("ttm", "numba") in {(r["point"], r["choice"]) for r in records}
+        assert {r["choice"] for r in records if r["point"] == "unload"} == {"in place"}
+        assert_close(P, expected)
 
 
 def test_pending_operands_and_consumers():
