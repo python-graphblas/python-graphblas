@@ -1657,6 +1657,29 @@ def test_a_result_does_not_share_a_matrix_operand():
     assert C.to_dense(fill_value=0)[0, 0] == 9.0
 
 
+@pytest.mark.parametrize("change", ["by column", "resized"])
+@pytest.mark.parametrize("spec", ["ij->ij", "ij->ji"])
+def test_a_matrix_operand_changed_before_compute(spec, change):
+    """A result that copies a Matrix operand (test_a_result_does_not_share_a_matrix_operand)
+    copies it as it is when computed, as every operation reads its operands then. Turned to
+    by column by the caller, the copy is stored by row again; resized, it raises.
+    """
+    A = Matrix.from_coo([0, 1, 2], [1, 0, 2], [1.0, 2.0, 3.0], nrows=3, ncols=4)
+    A.ss.config["format"] = "by_row"
+    expr = gb.einsum(spec, A)
+    if change == "resized":
+        A.resize(2, 2)
+        with pytest.raises(DimensionMismatch, match="2 x 2, not 3 x 4"):
+            expr.new()
+        return
+    A[0, 3] = 4.0
+    A.ss.config["format"] = "by_col"
+    R = expr.new()
+    R._check_invariants()
+    want = A.to_dense(fill_value=0)
+    np.testing.assert_array_equal(R.to_dense(fill_value=0), want if spec == "ij->ij" else want.T)
+
+
 def test_copy_on_write():
     rng = np.random.default_rng(12)
     T, values, present = random_tensor((2, 3, 4), rng)

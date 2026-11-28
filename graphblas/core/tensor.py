@@ -167,7 +167,7 @@ def _as_tensor(x, within):
     A Matrix stored by row is used without a copy; a Vector, a Matrix stored by column and an
     ndarray are copied once. The operation never takes the arrays out of the caller's Matrix
     (``_unloadable``, ``tensor_layout.handed_out``), so another thread may read it meanwhile,
-    and a result never shares it (``_Store.borrowed``).
+    and a result that would share it takes a copy (``_Store.borrowed``).
     """
     typ = output_type(x)
     if typ is Tensor:
@@ -189,6 +189,25 @@ def _as_tensor(x, within):
     if typ is np.ndarray:
         return Tensor.from_dense(x)
     return None
+
+
+def _operand_copy(t):
+    """A copy of the Matrix of ``t``, a caller's Matrix operand (``_Store.borrowed``), for a
+    result to store. It is copied as it is when the result is computed, which the caller may
+    have changed since the expression was built: stored by column, the copy is stored by row
+    again; resized, it no longer fits ``t``, which raises.
+    """
+    rows, cols = t._layout
+    nrows, ncols = tl.prod(t._shape, rows), tl.prod(t._shape, cols)
+    if (t._M._nrows, t._M._ncols) != (nrows, ncols):
+        raise DimensionMismatch(
+            f"the Matrix operand is {t._M._nrows} x {t._M._ncols}, not {nrows} x {ncols} as "
+            "when the expression was built"
+        )
+    M = t._M.dup()
+    if not tl.is_by_row(M):
+        M.ss.config["format"] = "by_row"
+    return M
 
 
 def _selects_several(i):
@@ -375,7 +394,7 @@ class Tensor(BaseType):
 
     def _share(self, other):
         if other._store.borrowed:
-            self._set_M(other._M.dup(), other._layout)
+            self._set_M(_operand_copy(other), other._layout)
             return
         if other._store is not self._store:
             self._store.owners.discard(self)
