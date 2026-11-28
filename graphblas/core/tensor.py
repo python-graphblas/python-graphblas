@@ -707,7 +707,9 @@ class Tensor(BaseType):
         if tl.is_by_row(A):
             M = A.dup() if copy else A
             T = cls._from_M(M, shape, Layout((0,), (1,)), name=name)
-            T._store.exported = M is A
+            if M is A:
+                T._store.exported = True
+                tl.mark_handed_out(A)
             return T
         M = tl.flip_orientation(A.dup())
         return cls._from_M(M, shape, Layout((1,), (0,)), name=name)
@@ -911,6 +913,7 @@ class Tensor(BaseType):
             if copy:
                 return M.dup()
             self._store.exported = True
+            tl.mark_handed_out(M)
         return M
 
     def to_vector(self):
@@ -1978,6 +1981,7 @@ class _TensorSS:
         """
         parent = self._parent
         parent._store.exported = True
+        tl.mark_handed_out(parent._M)
         return parent._M
 
 

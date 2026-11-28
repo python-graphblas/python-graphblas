@@ -19,6 +19,7 @@ helper matrices (permutations and selectors) are cached.
 import heapq
 import itertools
 import math
+import weakref
 from collections import OrderedDict
 from typing import NamedTuple
 
@@ -351,6 +352,22 @@ def flip_orientation(M):
     return M
 
 
+# Matrices handed out to the caller (``to_matrix(copy=False)``, ``ss.matrix``,
+# ``from_matrix(copy=False)``, which every Matrix operand of a Tensor operation goes through).
+# The caller, in another thread too, may read one while a Tensor operation runs, so the short
+# reads below leave its arrays in place instead of unloading them into a Container. Keyed by
+# id, as tensor._Owners is: a WeakSet would compare Matrices with ``==``.
+_handed_out = weakref.WeakValueDictionary()
+
+
+def mark_handed_out(M):
+    _handed_out[id(M)] = M
+
+
+def handed_out(M):
+    return _handed_out.get(id(M)) is M
+
+
 def nonempty_rows(M):
     """The number of nonempty rows of a hypersparse Matrix (O(1)); ``nrows`` otherwise. A row
     iterator reads it, which leaves ``M``'s arrays in place.
@@ -366,17 +383,33 @@ def nonempty_rows(M):
         lib.GxB_Iterator_free(it)
 
 
+def _row_pattern(M):
+    """A BOOL Vector with an entry at each nonempty row of ``M``, which it reads in place: one
+    ``mxv`` under any_pair, whose monoid stops at the first entry of a row, so O(rows) on
+    sparse storage. None for a UDT, which no built-in semiring takes.
+    """
+    if M.dtype._is_udt:
+        return None
+    ones = Vector.from_scalar(True, M._ncols, dtype=BOOL)  # (iso: O(1))
+    return M.mxv(ones, _semiring.any_pair[BOOL]).new()
+
+
 def nonempty_row_ids(M):
     """The ids of the nonempty rows of ``M``, sorted, as int64: from the Container's ``h``
-    (hypersparse) or ``p`` (sparse) in O(rows), without looking at the entries.
+    (hypersparse) or ``p`` (sparse) in O(rows), without looking at the entries; for a Matrix
+    handed out (``handed_out``), whose arrays stay in place, from ``_row_pattern``; from the
+    entries' row indices for other formats and a UDT handed out.
     """
     fmt = stored_format(M)
     if fmt in {"hypercsr", "csr"}:
-        with _Unloaded(M) as cont, _VectorArray(cont.h if fmt == "hypercsr" else cont.p) as v:
-            arr = np.empty(0, np.int64) if v.array is None else v.array.astype(np.int64)
-        if fmt == "hypercsr":
-            return arr
-        return np.flatnonzero(np.diff(arr))
+        if not handed_out(M):
+            with _Unloaded(M) as cont, _VectorArray(cont.h if fmt == "hypercsr" else cont.p) as v:
+                arr = np.empty(0, np.int64) if v.array is None else v.array.astype(np.int64)
+            if fmt == "hypercsr":
+                return arr
+            return np.flatnonzero(np.diff(arr))
+        if (w := _row_pattern(M)) is not None:
+            return w.to_coo(values=False)[0].view(np.int64)
     r = M.to_coo(columns=False, values=False)[0].view(np.int64)
     return r[np.r_[True, r[1:] != r[:-1]]] if r.size else r
 
@@ -429,10 +462,16 @@ def lookup_sorted(idx, values, at, size):
 
 
 def count_nonempty_rows(M):
-    """The exact number of nonempty rows: O(1) for hypersparse, O(nrows) for sparse."""
+    """The exact number of nonempty rows: O(1) for hypersparse, O(nrows) for sparse. A sparse
+    Matrix handed out keeps its arrays in place: ``_row_pattern`` counts them, or a copy for
+    a UDT.
+    """
     fmt = stored_format(M)
     if fmt == "hypercsr":
         return nonempty_rows(M)
+    if fmt == "csr" and handed_out(M):
+        w = _row_pattern(M)
+        return count_nonempty_rows(M.dup()) if w is None else w._nvals
     if fmt == "csr":
         with _Unloaded(M) as cont, _VectorArray(cont.p) as v:
             return 0 if v.array is None else int(np.count_nonzero(np.diff(v.array)))
@@ -1186,8 +1225,8 @@ def sampled_nonempty_cols(M):
     from a sample of its column indices: the distinct count d in s of them, solving
     D * (1 - exp(-s / D)) = d (equal columns; skewed ones give less). None for bitmap or full.
     """
-    if stored_format(M) not in {"csr", "hypercsr"}:
-        return None
+    if stored_format(M) not in {"csr", "hypercsr"} or handed_out(M):
+        return None  # a Matrix handed out keeps its arrays: no sample, as for bitmap
     n = M._nvals
     with _Unloaded(M) as cont, _VectorArray(cont.i) as i_arr:
         if i_arr.array is None:
@@ -1397,11 +1436,12 @@ def _readonly_alias(A):
 def padded_view(M):
     """A Matrix with the entries of ``M`` (sparse or hypersparse, stored by row) and one more
     column, which stays empty, in O(1) with no copy; None where that does not fit (a 32-bit
-    column index at 2^31 columns). It reads ``M``'s arrays, and its hyper hash, loaded
-    GxB_IS_READONLY, so GraphBLAS neither frees nor changes them through it: free it before
-    ``M`` changes. ``M`` is unloaded only while its array pointers are read.
+    column index at 2^31 columns) and for a Matrix handed out, whose arrays stay in place.
+    It reads ``M``'s arrays, and its hyper hash, loaded GxB_IS_READONLY, so GraphBLAS
+    neither frees nor changes them through it: free it before ``M`` changes. ``M`` is
+    unloaded only while its array pointers are read.
     """
-    if M._ncols + 1 >= 2**31:
+    if M._ncols + 1 >= 2**31 or handed_out(M):
         return None
     with _Unloaded(M) as cont:
         fields, arrays = _read_container(cont)

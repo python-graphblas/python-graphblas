@@ -1348,6 +1348,44 @@ def test_nonempty_rows_leaves_the_arrays_in_place(monkeypatch):
     assert unloaded == []
 
 
+@pytest.mark.parametrize("fmt", ["csr", "hypercsr"])
+@pytest.mark.parametrize("udt", [False, True])
+def test_row_counts_of_a_matrix_handed_out(fmt, udt, monkeypatch):
+    """The nonempty rows of a Matrix handed out (``from_matrix(copy=False)``), which the caller
+    may read meanwhile, are counted and listed without unloading it: by an ``mxv``, or for a
+    UDT by a copy or the entries' row indices. The same as for a Matrix of the Tensor's own.
+    """
+    rng = np.random.default_rng(8)
+    n = 4000 if fmt == "csr" else 2**40
+    rows = rng.choice(min(n, 2**20), 500, replace=False) * (1 if fmt == "csr" else 2**19)
+    rows = np.r_[rows, rows[:50]]  # (a few rows with two entries)
+    keys = np.unique(rows * 30 + rng.integers(0, 30, rows.size))  # (no duplicates)
+    rows, cols = keys // 30, keys % 30
+    dtype = dtypes.register_anonymous(np.dtype([("handed_out", np.int64)])) if udt else dtypes.FP64
+    values = np.ones(rows.size, dtype.np_type) if udt else rng.random(rows.size)
+    A = Matrix.from_coo(rows, cols, values, dtype, nrows=n, ncols=30)
+    A.ss.config["format"] = "by_row"  # (whatever the global format)
+    A.ss.config["sparsity_control"] = "sparse" if fmt == "csr" else "hypersparse"
+    assert A.ss.format == fmt
+    own = A.dup()
+    want = (tl.count_nonempty_rows(own), tl.nonempty_row_ids(own))
+    assert want[0] == 500
+    Tensor.from_matrix(A, copy=False)
+    assert tl.handed_out(A)
+    assert not tl.handed_out(own)
+    unloaded = []
+    enter = tl._Unloaded.__enter__
+
+    def spy_enter(self):
+        unloaded.append(self.M is A)
+        return enter(self)
+
+    monkeypatch.setattr(tl._Unloaded, "__enter__", spy_enter)
+    assert tl.count_nonempty_rows(A) == want[0]
+    np.testing.assert_array_equal(tl.nonempty_row_ids(A), want[1])
+    assert not any(unloaded)
+
+
 def test_flip_orientation_and_helpers():
     A = Matrix.from_coo([0, 1, 2], [1, 2, 0], [1.0, 2.0, 3.0], nrows=3, ncols=5)
     for fmt in ["sparse", "hypersparse", "bitmap"]:
@@ -1753,20 +1791,27 @@ def _race(work, read, n=300):
 
 @pytest.mark.slow
 @pytest.mark.parametrize(
-    "case", ["mttkrp factor", "from_matrix(copy=False)", "ss.matrix", "Matrix operand"]
+    "case",
+    [
+        "mttkrp factor",
+        "from_matrix(copy=False)",
+        "ss.matrix",
+        "ss.matrix, reduce",
+        "Matrix operand",
+    ],
 )
 def test_other_threads_read_operands_unchanged(case, monkeypatch):
     """While a Tensor operation runs, another thread reading a Matrix the caller passed in (an
     ``mttkrp`` factor, an operand) sees it unchanged: the Tensor works on copies of those. The
     operations that take the stored arrays out of their Matrix for their whole run (the Numba
     TTM, MTTKRP and point lookup, the column-range filter) also copy it first when it was handed
-    out (the Matrix of ``from_matrix(copy=False)``, ``T.ss.matrix``), which two cases check.
-    Those are not safe in every operation: shorter reads of the arrays, in cost estimates,
-    still unload them in place, as they do a view's.
+    out (the Matrix of ``from_matrix(copy=False)``, ``T.ss.matrix``), which two cases check. The
+    shorter reads of the arrays (in cost estimates, and the reduce's padded view) leave a
+    Matrix that was handed out in place, which the reduce case checks.
     """
     from graphblas.core import _has_numba, tensor
 
-    if not _has_numba and case != "Matrix operand":
+    if not _has_numba and case not in {"ss.matrix, reduce", "Matrix operand"}:
         pytest.skip("the paths that read the stored arrays in place need Numba")
     monkeypatch.setattr(tensor, "_TTM_KERNEL_MIN_NNZ", 1)
     monkeypatch.setattr(tensor, "_TTM_ENGINES", ("numba", "products"))
@@ -1797,9 +1842,23 @@ def test_other_threads_read_operands_unchanged(case, monkeypatch):
         def work():
             return T[:, :, :, 3:12].new()  # a column range filtered from the stored arrays
 
+    elif case == "ss.matrix, reduce":
+        # The row-selector reduce of a hypersparse Tensor (test_reduce_padded_view): its cost
+        # estimate counts the nonempty rows, and its product reads a padded view of the arrays
+        i, j = rng.integers(0, 2**20, (2, 3000))
+        coords = (np.repeat(i, 7), np.repeat(j, 7), np.tile(np.arange(7), i.size))
+        T = Tensor.from_coo(coords, rng.random(coords[0].size), shape=(2**20, 2**20, 7),
+                            layout=((0, 1), (2,)))  # fmt: skip
+        seen = T.ss.matrix
+        assert seen.ss.format == "hypercsr"
+        n = 1000  # the windows are short, so try more often
+
+        def work():
+            return T.reduce(monoid.plus, axis=0).new()
+
     else:
         # A Matrix operand of a Tensor operation: the broadcast's cost estimate counts the
-        # nonempty rows of a hypersparse operand through its Container
+        # nonempty rows of a hypersparse operand
         rows = rng.choice(2**20, 3000, replace=False)
         cols = rng.integers(0, 64, rows.size)
         seen = Matrix.from_coo(rows, cols, rng.random(rows.size), nrows=2**20, ncols=64)
@@ -1828,6 +1887,63 @@ def test_other_threads_read_operands_unchanged(case, monkeypatch):
     errors = _race(check_work, read, n)
     assert not errors, f"{len(errors)} failures, first: {errors[:3]}"
     assert seen.nvals == nvals
+
+
+@pytest.mark.parametrize("fmt", ["csr", "hypercsr"])
+def test_matrix_operands_are_read_in_place(fmt, monkeypatch):
+    """A Matrix operand of a Tensor operation, or the Matrix of ``from_matrix(copy=False)``, is
+    never unloaded into a Container, so another thread may read it meanwhile: the short reads
+    of its arrays (its nonempty rows, for a cost estimate) go around it.
+    """
+    from graphblas.core import tensor
+    from graphblas.core import tensor_layout as tl
+
+    # The TTM engines' choice reads the operand's nonempty rows; let it run on a small one
+    monkeypatch.setattr(tensor, "_TTM_KERNEL_MIN_NNZ", 1)
+    rng = np.random.default_rng(31)
+    n, m = (300, 40) if fmt == "csr" else (2**20, 40)
+    rows = rng.choice(n, 600, replace=False) if fmt == "hypercsr" else rng.integers(0, n, 600)
+    A = Matrix.from_coo(rows, rng.integers(0, m, 600), rng.random(600), nrows=n, ncols=m,
+                        dup_op=binary.plus)  # fmt: skip
+    assert A.ss.format == fmt
+    T2 = Tensor.from_matrix(A.dup())
+    T3, _, _ = random_tensor((2, 300, m), rng, density=0.01) if fmt == "csr" else (None, 0, 0)
+    v = Tensor.from_dense(rng.random(m))
+    U = rng.random((m, 3))
+    unloaded = []
+    enter = tl._Unloaded.__enter__
+
+    def spy_enter(self):
+        unloaded.append(self.M is A)
+        return enter(self)
+
+    monkeypatch.setattr(tl._Unloaded, "__enter__", spy_enter)
+
+    def masked():
+        C = Tensor(T2.dtype, T2.shape)
+        C(A.S) << T2
+        return C
+
+    # Lambdas, so that each operation builds its expression inside the spy
+    ops = {
+        "T2 + A": lambda: (T2 + A).new(),  # noqa: PLW0108
+        "A * T2": lambda: (A * T2).new(),  # noqa: PLW0108
+        "isequal": lambda: T2.isequal(A),
+        "mask": masked,
+        "A * v": lambda: (A * v).new(),  # noqa: PLW0108
+        "einsum ij,jr->ir": lambda: gb.einsum("ij,jr->ir", A, U).new(),
+        "tensordot": lambda: Tensor.from_matrix(A, copy=False).tensordot(U, ([1], [0])).new(),
+    }
+    if T3 is not None:
+        ops["T3 * A"] = lambda: (T3 * A).new()  # noqa: PLW0108
+    control = gb.ss.config["jit_c_control"]
+    try:
+        for name, f in ops.items():
+            unloaded.clear()
+            f()
+            assert not any(unloaded), name
+    finally:
+        gb.ss.config["jit_c_control"] = control  # the array-UDT TTM engine may have raised it
 
 
 def test_dup_and_view_are_read_in_place(monkeypatch):

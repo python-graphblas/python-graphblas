@@ -394,12 +394,13 @@ def _mttkrp_order(x, mode, R, nthreads, *, products):
 def _sampled_fibers(x, groups):
     """Estimated distinct values of each group of axes among ``x``'s entries, from a sample of
     2^14 stored entries (``_sampled_nonempty_rows``); uniform occupancy for bitmap or full
-    storage.
+    storage, and for a Matrix handed out (``tensor_layout.handed_out``), whose arrays stay
+    in place.
     """
     M = x._M
     nnz = M._nvals
     rows, cols = x._layout
-    if tl.stored_format(M) not in {"csr", "hypercsr"}:
+    if tl.stored_format(M) not in {"csr", "hypercsr"} or tl.handed_out(M):
         return {g: tl.expected_rows(tl.prod(x._shape, g), nnz) for g in groups}
     q = np.sort(np.random.default_rng(0).integers(0, nnz, min(nnz, _SPLIT_SAMPLE)))
     with (
