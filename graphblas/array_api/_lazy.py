@@ -46,9 +46,9 @@ class Contraction:
     einsum. ``finite`` says, for each operand, whether its values are finite: True, False, or
     None when not checked yet. ``nterms`` is the number of terms each result position sums
     (the product of the contracted sizes). ``product`` says whether it is one product of its
-    two operands, so that a mask goes into that product. ``facts`` holds, for each operand,
-    the operand Array's facts dict at the call, where ``all_finite`` keeps the operand's
-    largest magnitude, or None for a snapshot that is not an operand's whole data.
+    two operands, so that a mask goes into that product. ``facts`` is, for each operand, the
+    operand Array's facts dict at the call, where ``all_finite`` keeps the operand's largest
+    magnitude, or None for a snapshot that is not an operand's whole data.
     """
 
     __slots__ = "tensors", "build", "gbdt", "spec", "finite", "nterms", "product", "facts"
@@ -81,7 +81,8 @@ class Contraction:
             return True  # (integers wrap, as numpy's do: 0 times a wrapped sum is 0)
         bound = float(self.nterms)
         for i in range(len(self.tensors)):
-            bound *= self._max_abs(i)  # (an overflow here is inf, and fails the test)
+            # An overflow of the bound is inf, which fails the test below
+            bound *= self._max_abs(i)
         return bound < float(np.finfo(dt).max) / 2
 
     def _max_abs(self, i):

@@ -377,7 +377,7 @@ def test_sddmm_keeps_the_magnitude_bound_with_the_operands_facts(monkeypatch):
     real_max_abs = _lazy._max_abs
     monkeypatch.setattr(_lazy, "_max_abs", lambda T: calls.append(T) or real_max_abs(T))
     s = np.zeros((4, 4))
-    s[1:, ::2] = 1.0  # (nothing in row 0)
+    s[1:, ::2] = 1.0  # S stores nothing in row 0
     a = np.ones((4, 3))
     b = np.full((3, 4), 10.0)
     S, B = xp.asarray(s), xp.asarray(b)

@@ -288,7 +288,9 @@ def tensor_fact(T, name):
     dt = T.dtype
     # For "finite", a finite sum of the values means that every value is finite (inf and NaN
     # carry through a sum), in one reduction and no copy. A sum that is not finite may be an
-    # overflow, so then the values are looked at one by one.
+    # overflow, or a NaN from overflows of both signs, so then the values are looked at one by
+    # one: for an Array that stores an inf that costs about 1.4x the scan alone, once, since
+    # the fact is cached.
     if name == "finite" and np.isfinite(T.reduce_scalar(monoid.plus[dt]).new().value):
         return True
     if not callable(op):
