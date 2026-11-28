@@ -164,8 +164,10 @@ def _as_tensor(x, within):
     """``x`` as a Tensor when it is Tensor-like: a Tensor, a Matrix (2-d) or Vector (1-d), an
     expression of one (computed with autocompute), or a numpy array (full). None otherwise.
 
-    A Matrix, a Vector and an ndarray are copied once, so the operation never takes the arrays
-    out of the caller's object (see _unloadable): another thread may read it meanwhile.
+    A Matrix stored by row is used without a copy; a Vector, a Matrix stored by column and an
+    ndarray are copied once. The operation never takes the arrays out of the caller's Matrix
+    (``_unloadable``, ``tensor_layout.handed_out``), so another thread may read it meanwhile,
+    and a result never shares it (``_Store.borrowed``).
     """
     typ = output_type(x)
     if typ is Tensor:
@@ -181,7 +183,9 @@ def _as_tensor(x, within):
             x = x.new()
         if type(x) is Vector:
             return Tensor.from_vector(x)
-        return Tensor.from_matrix(x)
+        T = Tensor.from_matrix(x, copy=False)
+        T._store.borrowed = T._store.exported
+        return T
     if typ is np.ndarray:
         return Tensor.from_dense(x)
     return None
@@ -283,11 +287,14 @@ class _Owners:
 class _Store:
     # `exported`: the Matrix was handed out (`to_matrix(copy=False)`, `ss.matrix`,
     # `from_matrix(copy=False)`), so the next in-place change must copy first.
-    __slots__ = "owners", "exported", "__weakref__"
+    # `borrowed`: the Matrix is a caller's operand, wrapped for one operation (`_as_tensor`):
+    # a result that would share it gets a copy instead.
+    __slots__ = "owners", "exported", "borrowed", "__weakref__"
 
     def __init__(self, owner):
         self.owners = _Owners(owner)
         self.exported = False
+        self.borrowed = False
 
 
 class Tensor(BaseType):
@@ -367,6 +374,9 @@ class Tensor(BaseType):
         self._layout = layout
 
     def _share(self, other):
+        if other._store.borrowed:
+            self._set_M(other._M.dup(), other._layout)
+            return
         if other._store is not self._store:
             self._store.owners.discard(self)
             self._store = other._store

@@ -1622,6 +1622,41 @@ def test_shape_ops_small_ndim():
     assert M.to_matrix().isequal(Matrix.from_coo([1, 3], [0, 0], [1.0, 2.0], nrows=4, ncols=1))
 
 
+def test_a_result_does_not_share_a_matrix_operand():
+    """A result that would share its operand's storage (an einsum that only permutes) gets a
+    copy of a Matrix operand: the caller's Matrix and the result change apart. A Tensor
+    assigned from ``from_matrix(A, copy=False)`` shares A, as documented.
+    """
+
+    def fresh():
+        return Matrix.from_coo([0, 1, 2], [1, 0, 2], [1.0, 2.0, 3.0], nrows=3, ncols=4)
+
+    def assign(A):
+        C = Tensor(A.dtype, (A.nrows, A.ncols))
+        C << gb.einsum("ij->ij", A)
+        return C
+
+    cases = {
+        "ij->ij": lambda A: gb.einsum("ij->ij", A).new(),
+        "ij->ji": lambda A: gb.einsum("ij->ji", A).new(),
+        "A.T, ji->ij": lambda A: gb.einsum("ji->ij", A.T).new(),
+        "<<": assign,
+    }
+    for name, f in cases.items():
+        A = fresh()
+        C = f(A)
+        want = C.to_dense(fill_value=0)
+        A[0, 0] = 9.0
+        np.testing.assert_array_equal(C.to_dense(fill_value=0), want, err_msg=name)
+        C[1, 1] = 5.0
+        assert A.nvals == 4, name  # (the entries above and A[0, 0], not C[1, 1])
+    A = fresh()
+    C = Tensor(A.dtype, (3, 4))
+    C << Tensor.from_matrix(A, copy=False)
+    A[0, 0] = 9.0
+    assert C.to_dense(fill_value=0)[0, 0] == 9.0
+
+
 def test_copy_on_write():
     rng = np.random.default_rng(12)
     T, values, present = random_tensor((2, 3, 4), rng)
@@ -1802,7 +1837,8 @@ def _race(work, read, n=300):
 )
 def test_other_threads_read_operands_unchanged(case, monkeypatch):
     """While a Tensor operation runs, another thread reading a Matrix the caller passed in (an
-    ``mttkrp`` factor, an operand) sees it unchanged: the Tensor works on copies of those. The
+    ``mttkrp`` factor, an operand) sees it unchanged: the Tensor works on a copy of a factor,
+    and reads an operand where it is (test_matrix_operands_are_read_in_place). The
     operations that take the stored arrays out of their Matrix for their whole run (the Numba
     TTM, MTTKRP and point lookup, the column-range filter) also copy it first when it was handed
     out (the Matrix of ``from_matrix(copy=False)``, ``T.ss.matrix``), which two cases check. The
@@ -1893,7 +1929,9 @@ def test_other_threads_read_operands_unchanged(case, monkeypatch):
 def test_matrix_operands_are_read_in_place(fmt, monkeypatch):
     """A Matrix operand of a Tensor operation, or the Matrix of ``from_matrix(copy=False)``, is
     never unloaded into a Container, so another thread may read it meanwhile: the short reads
-    of its arrays (its nonempty rows, for a cost estimate) go around it.
+    of its arrays (its nonempty rows, for a cost estimate) go around it. Same-shape
+    operations, masks, ``isequal`` and broadcasts read an operand where it is, with no copy (a
+    contraction may copy one to work on, as the compacted TTM does).
     """
     from graphblas.core import tensor
     from graphblas.core import tensor_layout as tl
@@ -1910,38 +1948,47 @@ def test_matrix_operands_are_read_in_place(fmt, monkeypatch):
     T3, _, _ = random_tensor((2, 300, m), rng, density=0.01) if fmt == "csr" else (None, 0, 0)
     v = Tensor.from_dense(rng.random(m))
     U = rng.random((m, 3))
-    unloaded = []
-    enter = tl._Unloaded.__enter__
+    unloaded, copied = [], []
+    enter, dup = tl._Unloaded.__enter__, Matrix.dup
 
     def spy_enter(self):
         unloaded.append(self.M is A)
         return enter(self)
 
+    def spy_dup(self, *args, **kwargs):
+        copied.append(self is A)
+        return dup(self, *args, **kwargs)
+
     monkeypatch.setattr(tl._Unloaded, "__enter__", spy_enter)
+    monkeypatch.setattr(Matrix, "dup", spy_dup)
 
     def masked():
         C = Tensor(T2.dtype, T2.shape)
         C(A.S) << T2
         return C
 
-    # Lambdas, so that each operation builds its expression inside the spy
+    # Lambdas, so that each operation builds its expression inside the spies
     ops = {
         "T2 + A": lambda: (T2 + A).new(),  # noqa: PLW0108
         "A * T2": lambda: (A * T2).new(),  # noqa: PLW0108
         "isequal": lambda: T2.isequal(A),
         "mask": masked,
         "A * v": lambda: (A * v).new(),  # noqa: PLW0108
-        "einsum ij,jr->ir": lambda: gb.einsum("ij,jr->ir", A, U).new(),
-        "tensordot": lambda: Tensor.from_matrix(A, copy=False).tensordot(U, ([1], [0])).new(),
     }
     if T3 is not None:
         ops["T3 * A"] = lambda: (T3 * A).new()  # noqa: PLW0108
+    contractions = {
+        "einsum ij,jr->ir": lambda: gb.einsum("ij,jr->ir", A, U).new(),
+        "tensordot": lambda: Tensor.from_matrix(A, copy=False).tensordot(U, ([1], [0])).new(),
+    }
     control = gb.ss.config["jit_c_control"]
     try:
-        for name, f in ops.items():
+        for name, f in {**ops, **contractions}.items():
             unloaded.clear()
+            copied.clear()
             f()
-            assert not any(unloaded), name
+            assert not any(unloaded), f"{name}: unloaded"
+            assert name in contractions or not any(copied), f"{name}: copied"
     finally:
         gb.ss.config["jit_c_control"] = control  # the array-UDT TTM engine may have raised it
 
