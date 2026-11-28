@@ -1732,20 +1732,20 @@ def _race(work, read, n=300):
 
 @pytest.mark.slow
 @pytest.mark.parametrize(
-    "case", ["mttkrp factor", "from_matrix(copy=False)", "view", "ss.matrix", "Matrix operand"]
+    "case", ["mttkrp factor", "from_matrix(copy=False)", "ss.matrix", "Matrix operand"]
 )
 def test_other_threads_read_operands_unchanged(case, monkeypatch):
     """While a Tensor operation runs, another thread reading a Matrix the caller passed in (an
     ``mttkrp`` factor, an operand) sees it unchanged: the Tensor works on copies of those. The
     operations that take the stored arrays out of their Matrix for their whole run (the Numba
-    TTM, MTTKRP and point lookup, the column-range filter) also copy it first when something
-    else can see it (the Matrix of ``from_matrix(copy=False)``, ``T.ss.matrix``, a view), which
-    the other cases check. Those are not safe in every operation: shorter reads of the arrays,
-    in cost estimates, still unload them in place.
+    TTM, MTTKRP and point lookup, the column-range filter) also copy it first when it was handed
+    out (the Matrix of ``from_matrix(copy=False)``, ``T.ss.matrix``), which two cases check.
+    Those are not safe in every operation: shorter reads of the arrays, in cost estimates,
+    still unload them in place, as they do a view's.
     """
     from graphblas.core import _has_numba, tensor
 
-    if not _has_numba:
+    if not _has_numba and case != "Matrix operand":
         pytest.skip("the paths that read the stored arrays in place need Numba")
     monkeypatch.setattr(tensor, "_TTM_KERNEL_MIN_NNZ", 1)
     monkeypatch.setattr(tensor, "_TTM_ENGINES", ("numba", "products"))
@@ -1769,15 +1769,6 @@ def test_other_threads_read_operands_unchanged(case, monkeypatch):
         def work():
             return T.tensordot(U, ([1], [0])).new()  # the Numba TTM, in the stored order
 
-    elif case == "view":
-        T, _, _ = random_tensor((30, 40, 50), rng, density=0.05, layout=((0, 1), (2,)))
-        seen = T.permute_dims((2, 0, 1))
-        assert seen._store is T._store
-        points = tuple(c[:500] for c in T.to_coo()[0])
-
-        def work():
-            return T.vindex[points]  # the Numba lookup
-
     elif case == "ss.matrix":
         T, _, _ = random_tensor((40, 50, 60, 30), rng, density=0.01, layout=((0, 1, 2), (3,)))
         seen = T.ss.matrix
@@ -1793,7 +1784,7 @@ def test_other_threads_read_operands_unchanged(case, monkeypatch):
         seen = Matrix.from_coo(rows, cols, rng.random(rows.size), nrows=2**20, ncols=64)
         assert seen.ss.format == "hypercsr"
         v = Tensor.from_dense(rng.random(64))
-        n = 2000  # (a short window: more tries)
+        n = 2000  # the window is short, so try more often
 
         def work():
             return (seen * v).new()

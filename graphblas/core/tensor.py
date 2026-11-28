@@ -2201,15 +2201,18 @@ def _in_layout(t, layout, nthreads):
 
 
 def _unloadable(t, M):
-    """``M``, or a copy of it if it is ``t``'s stored Matrix and anything else can see that
-    Matrix: another Tensor sharing the store, or a Matrix handed out (``to_matrix(copy=False)``,
-    ``ss.matrix``, ``from_matrix(copy=False)``). For a caller that unloads ``M`` into a
-    Container while it works: until it is loaded back, ``M`` is empty to every other reader,
-    in other threads too.
+    """``M``, or a copy of it if it is ``t``'s stored Matrix and that Matrix was handed out
+    (``to_matrix(copy=False)``, ``ss.matrix``, ``from_matrix(copy=False)``), so the caller may
+    hold it. Callers unload ``M`` into a Container while they work; until they load it back,
+    ``M`` reads as empty to every other reader, in other threads too.
+
+    Another Tensor that shares the store (a view, a ``dup``) is not a reason to copy: the user
+    guide says not to use those from two threads at once, and code that takes a copy-on-write
+    ``dup`` before deferred work would pay a copy on every call.
     """
-    copy = M is t._M and t._shared()
+    copy = M is t._M and t._store.exported
     if census.on:
-        census.note("unload", "copy: shared" if copy else "in place")
+        census.note("unload", "copy: handed out" if copy else "in place")
     return M.dup() if copy else M
 
 

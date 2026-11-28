@@ -319,8 +319,8 @@ def _lookup_numba(t, rows, cols):
 
     if not _has_numba or t.dtype._is_udt:
         return None
-    M = _t._unloadable(t, t._M)
-    fmt = tl.stored_format(M)
+    fmt = tl.stored_format(t._M)
+    M = _t._unloadable(t, t._M)  # a copy keeps the format
     np_type = M.dtype.np_type
     with tl._Unloaded(M) as cont:
         if fmt in {"bitmapr", "fullr"}:

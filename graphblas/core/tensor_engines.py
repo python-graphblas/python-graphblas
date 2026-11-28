@@ -165,10 +165,12 @@ def _ttm_numba(updater, a, b, op, a_axes, b_axes):
     # so (free axes | axis), every free axis in the rows, is always a target)
     _, _, state = tl.plan(a._shape, a._layout.state, targets, a._M._nvals, nthreads)
     layout = Layout.from_state(state)
-    X = _unloadable(a, _in_layout(a, layout, updater.opts.get("nthreads")))
+    X = _in_layout(a, layout, updater.opts.get("nthreads"))
     if tl.stored_format(X) not in {"csr", "hypercsr"}:
         return None
     from . import tensor_numba
+
+    X = _unloadable(a, X)
 
     U = _ttm_factor(b, kb)
     R = U.shape[1]
@@ -299,10 +301,12 @@ def _mttkrp_numba(x, mats, mode, nthreads, *, layout=None, own=frozenset()):
         # longer than the entries (a hypersparse output) takes the products, sized by the
         # entries (a mode of 2^40 at R = 3 would need 24 TiB)
         return None
-    X = _unloadable(x, _in_layout(x, layout, nthreads))
+    X = _in_layout(x, layout, nthreads)
     if tl.stored_format(X) not in {"csr", "hypercsr"}:
         return None
     from . import tensor_numba
+
+    X = _unloadable(x, X)
 
     order = (*layout.rows, *layout.cols)
     nnz = X._nvals
@@ -443,7 +447,9 @@ def _mttkrp_recipe(updater, x, mats, mode, R, op, own=frozenset()):
         for a in range(x.ndim):
             if a != mode:
                 terms.append(letters[a] + letters[-1])
-                # (a factor Matrix the caller passed in is copied, so the einsum never unloads it)
+                # Copy a factor Matrix the caller passed in, so the einsum never unloads it. No
+                # test sees this today: these factors are full, and the short reads of the
+                # arrays return early on full storage.
                 tensors.append(Tensor.from_matrix(mats[a], copy=a not in own))
         output = letters[mode] + letters[-1]
         if census.on:
