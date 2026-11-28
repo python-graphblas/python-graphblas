@@ -295,17 +295,6 @@ def _get_limits(max_rows, min_rows, max_columns):
     return max_rows, min_rows, max_columns
 
 
-def _with_ellipsis_row(df):
-    """Return a copy of ``df`` with a last row of "...", marking entries it does not show.
-
-    pandas 3.1 deprecates setting a str into a new row of a numeric column (Pandas4Warning),
-    so the columns are made object first, as the "..." would make them anyway.
-    """
-    df = df.astype(object)
-    df.loc["..."] = ["..."] * df.shape[1]
-    return df
-
-
 def _terminal_rows():
     # rows available for data: terminal height minus dots + prompt + header
     return shutil.get_terminal_size()[1] - 3
