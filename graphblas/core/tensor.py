@@ -1655,6 +1655,8 @@ _COMPARISONS = ("eq", "ne", "lt", "le", "gt", "ge")
 def _tensor_from_pickle(M, shape, rows, cols, pinned, name):
     """The Tensor that ``Tensor.__reduce__`` pickled, over its unpickled Matrix."""
     if not tl.is_by_row(M):
+        # A guard: Matrix.__reduce__ keeps the orientation (even under a global by_col
+        # format), so this does not run today
         M.ss.config["format"] = "by_row"
     return Tensor._from_M(M, shape, Layout(rows, cols), pinned=pinned, name=name)
 
