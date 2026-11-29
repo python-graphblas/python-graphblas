@@ -223,6 +223,11 @@ def to_pydata_sparse(T, format="coo", *, compressed_axes=None):
         raise ValueError(f"Invalid format: {format}")
     if compressed_axes is not None and format != "gcxs":
         raise ValueError("compressed_axes applies to the 'gcxs' format only")
+    if T.dtype._is_udt and T.dtype.np_type.subdtype is not None:
+        raise ValueError(
+            f"pydata sparse arrays hold one value per entry; {T.dtype} holds an array "
+            "(as for a Matrix, whose export raises too)"
+        )
     shape = T._shape
     if format == "gcxs" and T.ndim >= 2:
         nvals = T.nvals
@@ -253,7 +258,7 @@ def to_pydata_sparse(T, format="coo", *, compressed_axes=None):
     # the layout is not the identity axis order), unraveled into the (ndim, nvals) array
     M, lay = tl.c_order(T._M, shape, T._layout)
     r, c, values = M.to_coo()
-    indices = np.empty((T.ndim, values.size), np.int64)
+    indices = np.empty((T.ndim, len(values)), np.int64)
     _unravel_into(r.view(np.int64), shape, lay.rows, indices)
     _unravel_into(c.view(np.int64), shape, lay.cols, indices)
     s = sparse.COO(indices, values, shape=shape, sorted=True, has_duplicates=False, fill_value=0)

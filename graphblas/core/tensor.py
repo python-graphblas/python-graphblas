@@ -797,7 +797,9 @@ class Tensor(BaseType):
         Missing entries take ``fill_value``; without one, a missing entry raises.
         """
         M, _ = tl.c_order(self._M, self._shape, self._layout)
-        return M.to_dense(fill_value, dtype).reshape(self._shape)
+        dense = M.to_dense(fill_value, dtype)
+        # An array UDT's element adds its own axes, as for Matrix.to_dense
+        return dense.reshape(self._shape + dense.shape[2:])
 
     def _named(self, name):
         if name is not None:

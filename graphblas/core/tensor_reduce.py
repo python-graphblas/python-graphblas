@@ -467,14 +467,15 @@ def _reduce_rebuild(M, shape, layout, A, op):
     entry each, and the path for UDTs.
     """
     coords, values = tl.coords_of(M, shape, layout.state)
+    n = len(values)  # entries: an array UDT gives an (n, ...) array of values
     # The layout may already lack axes reduced by earlier steps
     kept = [x for x in sorted(layout.seq) if x not in A]
     kshape = tuple(shape[x] for x in kept)
-    lay = tl.default_layout(kshape, values.size)
+    lay = tl.default_layout(kshape, n)
     rows = tuple(kept[i] for i in lay.rows)
     cols = tuple(kept[i] for i in lay.cols)
-    r = tl.ravel(coords, shape, rows, n=values.size)
-    c = tl.ravel(coords, shape, cols, n=values.size)
+    r = tl.ravel(coords, shape, rows, n=n)
+    c = tl.ravel(coords, shape, cols, n=n)
     out = tl.from_coo(
         r,
         c,

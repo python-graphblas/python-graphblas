@@ -100,6 +100,14 @@ def _region_value(value, shape, dtype):
 
     if isinstance(value, Scalar) or np.isscalar(value) and not isinstance(value, (str, bytes)):
         return value
+    if (
+        dtype._is_udt
+        and (sub := dtype.np_type.subdtype) is not None
+        and isinstance(value, (np.ndarray, list, tuple))
+        and np.shape(value) == sub[1]
+    ):
+        # One element of an array UDT, as Matrix's setitem takes it
+        return Scalar.from_value(np.asarray(value), dtype, is_cscalar=False)
     if isinstance(value, BaseExpression) and value.output_type is Scalar:
         return value.new()
     if hasattr(value, "_to_expr") and not isinstance(value, Tensor):
@@ -384,7 +392,7 @@ def _lookup_graphblas(t, rows, cols):
     # Each hit is one of the points: its key's position among theirs (a binary search)
     at = np.searchsorted(ukey, encode(hr.view(np.int64), hc.view(np.int64)))
     found_u = np.zeros(urows.size, bool)
-    vals_u = np.empty(urows.size, hv.dtype)
+    vals_u = np.empty((urows.size, *hv.shape[1:]), hv.dtype)  # an array UDT adds its shape
     found_u[at] = True
     vals_u[at] = hv
     inverse = inverse.ravel()
@@ -477,7 +485,7 @@ def _along_by_entries(t, idx, axis, shape):
     from .tensor import Tensor
 
     coords, vals = t.to_coo(sort=False)
-    n = vals.size
+    n = len(vals)  # entries: an array UDT gives an (n, ...) array of values
     k = np.unravel_index(np.arange(idx.size, dtype=np.int64), idx.shape)
     shared = [a for a in range(t.ndim) if a != axis and idx.shape[a] > 1 and t._shape[a] > 1]
     keys = [np.concatenate([coords[axis], idx.ravel()])]
@@ -860,7 +868,7 @@ def _extract_recipe(updater, t, sel, keys):
     # column group), and the only way past _MAX_LISTED positions
     r, c, vals = t._M.to_coo(sort=False)
     r, c = r.view(np.int64), c.view(np.int64)
-    keep = np.ones(vals.size, bool)
+    keep = np.ones(len(vals), bool)  # entries: an array UDT gives an (n, ...) array
     for a in range(t.ndim):
         s = sel[a]
         if isinstance(keys[a], slice) and keys[a] == slice(None):
@@ -890,7 +898,7 @@ def _extract_recipe(updater, t, sel, keys):
             out[renum[a]] = order[left[rep] + offs]
         else:
             out[renum[a]] = _positions(s, coord)[1]
-    n = vals.size
+    n = len(vals)
     rr = tl.ravel(out, shape, layout.rows, n=n)
     cc = tl.ravel(out, shape, layout.cols, n=n)
     M = tl.from_coo(rr, cc, vals, t.dtype, tl.prod(shape, layout.rows), tl.prod(shape, layout.cols))

@@ -4098,6 +4098,60 @@ def test_select_on_a_udt_matches_matrix():
         assert T.select(op, np.array([1.0, 2.0])).new().to_matrix().isequal(want), op
 
 
+@pytest.mark.parametrize("layout", [None, ((1,), (0,)), ((0, 1), ()), ((), (1, 0))])
+def test_array_udt_values_through_rebuilds_and_gathers(layout):
+    """A Tensor of an array UDT (two float64 per entry) reduces along an axis, gathers, extracts
+    and converts as the two FP64 Tensors of its components do: the paths that rebuild or
+    gather the values count entries, not array elements. ``to_dense`` adds the element axis
+    as ``Matrix.to_dense`` does, a setitem takes an array of the element's shape as one
+    value, and pydata sparse, which holds one number per entry, refuses it as for a Matrix.
+    """
+    arr = dtypes.register_anonymous(np.dtype((np.float64, (2,))), "TensorArrayUDT2")
+    rng = np.random.default_rng(3)
+    coords = tuple(np.argwhere(rng.random((3, 4)) < 0.5).T)
+    vals = rng.integers(1, 9, (coords[0].size, 2)).astype(np.float64)
+    T = Tensor.from_coo(coords, vals, arr, shape=(3, 4), layout=layout)
+    parts = [
+        Tensor.from_coo(coords, vals[:, k].copy(), shape=(3, 4), layout=layout) for k in (0, 1)
+    ]
+
+    def check(name, f):
+        R = f(T)
+        R = R.new() if isinstance(R, TensorExpression) else R
+        R._check_invariants()
+        want = [f(P) for P in parts]
+        want = [w.new() if isinstance(w, TensorExpression) else w for w in want]
+        (got_coords, got), (want_coords, w0), (_, w1) = R.to_coo(), *(w.to_coo() for w in want)
+        for g, w in zip(got_coords, want_coords, strict=True):
+            np.testing.assert_array_equal(g, w, err_msg=name)
+        np.testing.assert_array_equal(got.reshape(-1, 2), np.column_stack([w0, w1]), err_msg=name)
+
+    from graphblas.core import _has_numba
+
+    rows, cols = np.array([0, 2, 1]), np.array([1, 3, 0])
+    if _has_numba:  # built-in ops work on UDTs only with Numba
+        check("first along 1", lambda X: X.reduce(gb.agg.first, axis=1))
+        check("last along 0", lambda X: X.reduce(gb.agg.last, axis=0))
+        check("plus along 1", lambda X: X.reduce(monoid.plus, axis=1))
+        check("max along 0", lambda X: X.reduce(monoid.max, axis=0))
+        check("einsum ij->i", lambda X: gb.einsum("ij->i", X))
+    check("take", lambda X: X.take([2, 0], axis=1))
+    check("fancy", lambda X: X[[1, 0], [2, 0]])
+    check("slices", lambda X: X[1:, 0:3])
+    check("all of it", lambda X: X[0:, 0:])
+    if _has_numba:  # without it, vindex's binary.first does not take a UDT
+        check("vindex", lambda X: X.vindex[rows, cols])
+    dense = T.to_dense(fill_value=np.zeros(2))
+    assert dense.shape == (3, 4, 2)
+    want = np.stack([P.to_dense(fill_value=0.0) for P in parts], axis=-1)
+    np.testing.assert_array_equal(dense, want)
+    T[0, 1] = np.array([7.0, 8.0])
+    assert T[0, 1].new().to_coo()[1].tolist() == [[7.0, 8.0]]
+    pytest.importorskip("sparse")
+    with pytest.raises(ValueError, match="one value per entry"):
+        T.to_pydata_sparse()
+
+
 def test_select_and_apply_take_a_0d_tensor():
     # a full reduction is a 0-d Tensor, which serves as the scalar operand
     X = Tensor.from_coo(([0, 1, 1], [0, 0, 1], [1, 2, 0]), [1.0, 5.0, 3.0], shape=(2, 2, 3))
