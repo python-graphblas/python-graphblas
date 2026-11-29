@@ -422,6 +422,67 @@ def test_from_scipy_sparse_compressed_duplicates(format):
     np.testing.assert_array_equal(B.to_dense(fill_value=0), b.toarray())
 
 
+def _stored_by_col(A):
+    ptr = gb.core.ffi.new("int32_t*")
+    lib = gb.core.lib
+    assert lib.GrB_Matrix_get_INT32(A.gb_obj[0], ptr, lib.GrB_STORAGE_ORIENTATION_HINT) == 0
+    return ptr[0] == lib.GrB_COLMAJOR
+
+
+@pytest.mark.skipif("not ss")
+@pytest.mark.parametrize("global_format", [None, "by_col"])
+def test_from_scipy_sparse_empty_compressed_orientation(global_format):
+    """A csr array returns a Matrix stored by row, and a csc array by column, empty or not.
+
+    This is for arrays in scipy's canonical format, as these are; others are built from coo.
+    The test fails if an empty array returns ``Matrix(dtype, nrows, ncols)``. That Matrix is
+    stored in the global format, which is by row by default (wrong for csc) and by column
+    under a by-column global format (wrong for csr).
+    """
+    if global_format is not None:
+        if gb.backend != "suitesparse":
+            pytest.skip("the global format is in gb.ss")
+        prev = gb.ss.config["format"]
+        gb.ss.config["format"] = global_format
+    try:
+        for cls, by_col in [(ss.csr_array, False), (ss.csc_array, True)]:
+            for a in [cls((3, 4)), cls((0, 0)), cls(np.eye(3, 4))]:
+                A = gb.io.from_scipy_sparse(a)
+                assert A.shape == a.shape
+                assert A.nvals == a.nnz
+                assert _stored_by_col(A) is by_col
+    finally:
+        if global_format is not None:
+            gb.ss.config["format"] = prev
+
+
+@pytest.mark.skipif("not ss")
+@pytest.mark.parametrize("format", ["csr", "csc", "coo"])
+def test_from_scipy_sparse_keeps_signed_zeros(format):
+    """Values that compare equal but differ in their bits keep their bits.
+
+    On suitesparse, the csr and csc imports store values that are all the same as one iso
+    value. The test fails if they treat ``0.0`` and ``-0.0`` as the same value.
+    """
+    cases = [([0.0, -0.0], False), ([-0.0, 0.0], False), ([-0.0, -0.0], True)]
+    if dtypes._supports_complex:
+        cases.append(([0j, complex(0, -0.0)], False))
+    for data, iso in cases:
+        a = ss.coo_array((np.array(data), ([0, 1], [0, 1])), shape=(2, 2)).asformat(format)
+        A = gb.io.from_scipy_sparse(a)
+        _, _, values = A.to_coo()
+        np.testing.assert_array_equal(np.signbit(values.real), np.signbit(np.real(data)))
+        np.testing.assert_array_equal(np.signbit(values.imag), np.signbit(np.imag(data)))
+        if suitesparse and format != "coo":  # only the csr and csc imports look for iso
+            assert A.ss.is_iso is iso
+    # Values with the same bits, NaNs included, are one iso value
+    a = ss.coo_array((np.full(3, np.nan), ([0, 1, 2], [0, 1, 2])), shape=(3, 3))
+    A = gb.io.from_scipy_sparse(a.asformat(format))
+    assert np.isnan(A.to_coo()[2]).all()
+    if suitesparse and format != "coo":
+        assert A.ss.is_iso
+
+
 @pytest.mark.skipif("not ss")
 @pytest.mark.parametrize("engine", ["auto", "scipy", "fast_matrix_market"])
 def test_matrix_market_sparse_duplicates(engine):
