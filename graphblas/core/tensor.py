@@ -1662,7 +1662,8 @@ class TensorExpression(BaseExpression):
             updater = output(**opts)
         else:
             # The output starts empty, so masking with replace gives the same result and
-            # lets the output take the result's layout.
+            # lets the output take the result's layout; a replace given is taken in its place
+            opts.pop("replace", None)
             updater = output(mask=mask, replace=True, **opts)
         self.args[-2](updater, *self.args[-1])
         return output

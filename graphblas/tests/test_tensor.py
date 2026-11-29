@@ -1824,6 +1824,20 @@ def test_when_an_operand_is_read():
     assert expr.new().to_dense(fill_value=0)[0, 0] == 11.0
 
 
+def test_new_with_a_mask_takes_replace_and_accum():
+    """``expr.new(mask=..., replace=...)`` and ``accum=`` run, as for a Matrix expression: the
+    output starts empty, so neither changes the result.
+    """
+    X = Tensor.from_dense(np.arange(1.0, 5.0).reshape(2, 2))
+    M = Tensor.from_coo([[0, 1], [1, 0]], [True, True], shape=(2, 2))
+    want = X.apply(gb.unary.identity).new(mask=M.S)
+    assert want.nvals == 2
+    for opts in [{"replace": True}, {"replace": False}, {"accum": binary.plus},
+                 {"replace": True, "accum": binary.plus}]:  # fmt: skip
+        got = X.apply(gb.unary.identity).new(mask=M.S, **opts)
+        assert got.isequal(want), opts
+
+
 def test_copy_on_write():
     rng = np.random.default_rng(12)
     T, values, present = random_tensor((2, 3, 4), rng)
