@@ -707,8 +707,8 @@ def _masked_three(terms, output, ops, typed, out_dt, fill):
 
 
 def _einsum_scalars(subscripts, ops, rdt):
-    """Einsum with the 0-d operands taken out as a product of scalars: the einsum of the
-    others, times that product. ``subscripts`` has an explicit output (``_explicit_einsum``).
+    """Einsum with the 0-d operands taken out: the einsum of the others, times each 0-d
+    operand in turn. ``subscripts`` has an explicit output (``_explicit_einsum``).
 
     Every operand is cast to ``rdt``, the dtype numpy's einsum computes in, first: bools are
     then counted, not or-ed, and narrow integers do not wrap before a wider factor.
@@ -719,11 +719,13 @@ def _einsum_scalars(subscripts, ops, rdt):
     inputs, arrow, output = subscripts.partition("->")
     terms = inputs.split(",")
     keep = [i for i, x in enumerate(ops) if x.ndim > 0]
-    factor = None
-    for x in ops:
-        if x.ndim == 0:
-            factor = x if factor is None else multiply(factor, x)
     if not keep:
         return _dense(lambda *a: np.einsum(subscripts, *a), (), *ops)
     rest = ",".join(terms[i] for i in keep) + arrow + output
-    return multiply(einsum(rest, *(ops[i] for i in keep)), factor)
+    out = einsum(rest, *(ops[i] for i in keep))
+    # One factor at a time, as numpy's terms multiply them: the factors' own product may
+    # overflow where the result does not
+    for x in ops:
+        if x.ndim == 0:
+            out = multiply(out, x)
+    return out

@@ -580,6 +580,19 @@ def test_einsum_with_a_scalar_computes_in_the_promoted_dtype(subscripts, operand
     np.testing.assert_array_equal(R.todense(), expected)
 
 
+def test_einsum_applies_its_0d_factors_one_at_a_time():
+    """The 0-d factors multiply the sum of the other operands one by one, as numpy's terms
+    multiply them, so their own product's overflow does not reach the result.
+    """
+    big = np.float32(1e30)
+    for v in [np.array([0.0, 1e-30], np.float32), np.zeros(1, np.float32)]:
+        expected = np.einsum("d,,->", v, big, big)
+        assert np.isfinite(expected)
+        R = xp.einsum("d,,->", xp.asarray(v), xp.asarray(big), xp.asarray(big))
+        assert R.dtype == expected.dtype
+        np.testing.assert_allclose(R.todense(), expected, rtol=1e-6)
+
+
 def test_einsum_takes_a_zero_0d_operand_as_a_zero_fill():
     """A 0-d operand whose value is 0 is a zero fill, so every term is skipped, whether or not
     another 0-d operand is nonzero: a stored NaN times it gives no term.
