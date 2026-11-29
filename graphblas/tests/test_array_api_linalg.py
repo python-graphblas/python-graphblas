@@ -191,6 +191,25 @@ def test_vector_norm(order):
                 )
 
 
+def test_vector_norm_inf_of_an_empty_axis_is_zero():
+    # As numpy's: the largest magnitude over no values is 0 (max with an initial 0). The
+    # smallest has no such value, and both raise.
+    for shape, axis, keepdims in [
+        ((0,), None, False),
+        ((0, 3), 0, False),
+        ((2, 0), 1, True),
+        ((0, 3), None, False),
+    ]:
+        for dtype in [np.float64, np.float32, np.int64]:
+            a = np.zeros(shape, dtype)
+            expected = np.linalg.vector_norm(a, ord=np.inf, axis=axis, keepdims=keepdims)
+            R = xp.linalg.vector_norm(xp.asarray(a), ord=xp.inf, axis=axis, keepdims=keepdims)
+            assert R.dtype == expected.dtype
+            assert_array_equal(R, expected)
+            with pytest.raises(ValueError, match="empty axis"):
+                xp.linalg.vector_norm(xp.asarray(a), ord=-xp.inf, axis=axis)
+
+
 @pytest.mark.parametrize("order", ["fro", 1, -1, math.inf, -math.inf, 2, -2, "nuc"])
 def test_matrix_norm(order):
     for fill in [0.0, 1.0]:

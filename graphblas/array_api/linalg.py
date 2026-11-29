@@ -174,6 +174,7 @@ def vector_norm(x, /, *, axis=None, keepdims=False, ord=2):  # noqa: A002 (the A
     from ._elementwise import pow as pow_
     from ._elementwise import sqrt, square
     from ._searching import count_nonzero
+    from ._statistical import _axes
     from ._statistical import max as max_
     from ._statistical import min as min_
     from ._statistical import sum as sum_
@@ -188,6 +189,10 @@ def vector_norm(x, /, *, axis=None, keepdims=False, ord=2):  # noqa: A002 (the A
     if ord == 1:
         return sum_(a, axis=axis, keepdims=keepdims)
     if ord == _math.inf:
+        if _math.prod(x.shape[i] for i in _axes(x, axis)) == 0:
+            # The largest magnitude over no values is 0, as numpy's max with an initial 0;
+            # the sum of no values is that 0, in the right shape and dtype
+            return sum_(a, axis=axis, keepdims=keepdims)
         return max_(a, axis=axis, keepdims=keepdims)
     if ord == -_math.inf:
         return min_(a, axis=axis, keepdims=keepdims)
