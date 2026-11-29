@@ -523,6 +523,18 @@ def _select_recipe(updater, a, op, thunk):
     _store(updater, A.select(op, thunk), a._shape, L)
 
 
+def _select_by_comparison_recipe(updater, a, comparison, thunk):
+    """``select`` valueeq or valuene on a UDT, as Matrix runs it: the entries that
+    ``comparison`` (``==`` or ``!=``) finds true against ``thunk``.
+    """
+    L = _choose_layout(updater, (a,), a._M._nvals)
+    A = _in_layout(a, L, updater.opts.get("nthreads"))
+    keep = A.apply(comparison, right=thunk).new(name="M_temp")
+    out = tl.new_matrix(A.dtype, A._nrows, A._ncols)
+    out(mask=keep.V) << A
+    _store(updater, out, a._shape, L, fresh=True)
+
+
 def _apply_recipe(updater, a, op, right, left):
     L = _choose_layout(updater, (a,), a._M._nvals)
     A = _in_layout(a, L, updater.opts.get("nthreads"))

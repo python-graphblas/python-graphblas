@@ -1310,6 +1310,20 @@ class Tensor(BaseType):
         # type, adjusted to select the same entries (_value_select_in_own_type). Its expression
         # is never computed; the recipe runs its op and thunk on the stored Matrix.
         probe = self._M.select(op, _as_scalar_operand(thunk))
+        if probe.op is None:
+            # A UDT: no select op lifts to it, so Matrix keeps the values ``==`` or ``!=``
+            # finds (vector._select_by_comparison), and so does the recipe
+            comparison = probe.args[-1][1].op
+            return TensorExpression(
+                "select",
+                _select_by_comparison_recipe,
+                [self],
+                (self, comparison, probe.args[1]),
+                dtype=self.dtype,
+                shape=self._shape,
+                op=comparison,
+                expr_repr="{0.name}.select({op})",
+            )
         if not _is_value_op(probe.op):
             raise NotImplementedError(
                 "Tensor.select supports the built-in value selectors (select.value*) only; "
@@ -2556,6 +2570,7 @@ from .tensor_ewise import (  # noqa: E402, F401 (also re-exports)
     _bcast_mult,
     _ewise_expr,
     _expand,
+    _select_by_comparison_recipe,
     _select_recipe,
 )
 from .tensor_reduce import (  # noqa: E402, F401 (also re-exports)

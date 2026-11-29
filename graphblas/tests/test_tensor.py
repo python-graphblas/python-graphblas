@@ -4066,6 +4066,38 @@ def test_any_all_over_no_axes_of_a_tensor_stored_n_by_1(name, ndim):
     assert R.dtype == dtypes.BOOL
 
 
+def test_select_on_a_udt_matches_matrix():
+    """``select`` valueeq and valuene on a UDT Tensor keep the entries ``Matrix.select`` keeps:
+    no select op lifts to a UDT, so Matrix compares with ``==`` or ``!=`` and the Tensor does
+    the same.
+    """
+    from graphblas.core import _has_numba
+
+    if not _has_numba:
+        pytest.skip("built-in ops work on UDTs only with Numba")
+    rec = dtypes.register_anonymous(np.dtype([("tensor_sel_a", np.int64), ("tensor_sel_b", "<f8")]))
+    values = np.zeros(4, rec.np_type)
+    values["tensor_sel_a"] = [1, 2, 1, 3]
+    values["tensor_sel_b"] = [0.5, 0.5, 0.5, 0.25]
+    A = Matrix.from_coo([0, 0, 1, 1], [0, 2, 1, 2], values, rec, nrows=2, ncols=3)
+    for layout in [None, ((1,), (0,))]:
+        T = Tensor.from_coo(([0, 0, 1, 1], [0, 2, 1, 2]), values, rec, shape=(2, 3), layout=layout)
+        for op in [gb.select.valueeq, gb.select.valuene, "==", "!="]:
+            want = A.select(op, values[0]).new()
+            got = T.select(op, values[0]).new()
+            got._check_invariants()
+            assert got.to_matrix().isequal(want), (op, layout)
+    with pytest.raises(KeyError, match="valuegt does not work"):
+        T.select(gb.select.valuegt, values[0])  # as Matrix: no ordering of a UDT
+    arr = dtypes.register_anonymous(np.dtype((np.float64, (2,))), "TensorSelectArr2")
+    vals = np.array([[1.0, 2.0], [3.0, 4.0], [1.0, 2.0]])
+    A = Matrix.from_coo([0, 1, 1], [0, 0, 2], vals, arr, nrows=2, ncols=3)
+    T = Tensor.from_coo(([0, 1, 1], [0, 0, 2]), vals, arr, shape=(2, 3))
+    for op in ["==", "!="]:
+        want = A.select(op, np.array([1.0, 2.0])).new()
+        assert T.select(op, np.array([1.0, 2.0])).new().to_matrix().isequal(want), op
+
+
 def test_select_and_apply_take_a_0d_tensor():
     # a full reduction is a 0-d Tensor, which serves as the scalar operand
     X = Tensor.from_coo(([0, 1, 1], [0, 0, 1], [1, 2, 0]), [1.0, 5.0, 3.0], shape=(2, 2, 3))
