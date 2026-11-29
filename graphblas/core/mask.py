@@ -196,21 +196,46 @@ class ComplementedValueMask(Mask):
         return f"~{self.parent._name_html}.V"
 
 
-def _is_no_mask(mask, accum, replace):
-    """Whether ``C(mask, accum, replace) << expr`` is ``C(accum) << expr``.
+def _stores_every_position(obj):
+    """Whether a Vector or Matrix stores a value at every position; finishes pending tuples."""
+    size = obj._size if obj.ndim == 1 else obj._nrows * obj._ncols
+    return obj._nvals == size
 
-    A structural mask that stores a value at every position selects every position.
-    This checks it only where it matters: with an accumulator, and without complement
-    or replace. There SuiteSparse:GraphBLAS 10.5.3 segfaults on such a mask when it
-    is full (assign method 08n, once a vector of the mask has more than 32 times the
-    entries of the update's), so the caller drops it. Counting the values finishes
-    the mask's pending work, which every masked GraphBLAS call does anyway.
+
+def _mask_for_accum(mask, accum):
+    """The mask to use for ``C(mask, accum) << expr``, or None for no mask.
+
+    SuiteSparse:GraphBLAS 10.5.3 segfaults on a full mask with an accumulator and no
+    complement, with or without replace (assign method 08n, once a vector of the mask
+    has more than 32 times the entries of the update's). So a mask that stores a value
+    at every position is changed here; any other mask is returned as it is:
+
+    - a structural one selects every position, which is no mask (None);
+    - a valued one selects the positions whose value is true. They become a structural
+      mask, or no mask if they are every position.
+
+    Replace keeps its meaning: with no mask it removes nothing, and with the structural
+    mask it removes what the valued one would. Counting the mask's values finishes its
+    pending tuples, which every masked GraphBLAS call does anyway; only a valued mask
+    that stores every position costs a pass over its values (a select for bool and
+    integer types, ``mask.new()`` for others).
     """
-    if accum is None or replace or mask.complement or not mask.structure:
-        return False
+    if accum is None or mask.complement:
+        return mask
     parent = mask.parent
-    size = parent._size if parent.ndim == 1 else parent._nrows * parent._ncols
-    return parent._nvals == size
+    if not _stores_every_position(parent):
+        return mask
+    if not mask.structure:
+        if parent.dtype._is_udt:
+            return mask  # GraphBLAS rejects it as a valued mask
+        if parent.dtype.np_type.kind in "biu":
+            selected = parent.select("!=", 0).new()  # faster than mask.new() here
+        else:
+            # A value mask tests the bytes of a value, so -0.0 selects; ``!= 0`` would not
+            selected = mask.new()
+        if not _stores_every_position(selected):
+            return selected.S
+    return None
 
 
 def _check_mask(mask, output=None, strict_kind=False):

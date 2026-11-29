@@ -146,8 +146,8 @@ gb.init(sys.argv[1], blocking=sys.argv[2] == "blocking")
 from graphblas import Matrix, Vector, binary, unary
 
 print("package: " + gb.__file__)
-# More than 32 positions per row against one entry per row of A, and few enough
-# entries (2 of 100) that GraphBLAS keeps C sparse, not bitmap
+# More than 32 positions per row against at most two entries per row of A, and few
+# enough entries (2 of 100) that GraphBLAS keeps C sparse, not bitmap
 n = 100
 
 
@@ -158,73 +158,196 @@ def every_position_pending():
     return M
 
 
+def C_new():
+    return Matrix.from_coo([0, 0], [0, n - 1], [1, 1], nrows=1, ncols=n)
+
+
+def w_new():
+    return Vector.from_coo([0, n - 1], [1, 1], size=n)
+
+
 M = Matrix.from_dense(np.ones((1, n), bool))
 m = Vector.from_dense(np.ones(n, bool))
+# Full value masks that select all but column 5: bool, int and float. A value mask
+# tests the bytes of a value, so NaN and -0.0 (column 7) select.
+some = np.ones(n, bool)
+some[5] = False
+Mb = Matrix.from_dense(some[None, :])
+Mi = Matrix.from_dense(np.where(some, 2, 0)[None, :])
+floats = np.where(some, np.nan, 0.0)
+floats[7] = -0.0
+Mf = Matrix.from_dense(floats[None, :])
+mb = Vector.from_dense(some)
 A = Matrix.from_coo([0], [n - 1], [2], nrows=1, ncols=n)
+A2 = Matrix.from_coo([0, 0], [5, n - 1], [2, 2], nrows=1, ncols=n)
+A3 = Matrix.from_coo([0, 0, 0], [5, 7, n - 1], [2, 2, 2], nrows=1, ncols=n)
 Acol = Matrix.from_coo([n - 1], [0], [2], nrows=n, ncols=1)
 B = Matrix.from_coo([0], [n - 1], [2], nrows=n, ncols=n)
 u = Vector.from_coo([n - 1], [2], size=n)
-matrix_cases = {
-    "C(M.S, plus) << A": lambda C: C(M.S, binary.plus).update(A),
-    "M from_coo": lambda C: C(
-        Matrix.from_coo([0] * n, range(n), True, nrows=1, ncols=n).S, binary.plus
-    ).update(A),
-    "M pending": lambda C: C(every_position_pending().S, binary.plus).update(A),
-    "apply": lambda C: C(M.S, binary.plus).update(A.apply(unary.ainv)),
-    "ewise_add": lambda C: C(M.S, binary.plus).update(A.ewise_add(A)),
-    "transpose": lambda C: C(M.S, binary.plus).update(Acol.T),
-    "extract": lambda C: C(M.S, binary.plus).update(B[[0], :]),
-    "subassign": lambda C: C[:, :](M.S, binary.plus).update(A),
-    "row assign, Vector mask": lambda C: C(m.S, binary.plus)[0, :].update(u),
-    "row subassign": lambda C: C[0, :](m.S, binary.plus).update(u),
+u2 = Vector.from_coo([5, n - 1], [2, 2], size=n)
+
+
+def replaced(C, mask, T):
+    # C(mask, plus, replace=True) << T without the masked accumulate
+    E = C.dup(mask=mask)
+    E(binary.plus) << T.dup(mask=mask)
+    return E
+
+
+plus = binary.plus
+cases = {
+    # Structural masks that store every position: the same as no mask
+    "C(M.S, plus) << A": (C_new, lambda C: C(M.S, plus).update(A), lambda C: C(plus).update(A)),
+    "M from_coo": (
+        C_new,
+        lambda C: C(
+            Matrix.from_coo([0] * n, range(n), True, nrows=1, ncols=n).S, plus
+        ).update(A),
+        lambda C: C(plus).update(A),
+    ),
+    "M pending": (
+        C_new,
+        lambda C: C(every_position_pending().S, plus).update(A),
+        lambda C: C(plus).update(A),
+    ),
+    "apply": (
+        C_new,
+        lambda C: C(M.S, plus).update(A.apply(unary.ainv)),
+        lambda C: C(plus).update(A.apply(unary.ainv)),
+    ),
+    "ewise_add": (
+        C_new,
+        lambda C: C(M.S, plus).update(A.ewise_add(A)),
+        lambda C: C(plus).update(A.ewise_add(A)),
+    ),
+    "transpose": (C_new, lambda C: C(M.S, plus).update(Acol.T), lambda C: C(plus).update(Acol.T)),
+    "extract": (
+        C_new,
+        lambda C: C(M.S, plus).update(B[[0], :]),
+        lambda C: C(plus).update(B[[0], :]),
+    ),
+    "subassign": (C_new, lambda C: C[:, :](M.S, plus).update(A), lambda C: C(plus).update(A)),
+    "row assign, Vector mask": (
+        C_new,
+        lambda C: C(m.S, plus)[0, :].update(u),
+        lambda C: C(plus)[0, :].update(u),
+    ),
+    "row subassign": (
+        C_new,
+        lambda C: C[0, :](m.S, plus).update(u),
+        lambda C: C(plus)[0, :].update(u),
+    ),
+    "Vector w(m.S, plus) << u": (
+        w_new,
+        lambda w: w(m.S, plus).update(u),
+        lambda w: w(plus).update(u),
+    ),
+    "Vector apply": (
+        w_new,
+        lambda w: w(m.S, plus).update(u.apply(unary.ainv)),
+        lambda w: w(plus).update(u.apply(unary.ainv)),
+    ),
+    "Vector row extract": (
+        w_new,
+        lambda w: w(m.S, plus).update(B[0, :]),
+        lambda w: w(plus).update(B[0, :]),
+    ),
+    # Replace into an empty C: GraphBLAS drops replace there, so this is 08n too
+    "replace, empty C": (
+        lambda: Matrix(int, 1, n),
+        lambda C: C(M.S, plus, replace=True).update(A),
+        lambda C: C(plus).update(A),
+    ),
+    "replace, empty C, subassign": (
+        lambda: Matrix(int, 1, n),
+        lambda C: C[:, :](M.S, plus, replace=True).update(A),
+        lambda C: C(plus).update(A),
+    ),
+    "replace, empty Vector": (
+        lambda: Vector(int, n),
+        lambda w: w(m.S, plus, replace=True).update(u),
+        lambda w: w(plus).update(u),
+    ),
+    # Value masks that store every position, all true: the same as no mask
+    "C(M.V, plus) << A": (C_new, lambda C: C(M.V, plus).update(A), lambda C: C(plus).update(A)),
+    "bool Matrix as the mask": (C_new, lambda C: C(M, plus).update(A), lambda C: C(plus).update(A)),
+    "M.V pending": (
+        C_new,
+        lambda C: C(every_position_pending().V, plus).update(A),
+        lambda C: C(plus).update(A),
+    ),
+    "Vector w(m.V, plus) << u": (
+        w_new,
+        lambda w: w(m.V, plus).update(u),
+        lambda w: w(plus).update(u),
+    ),
+    # Value masks that store every position, one false: position 5 is masked out
+    "bool value mask": (
+        C_new,
+        lambda C: C(Mb.V, plus).update(A2),
+        lambda C: C(plus).update(A2.dup(mask=Mb.V)),
+    ),
+    "int value mask": (
+        C_new,
+        lambda C: C(Mi.V, plus).update(A2),
+        lambda C: C(plus).update(A2.dup(mask=Mi.V)),
+    ),
+    "float value mask (NaN and -0.0 select)": (
+        C_new,
+        lambda C: C(Mf.V, plus).update(A3),
+        lambda C: C(plus).update(A3.dup(mask=Mf.V)),
+    ),
+    "value mask, apply": (
+        C_new,
+        lambda C: C(Mb.V, plus).update(A2.apply(unary.ainv)),
+        lambda C: C(plus).update(A2.apply(unary.ainv).new(mask=Mb.V)),
+    ),
+    "value mask, subassign": (
+        C_new,
+        lambda C: C[:, :](Mb.V, plus).update(A2),
+        lambda C: C(plus).update(A2.dup(mask=Mb.V)),
+    ),
+    "value mask, replace": (
+        C_new,
+        lambda C: C(Mb.V, plus, replace=True).update(A2),
+        lambda C: C.update(replaced(C, Mb.V, A2)),
+    ),
+    "value mask, replace, empty C": (
+        lambda: Matrix(int, 1, n),
+        lambda C: C(Mb.V, plus, replace=True).update(A2),
+        lambda C: C(plus).update(A2.dup(mask=Mb.V)),
+    ),
+    "Vector value mask": (
+        w_new,
+        lambda w: w(mb.V, plus).update(u2),
+        lambda w: w(plus).update(u2.dup(mask=mb.V)),
+    ),
 }
-vector_cases = {
-    "w(m.S, plus) << u": lambda w: w(m.S, binary.plus).update(u),
-    "apply": lambda w: w(m.S, binary.plus).update(u.apply(unary.ainv)),
-    "row extract": lambda w: w(m.S, binary.plus).update(B[0, :]),
-}
-unmasked = {
-    "C(M.S, plus) << A": lambda C: C(binary.plus).update(A),
-    "M from_coo": lambda C: C(binary.plus).update(A),
-    "M pending": lambda C: C(binary.plus).update(A),
-    "apply": lambda C: C(binary.plus).update(A.apply(unary.ainv)),
-    "ewise_add": lambda C: C(binary.plus).update(A.ewise_add(A)),
-    "transpose": lambda C: C(binary.plus).update(Acol.T),
-    "extract": lambda C: C(binary.plus).update(B[[0], :]),
-    "subassign": lambda C: C(binary.plus).update(A),
-    "row assign, Vector mask": lambda C: C(binary.plus)[0, :].update(u),
-    "row subassign": lambda C: C(binary.plus)[0, :].update(u),
-}
-vector_unmasked = {
-    "w(m.S, plus) << u": lambda w: w(binary.plus).update(u),
-    "apply": lambda w: w(binary.plus).update(u.apply(unary.ainv)),
-    "row extract": lambda w: w(binary.plus).update(B[0, :]),
-}
-for name, update in matrix_cases.items():
-    C = Matrix.from_coo([0, 0], [0, n - 1], [1, 1], nrows=1, ncols=n)
+for name, (make, update, expected_update) in cases.items():
+    C = make()
     expected = C.dup()
-    unmasked[name](expected)
+    expected_update(expected)
     update(C)
     assert C.isequal(expected), name
     print("ok: " + name)
-for name, update in vector_cases.items():
-    w = Vector.from_coo([0, n - 1], [1, 1], size=n)
-    expected = w.dup()
-    vector_unmasked[name](expected)
-    update(w)
-    assert w.isequal(expected), name
-    print("ok: Vector " + name)
-C = Matrix.from_coo([0, 0], [0, n - 1], [1, 1], nrows=1, ncols=n)
-C(M.S, binary.plus) << A
+C = C_new()
+C(M.S, plus) << A
 assert C.isequal(Matrix.from_coo([0, 0], [0, n - 1], [1, 3], nrows=1, ncols=n))
+C = C_new()
+C(Mb.V, plus) << A2
+assert C.isequal(Matrix.from_coo([0, 0], [0, n - 1], [1, 3], nrows=1, ncols=n))
+C = C_new()
+C(Mf.V, plus) << A3
+assert C.isequal(Matrix.from_coo([0, 0, 0], [0, 7, n - 1], [1, 2, 3], nrows=1, ncols=n))
 print("done")
 """
 
 
 @pytest.mark.parametrize("blocking", ["blocking", "nonblocking"])
-def test_full_structural_mask_with_accum(blocking):
-    # A structural mask with a value at every position selects every position, so
-    # C(M.S, accum) << expr is C(accum) << expr, for every kind of update.
+def test_full_mask_with_accum(blocking):
+    # A mask with a value at every position selects every position (structural) or
+    # the positions whose value is true (valued), so C(mask, accum) << expr equals an
+    # update that GraphBLAS can do without that mask.
     repo_root = Path(__file__).resolve().parents[2]
     pythonpath = os.pathsep.join(filter(None, [str(repo_root), os.environ.get("PYTHONPATH")]))
     result = subprocess.run(

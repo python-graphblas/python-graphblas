@@ -7,7 +7,7 @@ from . import NULL
 from .descriptor import lookup as descriptor_lookup
 from .expr import AmbiguousAssignOrExtract, Updater
 from .literals import _literal_store_dtype
-from .mask import Mask, _check_mask, _is_no_mask
+from .mask import Mask, _check_mask, _mask_for_accum
 from .operator import UNKNOWN_OPCLASS, binary_from_string, find_opclass, get_typed_op
 from .udt import _fused_store_expr, _scalar_accum_operand, _store_cast_op
 from .utils import _Pointer, libget, output_type
@@ -508,12 +508,13 @@ class BaseType:
             # row/column with a Vector mask, so only enforce the strict
             # mask-kind match for full-tensor operations.
             strict_kind = expr.method_name != "__setitem__"
-            mask = _check_mask(mask, self, strict_kind=strict_kind)
-            complement = mask.complement
-            structure = mask.structure
-            if _is_no_mask(mask, accum, replace):
-                mask = None
-                structure = False
+            mask = _mask_for_accum(_check_mask(mask, self, strict_kind=strict_kind), accum)
+            if mask is None:
+                # A mask that selects every position is no mask, and replace removes nothing
+                complement = structure = replace = False
+            else:
+                complement = mask.complement
+                structure = mask.structure
 
         # Get descriptor based on flags
         desc = descriptor_lookup(
