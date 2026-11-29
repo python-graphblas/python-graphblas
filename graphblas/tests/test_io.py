@@ -422,13 +422,6 @@ def test_from_scipy_sparse_compressed_duplicates(format):
     np.testing.assert_array_equal(B.to_dense(fill_value=0), b.toarray())
 
 
-def _stored_by_col(A):
-    ptr = gb.core.ffi.new("int32_t*")
-    lib = gb.core.lib
-    assert lib.GrB_Matrix_get_INT32(A.gb_obj[0], ptr, lib.GrB_STORAGE_ORIENTATION_HINT) == 0
-    return ptr[0] == lib.GrB_COLMAJOR
-
-
 @pytest.mark.skipif("not ss")
 @pytest.mark.parametrize("global_format", [None, "by_col"])
 def test_from_scipy_sparse_empty_compressed_orientation(global_format):
@@ -450,7 +443,7 @@ def test_from_scipy_sparse_empty_compressed_orientation(global_format):
                 A = gb.io.from_scipy_sparse(a)
                 assert A.shape == a.shape
                 assert A.nvals == a.nnz
-                assert _stored_by_col(A) is by_col
+                assert (A.ss.orientation == "columnwise") is by_col
     finally:
         if global_format is not None:
             gb.ss.config["format"] = prev
