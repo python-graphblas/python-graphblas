@@ -47,10 +47,11 @@ times ``-1.0`` is ``-0.0``. ``-0.0`` is not identical to the fill ``0.0``, so a 
 ``-0.0`` times ``inf`` is NaN.
 
 Sums may round differently from numpy's, because the terms are added in another order.
-``einsum`` may also sum over an index that only one operand has before it multiplies, so
-with an infinity stored, a result can be an infinity where numpy's term-by-term sum is NaN:
-``xp.einsum("i,j->", xp.asarray([1.0, -2.0]), xp.asarray([-2.0, np.inf]))`` is ``-inf``,
-and ``np.einsum`` of the same values is NaN.
+``einsum`` may also sum over an index that not every operand has before it multiplies by
+the others, so with an infinity stored, a result can be an infinity where numpy's
+term-by-term sum is NaN: ``xp.einsum("i,j->", xp.asarray([1.0, -2.0]), xp.asarray([-2.0,
+np.inf]))`` is ``-inf``, and ``np.einsum`` of the same values is NaN. With three operands
+``"cd,c,cd->"``, the two that have ``d`` may be contracted over it first.
 
 .. _tn_array_api_other_fills:
 
