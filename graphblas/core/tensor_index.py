@@ -96,18 +96,18 @@ def _region_value(value, shape, dtype):
     """
     from .base import BaseExpression
     from .scalar import Scalar
-    from .tensor import Tensor, _as_tensor, _broadcast_shapes, _expand
+    from .tensor import Tensor, _as_tensor, _broadcast_shapes, _element_shape, _expand
 
     if isinstance(value, Scalar) or np.isscalar(value) and not isinstance(value, (str, bytes)):
         return value
-    if (
-        dtype._is_udt
-        and (sub := dtype.np_type.subdtype) is not None
-        and isinstance(value, (np.ndarray, list, tuple))
-        and np.shape(value) == sub[1]
-    ):
-        # One element of an array UDT, as Matrix's setitem takes it
-        return Scalar.from_value(np.asarray(value), dtype, is_cscalar=False)
+    if (sub := _element_shape(dtype)) and isinstance(value, (np.ndarray, list, tuple)):
+        vshape = np.shape(value)
+        if vshape == sub:
+            # One element of an array UDT, as Matrix's setitem takes it
+            return Scalar.from_value(np.asarray(value), dtype, is_cscalar=False)
+        if vshape[len(vshape) - len(sub) :] == sub:
+            # Elements of it along the last axes: a Tensor of the leading ones
+            value = Tensor.from_dense(value, dtype=dtype)
     if isinstance(value, BaseExpression) and value.output_type is Scalar:
         return value.new()
     if hasattr(value, "_to_expr") and not isinstance(value, Tensor):

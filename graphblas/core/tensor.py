@@ -766,14 +766,23 @@ class Tensor(BaseType):
         """
         _check_backend()
         values = np.asarray(values)
-        shape = values.shape
+        # An array UDT's element takes the last axes of the values, as for Matrix.from_dense
+        sub = () if dtype is None else _element_shape(lookup_dtype(dtype))
+        shape = values.shape[: values.ndim - len(sub)]
+        if values.shape[len(shape) :] != sub:
+            raise ValueError(
+                f"the last axes of values of shape {values.shape} must be the element shape "
+                f"{sub} of {dtype}"
+            )
         if layout is None:
-            lay = tl.default_layout(shape, values.size)
+            lay = tl.default_layout(shape, math.prod(shape))
         else:
             lay = tl.as_layout(layout, shape)
         nrows, ncols = tl.prod(shape, lay.rows), tl.prod(shape, lay.cols)
-        arr = np.transpose(values, lay.rows + lay.cols).reshape(nrows, ncols)
-        if not _is_nan(missing_value):
+        element_axes = tuple(range(len(shape), values.ndim))
+        arr = np.transpose(values, lay.rows + lay.cols + element_axes).reshape(nrows, ncols, *sub)
+        if sub or not _is_nan(missing_value):
+            # An array UDT's elements go to Matrix.from_dense with their missing_value as given
             M = Matrix.from_dense(arr, missing_value, dtype=dtype)  # stored by row, as fullr
         elif arr.dtype.kind in "fc":
             # NaN never equals NaN, so Matrix.from_dense's comparison would keep them all
@@ -1650,6 +1659,13 @@ _INFIX = {
     "pow": ("pow", "mult"),
 }
 _COMPARISONS = ("eq", "ne", "lt", "le", "gt", "ge")
+
+
+def _element_shape(dtype):
+    """The shape of one element: an array UDT's subarray shape, else ``()``."""
+    if dtype._is_udt and (sub := dtype.np_type.subdtype) is not None:
+        return sub[1]
+    return ()
 
 
 def _tensor_from_pickle(M, shape, rows, cols, pinned, name):

@@ -4128,7 +4128,7 @@ def test_array_udt_values_through_rebuilds_and_gathers(layout):
     and converts as the two FP64 Tensors of its components do: the paths that rebuild or
     gather the values count entries, not array elements. ``to_dense`` adds the element axis
     as ``Matrix.to_dense`` does, a setitem takes an array of the element's shape as one
-    value, and pydata sparse, which holds one number per entry, refuses it as for a Matrix.
+    value (test_array_udt_to_pydata_sparse_refuses for the pydata export).
     """
     arr = dtypes.register_anonymous(np.dtype((np.float64, (2,))), "TensorArrayUDT2")
     rng = np.random.default_rng(3)
@@ -4171,7 +4171,35 @@ def test_array_udt_values_through_rebuilds_and_gathers(layout):
     np.testing.assert_array_equal(dense, want)
     T[0, 1] = np.array([7.0, 8.0])
     assert T[0, 1].new().to_coo()[1].tolist() == [[7.0, 8.0]]
+
+
+@pytest.mark.parametrize("layout", [None, ((1,), (0,))])
+def test_array_udt_from_dense_and_region_setitem(layout):
+    """An array of elements of an array UDT, its last axes the element's, makes a Tensor of the
+    leading axes in ``from_dense`` and in a region's setitem, as for Matrix.
+    """
+    arr = dtypes.register_anonymous(np.dtype((np.float64, (2,))), "TensorArrayUDT2b")
+    values = np.arange(12.0).reshape(2, 3, 2)
+    T = Tensor.from_dense(values, dtype=arr, layout=layout)
+    T._check_invariants()
+    assert (T.shape, T.dtype) == ((2, 3), arr)
+    A = Matrix.from_dense(values, dtype=arr)
+    np.testing.assert_array_equal(T.to_dense(), A.to_dense())
+    row = np.array([[1.0, 1.0], [2.0, 2.0], [3.0, 3.0]])
+    T[0, :] = row
+    A[0, :] = row
+    np.testing.assert_array_equal(T.to_dense(), A.to_dense())
+    with pytest.raises(ValueError, match="element shape"):
+        Tensor.from_dense(np.zeros((2, 3)), dtype=arr)
+
+
+def test_array_udt_to_pydata_sparse_refuses():
+    """An array UDT is refused by ``to_pydata_sparse``: pydata sparse holds one value per
+    entry, and a Matrix's export fails too.
+    """
     pytest.importorskip("sparse")
+    arr = dtypes.register_anonymous(np.dtype((np.float64, (2,))), "TensorArrayUDT2c")
+    T = Tensor.from_coo(([0],), np.ones((1, 2)), arr, shape=(3,))
     with pytest.raises(ValueError, match="one value per entry"):
         T.to_pydata_sparse()
 
