@@ -196,6 +196,23 @@ class ComplementedValueMask(Mask):
         return f"~{self.parent._name_html}.V"
 
 
+def _is_no_mask(mask, accum, replace):
+    """Whether ``C(mask, accum, replace) << expr`` is ``C(accum) << expr``.
+
+    A structural mask that stores a value at every position selects every position.
+    This checks it only where it matters: with an accumulator, and without complement
+    or replace. There SuiteSparse:GraphBLAS 10.5.3 segfaults on such a mask when it
+    is full (assign method 08n, once a vector of the mask has more than 32 times the
+    entries of the update's), so the caller drops it. Counting the values finishes
+    the mask's pending work, which every masked GraphBLAS call does anyway.
+    """
+    if accum is None or replace or mask.complement or not mask.structure:
+        return False
+    parent = mask.parent
+    size = parent._size if parent.ndim == 1 else parent._nrows * parent._ncols
+    return parent._nvals == size
+
+
 def _check_mask(mask, output=None, strict_kind=False):
     if not isinstance(mask, Mask):
         # Convert bool objects to value masks

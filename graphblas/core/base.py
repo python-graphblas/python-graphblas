@@ -7,7 +7,7 @@ from . import NULL
 from .descriptor import lookup as descriptor_lookup
 from .expr import AmbiguousAssignOrExtract, Updater
 from .literals import _literal_store_dtype
-from .mask import Mask, _check_mask
+from .mask import Mask, _check_mask, _is_no_mask
 from .operator import UNKNOWN_OPCLASS, binary_from_string, find_opclass, get_typed_op
 from .udt import _fused_store_expr, _scalar_accum_operand, _store_cast_op
 from .utils import _Pointer, libget, output_type
@@ -511,6 +511,9 @@ class BaseType:
             mask = _check_mask(mask, self, strict_kind=strict_kind)
             complement = mask.complement
             structure = mask.structure
+            if _is_no_mask(mask, accum, replace):
+                mask = None
+                structure = False
 
         # Get descriptor based on flags
         desc = descriptor_lookup(
