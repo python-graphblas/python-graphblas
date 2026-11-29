@@ -255,9 +255,7 @@ class Matrix(BaseType):
         self.gb_obj = gb_obj
         self.dtype = dtype
         self.name = f"M_{next(Matrix._name_counter)}" if name is None else name
-        # Store Python ints, as Matrix() does, in case a caller passes on sizes it was given
-        # as a Scalar or a NumPy integer.
-        self._nrows = operator.index(nrows)
+        self._nrows = operator.index(nrows)  # As Python int
         self._ncols = operator.index(ncols)
         self._parent = parent
         return self
