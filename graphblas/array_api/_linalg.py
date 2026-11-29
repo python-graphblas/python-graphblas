@@ -547,7 +547,7 @@ def einsum(subscripts, /, *operands, semiring=None):
         ops = [next(zeroed) if x.ndim else x for x in ops]
         if any(map(bool, scalars)):
             # A finite 0-d operand is a factor of every term, so it factors out of the sum
-            return _einsum_scalars(subscripts, ops)
+            return _einsum_scalars(subscripts, ops, rdt)
         out_dt, fill = rdt, _utils.scalar(0, rdt)
     else:
         out_dt, fill, ops = _sound(typed, ops, "einsum", multiplies=len(ops) > 1)
@@ -705,12 +705,16 @@ def _masked_three(terms, output, ops, typed, out_dt, fill):
     return None
 
 
-def _einsum_scalars(subscripts, ops):
+def _einsum_scalars(subscripts, ops, rdt):
     """Einsum with the 0-d operands taken out as a product of scalars: the einsum of the
     others, times that product. ``subscripts`` has an explicit output (``_explicit_einsum``).
-    """
-    from ._elementwise import multiply
 
+    Every operand is cast to ``rdt``, the dtype numpy's einsum computes in, first: bools are
+    then counted, not or-ed, and narrow integers do not wrap before a wider factor.
+    """
+    from ._elementwise import cast, multiply
+
+    ops = [x if x.dtype == rdt else cast(x, rdt) for x in ops]
     inputs, arrow, output = subscripts.partition("->")
     terms = inputs.split(",")
     keep = [i for i, x in enumerate(ops) if x.ndim > 0]

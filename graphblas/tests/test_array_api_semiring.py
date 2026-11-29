@@ -559,6 +559,27 @@ def test_einsum_with_scalars_and_ones_stays_sparse():
     assert_close(xp.einsum("ij,jk->ik", make(c, np.inf), make(d, 0.0)), expected)
 
 
+@pytest.mark.parametrize(
+    ("subscripts", "operands"),
+    [
+        ("i,->", [np.array([True, True]), np.float64(2.0)]),
+        ("i,->", [np.array([True, True]), np.int8(1)]),
+        ("ij,j,->i", [np.array([[True, True], [True, False]]), np.array([True, True]), 1.5]),
+        (",bc->", [np.float32(1.0), np.array([[1, 1], [1, 127]], np.int8)]),
+        (",d,->", [np.uint8(255), np.array([0, 1]), np.uint8(2)]),
+    ],
+)
+def test_einsum_with_a_scalar_computes_in_the_promoted_dtype(subscripts, operands):
+    """A nonzero 0-d operand factors out of the sum, but the sum and the factors are computed
+    in the dtype numpy's einsum promotes every operand to: bools are counted, not or-ed, and
+    int8 or uint8 values do not wrap before a wider factor.
+    """
+    expected = np.einsum(subscripts, *operands)
+    R = xp.einsum(subscripts, *(xp.asarray(x) for x in operands))
+    assert R.dtype == expected.dtype
+    np.testing.assert_array_equal(R.todense(), expected)
+
+
 def test_einsum_with_a_scalar_computes_densely_as_numpy_does():
     """A finite 0-d operand is factored out of a sparse einsum, but when the einsum computes
     densely, numpy gets every operand, so a sum of infinities of both signs comes out as in
