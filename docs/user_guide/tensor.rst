@@ -130,7 +130,11 @@ available as for Matrix: ``*`` and ``&`` intersect, ``+``, ``|`` and ``^`` unite
 own, ``X | Y``, ``X & Y`` and ``X ^ Y`` are lor, land and lxor of BOOL Tensors, and other
 dtypes raise; give ``|`` and ``&`` an operator instead, as in ``binary.plus(X | Y)``, or
 ``binary.plus(X | Y | Z)`` for a chain.
-Operations are lazy: ``.new()`` computes them.
+Operations are lazy: ``.new()`` computes them. A Tensor operand, and a Matrix operand stored
+by row (or its ``.T``), are read then, as Matrix operations read theirs, so a change made after
+building the operation shows in the result. Other operands are converted to a Tensor when the
+operation is built, so a later change does not show: a Vector, a Matrix stored by column (as
+every n x 1 Matrix is), a numpy array, and an expression, which is computed then.
 
 .. code-block:: python
 

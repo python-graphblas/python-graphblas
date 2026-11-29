@@ -168,6 +168,12 @@ def _as_tensor(x, within):
     ndarray are copied once. The operation never takes the arrays out of the caller's Matrix
     (``_unloadable``, ``tensor_layout.handed_out``), so another thread may read it meanwhile,
     and a result that would share it takes a copy (``Tensor._share``).
+
+    Called when an expression is built, so the copies are read then and a shared Matrix when
+    the expression is computed (the user guide says so). Reading every operand at compute
+    would take each builder twice, once on placeholders for the shape and dtype and once at
+    compute: the builders read the data at build (``_check_expansion`` counts entries, einsum
+    makes views of its operands), and five places run a recipe.
     """
     typ = output_type(x)
     if typ is Tensor:

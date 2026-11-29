@@ -1789,6 +1789,41 @@ def test_pickle(protocol):
         np.testing.assert_array_equal(got_values, values)
 
 
+def test_when_an_operand_is_read():
+    """As the user guide says: a Tensor operand and a Matrix operand stored by row (or its
+    ``.T``) are read when the expression is computed, as Matrix expressions read theirs; a
+    Vector, a Matrix stored by column, a numpy array and a nested expression are converted when
+    it is built.
+    """
+    T = Tensor.from_coo([[0, 1], [0, 1]], [1.0, 2.0], shape=(2, 2))
+
+    def matrix(fmt):
+        A = Matrix.from_coo([0], [0], [10.0], nrows=2, ncols=2)
+        A.ss.config["format"] = fmt
+        return A
+
+    def tensor():
+        return Tensor.from_coo([[0], [0]], [10.0], shape=(2, 2))
+
+    cases = {  # name: (source, the operand made from it, read at compute)
+        "by-row Matrix": (matrix("by_row"), lambda x: x, True),
+        "its .T": (matrix("by_row"), lambda x: x.T, True),
+        "Tensor": (tensor(), lambda x: x, True),
+        "by-column Matrix": (matrix("by_col"), lambda x: x, False),
+        "ndarray": (np.array([[10.0, 0.0], [0.0, 0.0]]), lambda x: x, False),
+        "expression": (tensor(), lambda x: x.apply(binary.times, right=1.0), False),
+    }
+    for name, (source, operand, at_compute) in cases.items():
+        with gb.config.set(autocompute=True):
+            expr = T.ewise_add(operand(source))
+        source[0, 0] = 70.0
+        assert expr.new().to_dense(fill_value=0)[0, 0] == (71.0 if at_compute else 11.0), name
+    v = Vector.from_coo([0], [10.0], size=2)
+    expr = T.ewise_add(v)  # v broadcasts along the last axis
+    v[0] = 70.0
+    assert expr.new().to_dense(fill_value=0)[0, 0] == 11.0
+
+
 def test_copy_on_write():
     rng = np.random.default_rng(12)
     T, values, present = random_tensor((2, 3, 4), rng)
