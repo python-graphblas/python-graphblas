@@ -523,6 +523,15 @@ def _select_recipe(updater, a, op, thunk):
     _store(updater, A.select(op, thunk), a._shape, L)
 
 
+def _select_mask_recipe(updater, a, mask):
+    """``select`` by a mask, as Matrix's: the entries of ``a`` under ``mask``."""
+    from .tensor import Tensor
+
+    kept = Tensor(a.dtype, a._shape)
+    kept(mask=mask) << a
+    updater << kept
+
+
 def _select_by_comparison_recipe(updater, a, comparison, thunk):
     """``select`` valueeq or valuene on a UDT, as Matrix runs it: the entries that
     ``comparison`` (``==`` or ``!=``) finds true against ``thunk``.

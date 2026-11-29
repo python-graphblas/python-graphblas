@@ -4066,6 +4066,30 @@ def test_any_all_over_no_axes_of_a_tensor_stored_n_by_1(name, ndim):
     assert R.dtype == dtypes.BOOL
 
 
+def test_select_by_a_mask_matches_matrix():
+    """``select`` with a mask, or a BOOL object or expression (its values), keeps the entries
+    under it, as ``Matrix.select`` does; a thunk with it, or a mask of another dtype, raises.
+    """
+    A = Matrix.from_coo([0, 0, 1], [0, 1, 2], [1.0, -2.0, 3.0], nrows=2, ncols=3)
+    B = Matrix.from_coo([0, 1, 1], [1, 2, 0], [True, False, True], nrows=2, ncols=3)
+    for layout in [None, ((1,), (0,))]:
+        T = Tensor.from_matrix(A).dup(layout=layout) if layout else Tensor.from_matrix(A)
+        U = Tensor.from_matrix(B)
+        cases = [
+            (U.S, B.S), (U.V, B.V), (~U.S, ~B.S), (~U.V, ~B.V), (B.S, B.S), (U, B),
+            (T > 0, A > 0), (U == True, B == True),  # noqa: E712
+        ]  # fmt: skip
+        with gb.config.set(autocompute=True):
+            for mask, matrix_mask in cases:
+                got = T.select(mask).new()
+                got._check_invariants()
+                assert got.to_matrix().isequal(A.select(matrix_mask).new()), (mask, layout)
+    with pytest.raises(TypeError, match="thunk"):
+        T.select(U.S, 1)
+    with pytest.raises(TypeError, match="boolean"):
+        T.select(T)
+
+
 def test_select_on_a_udt_matches_matrix():
     """``select`` valueeq and valuene on a UDT Tensor keep the entries ``Matrix.select`` keeps:
     no select op lifts to a UDT, so Matrix compares with ``==`` or ``!=`` and the Tensor does

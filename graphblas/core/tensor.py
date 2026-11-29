@@ -44,14 +44,14 @@ from . import tensor_layout as tl
 from . import utils
 from .base import BaseExpression, BaseType
 from .expr import InfixExprBase, Updater
-from .mask import StructuralMask, ValueMask
+from .mask import Mask, StructuralMask, ValueMask
 from .matrix import Matrix, TransposedMatrix
 from .operator.indexunary import TypedBuiltinIndexUnaryOp
 from .operator.select import TypedBuiltinSelectOp
 from .scalar import Scalar, ScalarExpression
 from .tensor_layout import Layout
 from .utils import output_type
-from .vector import Vector
+from .vector import Vector, _select_by_comparison
 
 __all__ = ["Layout", "Tensor", "TensorExpression", "einsum"]
 
@@ -1305,16 +1305,25 @@ class Tensor(BaseType):
         """Keep the entries whose values pass ``op``.
 
         ``op`` is a built-in value selector, as an operator (``select.valuegt``) or a string
-        as for Matrix (``">"``, ``"valuegt"``). Index-based selectors and user-defined ones
-        (which get the indices) raise NotImplementedError. ``thunk`` may be a 0-d Tensor.
+        as for Matrix (``">"``, ``"valuegt"``), or a mask (``U.S``, ``~U.V``, a Matrix's) or a
+        BOOL object or expression, whose values are the mask (``T.select(T > 0)``), as for
+        Matrix. Index-based selectors and user-defined ones (which get the indices) raise
+        NotImplementedError. ``thunk`` may be a 0-d Tensor.
         """
+        if isinstance(op, Mask) or (
+            not isinstance(op, str) and output_type(op) in {Tensor, Matrix, Vector}
+        ):
+            return self._select_mask(op, thunk)
         # Matrix.select resolves the op, strings included, and the thunk: in the values' own
         # type, adjusted to select the same entries (_value_select_in_own_type). Its expression
         # is never computed; the recipe runs its op and thunk on the stored Matrix.
         probe = self._M.select(op, _as_scalar_operand(thunk))
         if probe.op is None:
-            # A UDT: no select op lifts to it, so Matrix keeps the values ``==`` or ``!=``
-            # finds (vector._select_by_comparison), and so does the recipe
+            if probe.args[-2] is not _select_by_comparison:
+                raise NotImplementedError(f"Tensor.select does not take this form: {op!r}")
+            # A UDT (masks were taken above): no select op lifts to it, so Matrix keeps the
+            # values ``==`` or ``!=`` finds (vector._select_by_comparison), and so does the
+            # recipe
             comparison = probe.args[-1][1].op
             return TensorExpression(
                 "select",
@@ -1341,6 +1350,31 @@ class Tensor(BaseType):
             shape=self._shape,
             op=probe.op,
             expr_repr="{0.name}.select({op})",
+        )
+
+    def _select_mask(self, mask, thunk):
+        """``select`` by a mask, or by the values of a BOOL object, as Matrix's."""
+        if thunk is not None:
+            raise TypeError(
+                "thunk argument not None when calling select with mask or boolean object"
+            )
+        if not isinstance(mask, Mask):
+            if mask.dtype != BOOL:
+                raise TypeError(
+                    f"Mask must be boolean objects (got {mask.dtype}) "
+                    "or indicate values (M.V) or structure (M.S)"
+                )
+            # The values, computed now with autocompute (as Matrix's ``mask.V``)
+            mask = (_as_tensor(mask, "select") if output_type(mask) is Tensor else mask).V
+        return TensorExpression(
+            "select",
+            _select_mask_recipe,
+            [self],
+            (self, mask),
+            dtype=self.dtype,
+            shape=self._shape,
+            op=None,
+            expr_repr="{0.name}.select(mask)",
         )
 
     def apply(self, op, right=None, *, left=None):
@@ -2573,6 +2607,7 @@ from .tensor_ewise import (  # noqa: E402, F401 (also re-exports)
     _ewise_expr,
     _expand,
     _select_by_comparison_recipe,
+    _select_mask_recipe,
     _select_recipe,
 )
 from .tensor_reduce import (  # noqa: E402, F401 (also re-exports)
