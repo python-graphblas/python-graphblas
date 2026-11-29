@@ -545,8 +545,9 @@ def einsum(subscripts, /, *operands, semiring=None):
             return _dense(lambda *a: np.einsum(subscripts, *a), shape, *ops)
         zeroed = iter(zeroed)
         ops = [next(zeroed) if x.ndim else x for x in ops]
-        if any(map(bool, scalars)):
-            # A finite 0-d operand is a factor of every term, so it factors out of the sum
+        if scalars and all(map(bool, scalars)):
+            # A finite 0-d operand is a factor of every term, so it factors out of the sum. A
+            # zero one is a zero fill: every term is skipped, below, as for any empty operand.
             return _einsum_scalars(subscripts, ops, rdt)
         out_dt, fill = rdt, _utils.scalar(0, rdt)
     else:

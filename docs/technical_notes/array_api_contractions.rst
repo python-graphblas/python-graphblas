@@ -94,8 +94,10 @@ those functions do not always agree on ``0 * inf``. With numpy 2.3 and 2.4 on Op
 skips the zero. ``np.matmul`` and ``np.einsum`` of the same arrays give ``[[nan], [0.]]``.
 
 In ``einsum``, a 0-d operand with a finite nonzero value multiplies every term, so it is
-factored out of the sum. A 0-d operand whose value is infinite or NaN makes ``einsum``
-compute with numpy on dense copies.
+factored out of the sum. A 0-d operand whose value is 0 is a zero fill: every term is
+skipped, and the result stores nothing, even where an operand stores an infinity or NaN. A
+0-d operand whose value is infinite or NaN makes ``einsum`` compute with numpy on dense
+copies.
 
 .. _tn_array_api_semirings:
 

@@ -580,6 +580,26 @@ def test_einsum_with_a_scalar_computes_in_the_promoted_dtype(subscripts, operand
     np.testing.assert_array_equal(R.todense(), expected)
 
 
+def test_einsum_takes_a_zero_0d_operand_as_a_zero_fill():
+    """A 0-d operand whose value is 0 is a zero fill, so every term is skipped, whether or not
+    another 0-d operand is nonzero: a stored NaN times it gives no term.
+    """
+    v = xp.from_coo(([1],), np.array([np.nan]), shape=(2,), fill_value=0.0)
+    zero, two = xp.asarray(0.0), xp.asarray(2.0)
+    for subscripts, operands, shape in [
+        ("i,->", (v, zero), ()),
+        ("i,,->", (v, zero, two), ()),
+        ("i,,->", (v, two, zero), ()),
+        ("i,->i", (v, zero), (2,)),
+        ("i,,->i", (v, zero, two), (2,)),
+    ]:
+        R = xp.einsum(subscripts, *operands)
+        assert R.shape == shape
+        assert R.dtype == np.float64
+        assert R.nnz == 0
+        np.testing.assert_array_equal(R.todense(), np.zeros(shape))
+
+
 def test_einsum_with_a_scalar_computes_densely_as_numpy_does():
     """A finite 0-d operand is factored out of a sparse einsum, but when the einsum computes
     densely, numpy gets every operand, so a sum of infinities of both signs comes out as in
