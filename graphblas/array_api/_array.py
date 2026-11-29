@@ -194,7 +194,10 @@ class Array:
         if T.ndim == 0 or T.nvals == 0:
             return np.full(self.shape, self._fill, dtype=dt)
         if T.nvals == self.size:
-            return T.to_dense(dtype=T.dtype).astype(dt, copy=False)
+            out = T.to_dense(dtype=T.dtype).astype(dt, copy=False)
+            # An iso Tensor densifies to a read-only view of its one value, with stride 0;
+            # the caller gets an array of its own, as from every other Array
+            return out if out.flags.writeable else out.copy()
         coords, values = T.to_coo()
         out = np.full(self.shape, self._fill, dtype=dt)
         out[coords] = values

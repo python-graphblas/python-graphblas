@@ -147,6 +147,23 @@ def test_object_protocol_errors():
         xp.astype(x, None)
 
 
+def test_todense_of_an_iso_array_is_a_writeable_copy():
+    # An Array that stores every position with one value (an iso Tensor) densifies as every
+    # other Array does: a writeable array of its own, which DLPack can export unversioned
+    x = xp.zeros((2, 3))
+    x[...] = 5.0
+    for y in [x, xp.refill(xp.ones(3), 0.0), xp.from_coo(([0, 1],), [3.0, 3.0], shape=(2,))]:
+        assert y.nnz == y.size
+        for dense in [y.todense(), np.asarray(y)]:
+            assert dense.flags.writeable
+            assert 0 not in dense.strides
+            dense.flat[0] = -1.0
+            assert y.todense().flat[0] != -1.0
+        capsule = y.__dlpack__()
+        assert capsule is not None
+        np.testing.assert_array_equal(np.from_dlpack(y), y.todense())
+
+
 def test_dlpack_export_past_the_limit_raises_buffererror():
     # Past the limit, the export raises an error that is both the namespace's DensifyError
     # and the standard's BufferError
