@@ -40,6 +40,24 @@ from .descriptor import get_descriptor
 ffi_new = ffi.new
 
 
+def _pad_one_vector(indptr, hyperlist, nvectors):
+    """Pad ``indptr`` and ``hyperlist`` for a hypersparse import of a Matrix with one vector.
+
+    SuiteSparse gives a hypersparse Matrix with one row (by row) or one column (by
+    column) room for that vector even when it is empty: two index pointers and one
+    hyperlist entry. An empty one has ``nvec + 1 = 1`` index pointers and no rows (or
+    columns), as its export gives, and the import refuses the index pointers (or
+    takes the empty hyperlist and makes an invalid Matrix). Entries past ``nvec`` are
+    not read, so the padding does not change the Matrix.
+    """
+    if nvectors == 1:
+        if indptr.size == 1:
+            indptr = _ownable_copy(np.repeat(indptr, 2), "C")
+        if hyperlist.size == 0:
+            hyperlist = _ownable_copy(np.zeros(1, np.uint64), "C")
+    return indptr, hyperlist
+
+
 def _claim_values_2d(cdata, cdata_size, nrows, ncols, dtype, is_c_order):
     """Like ``claim_buffer_2d``, for values, but keep each array-UDT element contiguous.
 
@@ -1846,10 +1864,6 @@ class ss:
         if not is_iso and values.ndim == 0:
             is_iso = True
         indptr, rows, col_indices, values = _distinct_buffers(indptr, rows, col_indices, values)
-        Ap = ffi_new("GrB_Index**", ffi.from_buffer("GrB_Index*", indptr))
-        Ah = ffi_new("GrB_Index**", ffi.from_buffer("GrB_Index*", rows))
-        Aj = ffi_new("GrB_Index**", ffi.from_buffer("GrB_Index*", col_indices))
-        Ax = ffi_new("void**", ffi.from_buffer("void*", values))
         if nvec is None:
             nvec = rows.size
         if method == "import":
@@ -1868,6 +1882,11 @@ class ss:
         else:
             mhandle = matrix._carg
             args = ()
+        indptr, rows = _pad_one_vector(indptr, rows, matrix._nrows if method == "pack" else nrows)
+        Ap = ffi_new("GrB_Index**", ffi.from_buffer("GrB_Index*", indptr))
+        Ah = ffi_new("GrB_Index**", ffi.from_buffer("GrB_Index*", rows))
+        Aj = ffi_new("GrB_Index**", ffi.from_buffer("GrB_Index*", col_indices))
+        Ax = ffi_new("void**", ffi.from_buffer("void*", values))
         check_values_size(values, dtype, nvec, is_iso, indptr=indptr, indices=col_indices)
         desc = get_descriptor(secure_import=secure_import, **opts)
         status = getattr(lib, f"GxB_Matrix_{method}_HyperCSR")(
@@ -2087,10 +2106,6 @@ class ss:
         indptr, cols, row_indices, values = _distinct_buffers(indptr, cols, row_indices, values)
         if not is_iso and values.ndim == 0:
             is_iso = True
-        Ap = ffi_new("GrB_Index**", ffi.from_buffer("GrB_Index*", indptr))
-        Ah = ffi_new("GrB_Index**", ffi.from_buffer("GrB_Index*", cols))
-        Ai = ffi_new("GrB_Index**", ffi.from_buffer("GrB_Index*", row_indices))
-        Ax = ffi_new("void**", ffi.from_buffer("void*", values))
         if nvec is None:
             nvec = cols.size
         if method == "import":
@@ -2109,6 +2124,11 @@ class ss:
         else:
             mhandle = matrix._carg
             args = ()
+        indptr, cols = _pad_one_vector(indptr, cols, matrix._ncols if method == "pack" else ncols)
+        Ap = ffi_new("GrB_Index**", ffi.from_buffer("GrB_Index*", indptr))
+        Ah = ffi_new("GrB_Index**", ffi.from_buffer("GrB_Index*", cols))
+        Ai = ffi_new("GrB_Index**", ffi.from_buffer("GrB_Index*", row_indices))
+        Ax = ffi_new("void**", ffi.from_buffer("void*", values))
         check_values_size(values, dtype, nvec, is_iso, indptr=indptr, indices=row_indices)
         desc = get_descriptor(secure_import=secure_import, **opts)
         status = getattr(lib, f"GxB_Matrix_{method}_HyperCSC")(

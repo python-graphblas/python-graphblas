@@ -4407,6 +4407,86 @@ def test_to_dcsr_from_dcsc(A):
         Matrix.from_dcsc([], [], [], [], dtype=int)
 
 
+@pytest.mark.parametrize("n", [0, 1, 3])
+def test_empty_one_vector_dcsr_dcsc(n):
+    """An empty Matrix with one row (dcsr, dicts by row) or one column (dcsc, dicts by column)
+    round-trips. SuiteSparse refuses a hypersparse import with one vector and a single index
+    pointer, which an empty one has (nvec + 1 = 1).
+    """
+    A = Matrix(int, 1, n)
+    assert Matrix.from_dcsr(*A.to_dcsr(), nrows=1, ncols=n).isequal(A, check_dtype=True)
+    B = Matrix.from_dcsr([], [0], [], [], nrows=1, ncols=n, dtype=int)
+    assert B.isequal(A, check_dtype=True)
+    assert Matrix.from_dicts({}, int, nrows=1, ncols=n).isequal(A, check_dtype=True)
+    assert Matrix.from_dicts(A.to_dicts(), int, nrows=1, ncols=n).isequal(A, check_dtype=True)
+    A = Matrix(int, n, 1)
+    assert Matrix.from_dcsc(*A.to_dcsc(), nrows=n, ncols=1).isequal(A, check_dtype=True)
+    B = Matrix.from_dcsc([], [0], [], [], nrows=n, ncols=1, dtype=int)
+    assert B.isequal(A, check_dtype=True)
+    B = Matrix.from_dicts({}, int, order="columnwise", nrows=n, ncols=1)
+    assert B.isequal(A, check_dtype=True)
+    B = Matrix.from_dicts(A.to_dicts("columnwise"), int, order="columnwise", nrows=n, ncols=1)
+    assert B.isequal(A, check_dtype=True)
+
+
+@pytest.mark.skipif("not suitesparse")
+@pytest.mark.parametrize("n", [0, 1, 3])
+@pytest.mark.parametrize("fmt", ["hypercsr", "hypercsc"])
+def test_ss_empty_one_vector_hyper_import(fmt, n):
+    """An empty hypersparse Matrix with one vector exports, imports, unpacks and packs, with
+    the nvec + 1 = 1 index pointers and the empty hyperlist its export gives.
+    """
+    from graphblas.core import ffi
+
+    shape = (1, n) if fmt == "hypercsr" else (n, 1)
+    A = Matrix(int, *shape)
+
+    def check(B):
+        # fprint checks the structure (an import can make an object too small for its
+        # vector), which isequal does not
+        assert lib.GxB_Matrix_fprint(B.gb_obj[0], b"B", lib.GxB_SILENT, ffi.NULL) == 0
+        assert B.isequal(A, check_dtype=True)
+
+    info = A.ss.export(fmt)
+    assert info["indptr"].tolist() == [0]
+    check(Matrix.ss.import_any(**info))
+    check(Matrix.ss.import_any(**info, secure_import=True))
+    check(Matrix.ss.import_any(**A.dup().ss.export(fmt, give_ownership=True), take_ownership=True))
+    for secure in [False, True]:
+        B = A.dup()
+        B.ss.pack_any(**B.ss.unpack(fmt), secure_import=secure)
+        check(B)
+    if fmt == "hypercsr":
+        import_ = Matrix.ss.import_hypercsr
+        empty = {"rows": [], "col_indices": []}
+        one = {"rows": [0], "col_indices": [n]}
+        one_shape = {"nrows": 1, "ncols": n + 1}
+    else:
+        import_ = Matrix.ss.import_hypercsc
+        empty = {"cols": [], "row_indices": []}
+        one = {"cols": [0], "row_indices": [n]}
+        one_shape = {"nrows": n + 1, "ncols": 1}
+    check(import_(nrows=shape[0], ncols=shape[1], indptr=[0], values=[], dtype=int, **empty))
+    check(
+        import_(nrows=shape[0], ncols=shape[1], indptr=[0], values=[], dtype=int, nvec=0, **empty)
+    )
+    # One entry needs no padding
+    B = import_(**one_shape, indptr=[0, 1], values=[5], dtype=int, **one)
+    assert lib.GxB_Matrix_fprint(B.gb_obj[0], b"B", lib.GxB_SILENT, ffi.NULL) == 0
+    assert B.nvals == 1
+    # compactify builds its result with this import
+    order = "rowwise" if fmt == "hypercsr" else "columnwise"
+    for sparsity in ["hypersparse", "sparse"]:
+        B = A.dup()
+        B.ss.config["sparsity_control"] = sparsity
+        for how, k in [("first", None), ("last", 1), ("smallest", 2), ("random", 3)]:
+            C = B.ss.compactify(how, k, order=order)
+            assert lib.GxB_Matrix_fprint(C.gb_obj[0], b"C", lib.GxB_SILENT, ffi.NULL) == 0
+            assert C.nvals == 0
+            # Without k, the result is as wide as the longest row (or column)
+            assert C.shape == ((1, k or 0) if fmt == "hypercsr" else (k or 0, 1))
+
+
 @autocompute
 def test_as_vector(A):
     with pytest.raises(ValueError, match="Matrix must have a single column"):
