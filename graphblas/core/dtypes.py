@@ -1,5 +1,6 @@
 import dataclasses
 from ast import literal_eval
+from collections.abc import Sequence
 
 import numpy as np
 from numpy import promote_types
@@ -723,9 +724,10 @@ def _durations_as_text(values, kind):
     of durations into text too short for them. Made text of its own width
     first, the array is then cut short safely, as a number is. Such an array is
     an ndarray or anything else numpy makes one of (a pandas Series or
-    TimedeltaIndex), alone or in a list or tuple. Each is made text on its own,
-    so it keeps its own unit, as a duration scalar does. numpy converts scalars
-    one at a time, without the overrun, so they are left as they are.
+    TimedeltaIndex), alone or in a list, tuple or other sequence. Each is made
+    text on its own, so it keeps its own unit, as a duration scalar does. numpy
+    converts scalars one at a time, without the overrun, so they are left as
+    they are.
 
     MAINT 2026-11-25: remove this once python-graphblas requires numpy 2.4.
     """
@@ -733,7 +735,8 @@ def _durations_as_text(values, kind):
         return values.astype(kind) if values.dtype.kind == "m" else values
     if isinstance(values, _TEXT_SAFE_SCALARS):
         return values
-    if isinstance(values, (list, tuple)):
+    # str and bytes are sequences too, but are caught above
+    if isinstance(values, Sequence):
         if all(issubclass(t, _TEXT_SAFE_SCALARS) for t in set(map(type, values))):
             return values
         try:
@@ -743,7 +746,7 @@ def _durations_as_text(values, kind):
         if found not in "mO":
             return values
         items = [_durations_as_text(x, kind) for x in values]
-        return items if isinstance(values, list) else tuple(items)
+        return tuple(items) if isinstance(values, tuple) else items
     try:
         array = np.asarray(values)
     except (TypeError, ValueError):  # numpy reports this later

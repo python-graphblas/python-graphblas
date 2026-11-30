@@ -184,10 +184,10 @@ def test_durations_into_short_text():
 # vanilla's from_coo needs Numba to type its default dup_op for a text UDT
 @pytest.mark.skipif("not supports_udfs and not suitesparse")
 def test_durations_into_short_text_from_sequences():
-    """Durations in a list or tuple are cut short one by one, each in its own unit.
+    """Durations in a list, tuple or other sequence are cut short one by one, each in its own unit.
 
-    That holds when they are mixed with durations in other units, with numbers or with dates,
-    and for a deque of a duration and a date. A ragged list or deque raises numpy's ValueError.
+    That holds when they are mixed with durations in other units, with numbers or with dates.
+    A ragged sequence, or an array-like that numpy cannot convert, raises numpy's ValueError.
     """
     text = dtypes.register_anonymous(np.dtype("U4"), "_ShortTextSequences")
 
@@ -202,12 +202,24 @@ def test_durations_into_short_text_from_sequences():
     assert stored([hours, np.datetime64("2020-01-02")]) == ["3 ho", "2020"]
     dates = collections.deque([np.timedelta64(3, "h"), np.datetime64("2020-01-02")])
     assert stored(dates) == ["3 ho", "2020"]
+    assert stored(collections.deque([np.timedelta64(1, "D"), np.timedelta64(3, "h")])) == [
+        "1 da",
+        "3 ho",
+    ]
+    assert stored(collections.deque([np.array(1, "m8[D]"), hours])) == ["1 da", "3 ho"]
     # A Python timedelta is not a numpy duration: numpy writes it as str does
     assert stored([datetime.timedelta(days=1), datetime.timedelta(hours=3)]) == ["1 da", "3:00"]
     with pytest.raises(ValueError, match="inhomogeneous"):
         stored([np.array([1, 2], "m8[D]"), np.array([3], "m8[D]")])
     with pytest.raises(ValueError, match="inhomogeneous"):
         stored(collections.deque([[1, 2], [3]]))
+
+    class Unconvertible:
+        def __array__(self, dtype=None, copy=None):
+            raise ValueError("not convertible")
+
+    with pytest.raises(ValueError, match="^not convertible$"):
+        stored(Unconvertible())
 
 
 @pytest.mark.skipif("not supports_udfs and not suitesparse")
