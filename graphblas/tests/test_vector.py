@@ -3164,6 +3164,40 @@ def test_ss_serialize(v):
 
 
 @pytest.mark.skipif("not suitesparse")
+@pytest.mark.parametrize(
+    "dtype",
+    [
+        "BOOL",
+        "INT8",
+        "UINT8",
+        "INT16",
+        "UINT16",
+        "INT32",
+        "UINT32",
+        "INT64",
+        "UINT64",
+        "FP32",
+        "FP64",
+    ]
+    + (["FC32", "FC64"] if dtypes._supports_complex else []),
+)
+def test_ss_serialize_every_dtype(dtype):
+    # deserialize reads the dtype from the blob; every built-in type comes back as itself
+    objects = [
+        Vector.from_coo([0, 2], [1, 0], dtype, size=3),
+        Vector(dtype, 3),
+        Vector(dtype, 0),
+    ]
+    iso = Vector(dtype, 3)
+    iso[[0, 1]] = 1
+    objects.append(iso)
+    for v in objects:
+        w = Vector.ss.deserialize(v.ss.serialize())
+        assert w.dtype == v.dtype
+        assert w.isequal(v, check_dtype=True)
+
+
+@pytest.mark.skipif("not suitesparse")
 def test_ss_config(v):
     d = {}
     for key in v.ss.config:
