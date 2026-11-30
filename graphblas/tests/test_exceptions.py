@@ -44,10 +44,6 @@ def test_unknown_error_code():
     assert type(excinfo.value) is GraphblasException
 
 
-@pytest.mark.skipif(
-    not hasattr(lib, "GrB_ALREADY_SET") or not hasattr(lib, "GrB_Type_set_String"),
-    reason="Needs SuiteSparse 9.0",
-)
 def test_already_set():
     """A second GrB_NAME of a type raises AlreadySet and keeps the first name."""
     T = ffi.new("GrB_Type*")

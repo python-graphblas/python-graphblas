@@ -159,6 +159,7 @@ _error_code_lookup = _ErrorCodeLookup(
         _lib.GrB_DIMENSION_MISMATCH: DimensionMismatch,
         _lib.GrB_OUTPUT_NOT_EMPTY: OutputNotEmpty,
         _lib.GrB_EMPTY_OBJECT: EmptyObject,
+        _lib.GrB_ALREADY_SET: AlreadySet,
         # Execution Errors
         _lib.GrB_OUT_OF_MEMORY: OutOfMemory,
         _lib.GrB_INSUFFICIENT_SPACE: InsufficientSpace,
@@ -169,9 +170,6 @@ _error_code_lookup = _ErrorCodeLookup(
 )
 GrB_SUCCESS = _lib.GrB_SUCCESS
 GrB_NO_VALUE = _lib.GrB_NO_VALUE
-
-if hasattr(_lib, "GrB_ALREADY_SET"):  # Added in 9.0
-    _error_code_lookup[_lib.GrB_ALREADY_SET] = AlreadySet
 
 # SuiteSparse-specific errors
 _error_code_lookup[_lib.GxB_EXHAUSTED] = StopIteration
