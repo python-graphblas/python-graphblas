@@ -639,33 +639,33 @@ def test_dtype_to_from_string():
 
 
 def test_dtype_to_string_of_a_numpy_extension_dtype():
-    """``_dtype_to_string`` of bfloat16, an extension dtype that is not a record or an array.
+    """``_dtype_to_string`` of an extension dtype that is not a record or an array is its ``.str``.
 
-    Its ``str`` (``'bfloat16'``) is a name, not a literal, and its ``.str`` (``'<V2'``)
-    rebuilds a void dtype, so this reaches the last case of ``_dtype_to_explicit_dict``,
-    which returns the ``.str``.
+    numpy's test dtype ``rational`` is one, as is ml_dtypes' bfloat16. Its ``str``
+    (``'rational'``) is a name, not a literal, and its ``.str`` (``'<V8'``) rebuilds a void
+    dtype instead, so this reaches the last case of ``_dtype_to_explicit_dict``.
     """
-    ml_dtypes = pytest.importorskip("ml_dtypes")
-    bfloat16 = np.dtype(ml_dtypes.bfloat16)
-    assert core.dtypes._dtype_to_string(bfloat16) == repr(bfloat16.str)
+    rational = np.dtype(pytest.importorskip("numpy._core._rational_tests").rational)
+    assert core.dtypes._dtype_to_string(rational) == repr(rational.str)
+    assert np.dtype(rational.str) == np.dtype("V8")
 
 
 @pytest.mark.skipif("supports_udfs")
 def test_udt_of_a_numpy_extension_dtype():
-    """Without Numba, a numpy extension dtype such as bfloat16 is a UDT that stores values.
+    """Without Numba, a numpy extension dtype such as ``rational`` is a UDT that stores values.
 
-    With Numba, ``register_anonymous`` raises, since Numba cannot type bfloat16.
+    With Numba, ``register_anonymous`` raises, since Numba cannot type such a dtype.
     """
-    ml_dtypes = pytest.importorskip("ml_dtypes")
-    bfloat16 = np.dtype(ml_dtypes.bfloat16)
-    udt = dtypes.register_anonymous(bfloat16, "_ExtBFloat16")
-    assert udt.np_type == bfloat16
+    rational_tests = pytest.importorskip("numpy._core._rational_tests")
+    rational = np.dtype(rational_tests.rational)
+    udt = dtypes.register_anonymous(rational, "_ExtRational")
+    assert udt.np_type == rational
     v = gb.Vector(udt, size=2)
-    v[0] = ml_dtypes.bfloat16(1.5)
+    v[0] = rational_tests.rational(3, 2)
     indices, values = v.to_coo()
     assert indices.tolist() == [0]
-    assert values.dtype == bfloat16
-    assert values.tolist() == [1.5]
+    assert values.dtype == rational
+    assert values.tolist() == [rational_tests.rational(3, 2)]
 
 
 def test_dtype_to_string_aligned_outer_packed_inner():
