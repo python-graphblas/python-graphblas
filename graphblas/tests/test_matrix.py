@@ -1958,6 +1958,41 @@ def test_reduce_agg_logaddexp_past_the_range_of_exp_hypersparse():
         np.testing.assert_allclose(got, want, rtol=1e-14)
 
 
+@pytest.mark.skipif("not dtypes._supports_complex")
+def test_reduce_agg_logaddexp_complex():
+    """On complex values, the logaddexp aggregators take the log of the sum of ``exp(x)``.
+
+    numpy's logaddexp refuses complex numbers, and they have no largest value to shift by.
+    """
+    z = np.array([1 + 1j, 2 + 0j])
+    A = Matrix.from_coo([0, 0, 1], [0, 1, 1], [*z, 3j])
+    for aggr, base, log in [(agg.logaddexp, np.e, np.log), (agg.logaddexp2, 2.0, np.log2)]:
+        want = log((base**z).sum())
+        got = Vector.from_coo([0, 1], z).reduce(aggr).new().value
+        np.testing.assert_allclose(got, want, rtol=1e-14)
+        got = A.reduce_rowwise(aggr).new().to_coo()[1]
+        np.testing.assert_allclose(got, [want, log(base**3j)], rtol=1e-14)
+
+
+def test_reduce_agg_logaddexp_in_a_composite():
+    """A composite aggregator gets the logaddexp results, past the range of ``exp`` too."""
+    both = agg.Aggregator(
+        "logaddexp_both",
+        composite=[agg.logaddexp, agg.logaddexp2],
+        finalize=lambda x, y, opts: binary.plus(x & y),
+        types=[agg.logaddexp],
+    )
+    rows = [[710.0, 710.0], [1.0]]
+    A = Matrix.from_coo([0, 0, 1], [0, 1, 1], [*rows[0], *rows[1]])
+    want = [np.logaddexp.reduce(row) + np.logaddexp2.reduce(row) for row in rows]
+    np.testing.assert_allclose(A.reduce_rowwise(both).new().to_coo()[1], want, rtol=1e-14)
+    values = rows[0] + rows[1]
+    want = np.logaddexp.reduce(values) + np.logaddexp2.reduce(values)
+    np.testing.assert_allclose(A.reduce_scalar(both).new().value, want, rtol=1e-14)
+    got = Vector.from_coo([0, 1, 2], values).reduce(both).new().value
+    np.testing.assert_allclose(got, want, rtol=1e-14)
+
+
 def test_reduce_agg_logaddexp2_integers():
     """logaddexp2 on integers computes 2**x in floating point, as on floats."""
     A = Matrix.from_coo([0, 0, 1], [0, 1, 1], [-1, -1, 70])
