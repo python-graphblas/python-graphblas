@@ -638,6 +638,36 @@ def test_dtype_to_from_string():
             assert dtype == dtype2
 
 
+def test_dtype_to_string_of_a_numpy_extension_dtype():
+    """``_dtype_to_string`` of an extension dtype that is not a record or an array is its ``.str``.
+
+    numpy's test dtype ``rational`` is one, as is ml_dtypes' bfloat16. Its ``str``
+    (``'rational'``) is a name, not a literal, and its ``.str`` (``'<V8'``) rebuilds a void
+    dtype instead, so this reaches the last case of ``_dtype_to_explicit_dict``.
+    """
+    rational = np.dtype(pytest.importorskip("numpy._core._rational_tests").rational)
+    assert core.dtypes._dtype_to_string(rational) == repr(rational.str)
+    assert np.dtype(rational.str) == np.dtype("V8")
+
+
+@pytest.mark.skipif("supports_udfs")
+def test_udt_of_a_numpy_extension_dtype():
+    """Without Numba, a numpy extension dtype such as ``rational`` is a UDT that stores values.
+
+    With Numba, ``register_anonymous`` raises, since Numba cannot type such a dtype.
+    """
+    rational_tests = pytest.importorskip("numpy._core._rational_tests")
+    rational = np.dtype(rational_tests.rational)
+    udt = dtypes.register_anonymous(rational, "_ExtRational")
+    assert udt.np_type == rational
+    v = gb.Vector(udt, size=2)
+    v[0] = rational_tests.rational(3, 2)
+    indices, values = v.to_coo()
+    assert indices.tolist() == [0]
+    assert values.dtype == rational
+    assert values.tolist() == [rational_tests.rational(3, 2)]
+
+
 def test_dtype_to_string_aligned_outer_packed_inner():
     """An aligned record with a packed record field round-trips through ``_dtype_to_string``.
 
