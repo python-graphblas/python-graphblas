@@ -151,6 +151,76 @@ def test_from_coo():
         Matrix.from_coo([0], [1, 2], [0])
 
 
+# Ops that give back a value combined with itself, for the values' type
+_SCALAR_DUP_OPS = [
+    (binary.any, "INT64"),
+    (binary.first, "INT64"),
+    (binary.second, "FP64"),
+    (binary.min, "INT64"),
+    (binary.max, "FP64"),
+    (monoid.min, "INT64"),
+    ("max", "INT64"),
+    (binary.min["INT64"], "INT64"),
+    (binary.bor, "UINT8"),
+    (binary.band, "INT16"),
+    (binary.lor, "BOOL"),
+    (binary.land, "BOOL"),
+]
+# Ops that would change it (lor and land give 1 or 0 for other types; a typed op casts)
+_SCALAR_DUP_OPS_THAT_CHANGE = [
+    (binary.plus, "INT64"),
+    (binary.times, "FP64"),
+    (binary.pair, "INT64"),
+    (binary.lor, "INT64"),
+    (binary.land, "FP64"),
+    (binary.min["INT8"], "INT64"),
+    (monoid.plus, "INT64"),
+]
+
+
+@pytest.mark.parametrize(("dup_op", "dtype"), _SCALAR_DUP_OPS)
+def test_from_coo_scalar_dup_op_that_keeps_the_value(dup_op, dtype):
+    # Every duplicate has the one value given, so an op that gives back a value combined
+    # with itself leaves the result as it is without dup_op
+    value = True if dtype == "BOOL" else 7
+    expected = Matrix.from_coo([0, 1, 3], [1, 1, 2], value, dtype, nrows=4, ncols=3)
+    rows, cols = [0, 1, 3, 0, 0], [1, 1, 2, 1, 1]
+    C = Matrix.from_coo(rows, cols, value, dtype, dup_op=dup_op)
+    assert C.isequal(expected, check_dtype=True)
+    # The same as combining one value per index with dup_op
+    D = Matrix.from_coo(rows, cols, [value] * len(rows), dtype, dup_op=dup_op)
+    assert C.isequal(D, check_dtype=True)
+    if suitesparse:
+        assert C.ss.is_iso
+
+
+@pytest.mark.skipif("not supports_udfs")
+def test_from_coo_scalar_dup_op_udt():
+    # Built-in ops lifted field by field to a UDT keep its value too; a user's op does not count
+    rec = dtypes.register_anonymous(np.dtype([("a", np.int64), ("b", np.float64)]))
+    value = np.zeros(1, rec.np_type)[0]
+    value["a"] = 3
+    value["b"] = 2.5
+    rows, cols = [0, 1, 1], [1, 2, 2]
+    expected = Matrix.from_coo([0, 1], [1, 2], value, rec, nrows=2, ncols=3)
+    for dup_op in [binary.any, binary.first, binary.second, binary.min, binary.max]:
+        C = Matrix.from_coo(rows, cols, value, rec, dup_op=dup_op)
+        assert C.isequal(expected), dup_op
+
+    def first_like(x, y):  # pragma: no cover (numba)
+        return x
+
+    op = binary.register_anonymous(first_like, "first")
+    with pytest.raises(ValueError, match="would change the value given"):
+        Matrix.from_coo(rows, cols, 7, dup_op=op)
+
+
+@pytest.mark.parametrize(("dup_op", "dtype"), _SCALAR_DUP_OPS_THAT_CHANGE)
+def test_from_coo_scalar_dup_op_that_changes_the_value(dup_op, dtype):
+    with pytest.raises(ValueError, match="would change the value given"):
+        Matrix.from_coo([0, 1, 3, 0], [1, 1, 2, 1], 7, dtype, dup_op=dup_op)
+
+
 def test_from_coo_scalar():
     C = Matrix.from_coo([0, 1, 3], [1, 1, 2], 7)
     assert C.nrows == 4
@@ -172,7 +242,7 @@ def test_from_coo_scalar():
         assert C.ss.is_iso
         assert C.ss.iso_value == 7
     assert C.reduce_scalar(monoid.any).new() == 7
-    with pytest.raises(ValueError, match="dup_op must be None"):
+    with pytest.raises(ValueError, match="would change the value given"):
         Matrix.from_coo([0, 1, 3, 0], [1, 1, 2, 1], 7, dup_op=binary.plus)
     C[0, 0] = 0
     if suitesparse:

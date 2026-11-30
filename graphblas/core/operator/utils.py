@@ -13,7 +13,7 @@ from ... import (
     semiring,
     unary,
 )
-from ...dtypes import UINT64, lookup_dtype, unify
+from ...dtypes import BOOL, UINT64, lookup_dtype, unify
 from ..expr import InfixExprBase
 from ..udt import _monoid_pair_type
 from .base import (
@@ -190,6 +190,39 @@ def get_typed_op(op, dtype, dtype2=None, *, is_left_scalar=False, is_right_scala
             kind=kind,
         )
     raise TypeError(f"Unable to get typed operator from object with type {type(op)}")
+
+
+# The built-in ops that give back any value combined with itself, and those that do for BOOL
+# only (lor and land give 1 or 0 for other types)
+_KEEPS_A_VALUE = {"any", "first", "second", "min", "max", "bor", "band"}
+_KEEPS_A_BOOL_VALUE = {"lor", "land"}
+
+
+def _check_dup_op_for_one_value(dup_op, dtype):
+    """Raise unless ``dup_op`` gives back any value of ``dtype`` combined with itself.
+
+    ``from_coo`` with a scalar value keeps one entry per index, since every duplicate has
+    that value; this is what ``dup_op`` would give only if it keeps the value.
+    """
+    op = get_typed_op(dup_op, dtype, kind="binary")
+    if op.opclass == "Monoid":
+        op = op.binaryop
+    if (
+        op.opclass == "BinaryOp"
+        # a built-in op, or one lifted field by field to a UDT; not a user's op of that name
+        and op.parent is getattr(binary, op.name, None)
+        and op.type == dtype
+        and op.return_type == dtype
+        and (op.name in _KEEPS_A_VALUE or op.name in _KEEPS_A_BOOL_VALUE and dtype == BOOL)
+    ):
+        return
+    name = op.name if op.type == dtype else f"{op.name}[{op.type}]"
+    raise ValueError(
+        f"dup_op={name} would change the value given: with a scalar value, every duplicate "
+        "has that value, so dup_op must give a value back when it combines it with itself. "
+        f"Use None or one of any, first, second, min, max, bor or band for {dtype} (lor or "
+        f"land for BOOL), or pass one value per index to combine duplicates with {name}."
+    )
 
 
 def _get_typed_op_from_exprs(op, left, right, *, kind=None):
