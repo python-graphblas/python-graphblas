@@ -521,6 +521,16 @@ class BaseType:
             output_replace=replace,
             **opts,
         )
+        if (
+            expr.method_name == "apply"
+            and (mask is not None or accum is not None)
+            and any(arg is self for arg in expr.args)
+        ):
+            # A masked or accumulated apply into its own input pairs values with the wrong
+            # indices (or, with an accumulator, fails with GxB_OUTPUT_IS_READONLY) when that
+            # input's indices are unsorted, as an import with the default sorted flags leaves
+            # them (SuiteSparse:GraphBLAS 10.5.3). Waiting sorts them; it changes no values.
+            self.wait()
         if self._is_scalar:
             if expr._scalar_as_vector:
                 fake_self = self._as_vector()
