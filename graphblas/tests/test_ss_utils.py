@@ -853,3 +853,59 @@ def test_indexbinaryop_needs_suitesparse_9_4(monkeypatch):
     )
     with pytest.raises(RuntimeError, match=match):
         gb.indexbinary.ss.register_new("plus_theta", cdef, "FP64", "FP64", "FP64", "FP64")
+
+
+@pytest.mark.parametrize(
+    ("bundled", "environ", "layer", "priority", "changed"),
+    [
+        (["libgraphblas.10.5.2.dylib", "libomp.dylib"], {}, "default", None, True),
+        (["libiomp5.dylib"], {}, "default", None, True),
+        (None, {}, "default", None, False),  # no .dylibs folder: conda, a source build
+        (["libgraphblas.10.5.2.dylib"], {}, "default", None, False),
+        (["libomp.dylib"], {"NUMBA_THREADING_LAYER": "omp"}, "omp", None, False),
+        (
+            ["libomp.dylib"],
+            {"NUMBA_THREADING_LAYER_PRIORITY": "tbb omp workqueue"},
+            "default",
+            None,
+            False,
+        ),
+        (["libomp.dylib"], {}, "omp", None, False),  # set in numba.config by the user
+        (["libomp.dylib"], {}, "default", ["omp", "tbb", "workqueue"], False),
+    ],
+)
+def test_keep_numba_off_a_second_openmp(tmp_path, bundled, environ, layer, priority, changed):
+    # A wheel's bundled libomp would abort the process beside the libomp that numba's "omp"
+    # layer loads, so that layer goes last, unless the user chose a layer or a priority
+    from types import SimpleNamespace
+
+    from graphblas.core.ss._utils import _keep_numba_off_a_second_openmp
+
+    if bundled is not None:
+        (tmp_path / ".dylibs").mkdir()
+        for name in bundled:
+            (tmp_path / ".dylibs" / name).touch()
+    before = priority or ["tbb", "omp", "workqueue"]
+    config = SimpleNamespace(THREADING_LAYER=layer, THREADING_LAYER_PRIORITY=list(before))
+    assert _keep_numba_off_a_second_openmp(config, environ, str(tmp_path)) is changed
+    expected = ["tbb", "workqueue", "omp"] if changed else before
+    assert config.THREADING_LAYER_PRIORITY == expected
+    assert config.THREADING_LAYER == layer
+
+
+@pytest.mark.skipif("not supports_udfs")
+def test_numba_threading_layer_priority():
+    # Loading graphblas changes numba's priority only when suitesparse-graphblas bundles
+    # libomp (a macOS wheel) and the user chose nothing
+    import numba
+    import suitesparse_graphblas
+
+    dylibs = Path(suitesparse_graphblas.__file__).parent / ".dylibs"
+    bundles_libomp = dylibs.is_dir() and any(
+        p.name.startswith(("libomp", "libiomp")) for p in dylibs.iterdir()
+    )
+    chose = "NUMBA_THREADING_LAYER" in os.environ or "NUMBA_THREADING_LAYER_PRIORITY" in os.environ
+    if bundles_libomp and not chose:
+        assert numba.config.THREADING_LAYER_PRIORITY == ["tbb", "workqueue", "omp"]
+    elif not chose:
+        assert numba.config.THREADING_LAYER_PRIORITY == ["tbb", "omp", "workqueue"]

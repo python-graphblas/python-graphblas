@@ -1,6 +1,8 @@
 import hashlib
 import itertools
+import os
 import re
+from pathlib import Path
 
 from suitesparse_graphblas.utils import unclaim_buffer
 
@@ -108,10 +110,44 @@ def _jit_c_source(name, funcname, jit_c_definition, types=()):
     return c_name, re.sub(rf"\b{re.escape(funcname)}\b", rename, jit_c_definition)
 
 
+def _keep_numba_off_a_second_openmp(config, environ, package_dir):
+    """Put numba's "omp" threading layer last if suitesparse-graphblas brings its own libomp.
+
+    A macOS wheel of suitesparse-graphblas bundles libomp, which loads with GraphBLAS. If
+    numba's "omp" layer then finds another libomp (one beside a conda Python, say), the second
+    OpenMP runtime aborts the process ("OMP: Error #15") at the first parallel numba function:
+    ours (``ss.compactify``, ``ss.scan``, ``ss.export("coor")``) or the user's. numba picks one
+    layer for the whole process, so with the wheel's libomp loaded, "omp" can only abort or
+    fail to load. Putting it last makes numba use "tbb" or "workqueue", as it does when it
+    finds no libomp. A layer or priority the user chose is left alone. Returns whether the
+    priority changed.
+    """
+    if "NUMBA_THREADING_LAYER" in environ or "NUMBA_THREADING_LAYER_PRIORITY" in environ:
+        return False
+    if config.THREADING_LAYER != "default":
+        return False
+    if list(config.THREADING_LAYER_PRIORITY) != ["tbb", "omp", "workqueue"]:  # numba's default
+        return False
+    try:
+        bundled = [path.name for path in (Path(package_dir) / ".dylibs").iterdir()]  # delocate's
+    except OSError:
+        return False
+    if not any(name.startswith(("libomp", "libiomp")) for name in bundled):
+        return False
+    config.THREADING_LAYER_PRIORITY = ["tbb", "workqueue", "omp"]
+    return True
+
+
 # Here rather than in matrix.py, so vector.py can decorate with njit before it imports
 # matrix.py (see the end of vector.py)
 if _has_numba:
+    import numba
+    import suitesparse_graphblas
     from numba import njit, prange
+
+    _keep_numba_off_a_second_openmp(
+        numba.config, os.environ, Path(suitesparse_graphblas.__file__).parent
+    )
 else:
 
     def njit(func=None, **kwargs):
