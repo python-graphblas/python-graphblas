@@ -740,8 +740,6 @@ def _durations_as_text(values, kind):
             found = np.asarray(values).dtype.kind
         except ValueError:  # ragged, which numpy refuses later too
             return values
-        except TypeError:  # no common dtype, so look at each item
-            found = "O"
         if found not in "mO":
             return values
         items = [_durations_as_text(x, kind) for x in values]
