@@ -199,6 +199,11 @@ def test_durations_into_short_text_from_sequences():
     assert stored((np.array(1, "m8[D]"), hours)) == ["1 da", "3 ho"]
     assert stored([np.array(1, "m8[Y]"), hours]) == ["1 ye", "3 ho"]
     assert stored([np.array(12345), np.array(6.5)]) == ["1234", "6.5"]
+    # Other sequences of numbers are left to numpy, as a list of them is
+    assert stored(bytearray(b"\x01\x02")) == ["1", "2"]
+    assert stored(memoryview(np.array([3, 4]))) == ["3", "4"]
+    A = Matrix.from_dense(memoryview(np.arange(4).reshape(2, 2)), dtype=text)
+    assert A.to_dense().tolist() == [["0", "1"], ["2", "3"]]
     assert stored([hours, np.datetime64("2020-01-02")]) == ["3 ho", "2020"]
     dates = collections.deque([np.timedelta64(3, "h"), np.datetime64("2020-01-02")])
     assert stored(dates) == ["3 ho", "2020"]

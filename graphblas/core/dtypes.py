@@ -735,8 +735,9 @@ def _durations_as_text(values, kind):
         return values.astype(kind) if values.dtype.kind == "m" else values
     if isinstance(values, _TEXT_SAFE_SCALARS):
         return values
-    # str and bytes are sequences too, but are caught above
-    if isinstance(values, Sequence):
+    # str and bytes are sequences too, but are caught above. A memoryview is one, but
+    # iterating it raises when it has more than one dimension, and it holds no durations.
+    if isinstance(values, Sequence) and not isinstance(values, memoryview):
         if all(issubclass(t, _TEXT_SAFE_SCALARS) for t in set(map(type, values))):
             return values
         try:
