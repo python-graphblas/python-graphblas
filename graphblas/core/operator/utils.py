@@ -194,8 +194,28 @@ def get_typed_op(op, dtype, dtype2=None, *, is_left_scalar=False, is_right_scala
 
 # The built-in ops that give back any value combined with itself, and those that do for BOOL
 # only (lor and land give 1 or 0 for other types)
-_KEEPS_A_VALUE = {"any", "first", "second", "min", "max", "bor", "band"}
-_KEEPS_A_BOOL_VALUE = {"lor", "land"}
+_KEEPS_A_VALUE = ("any", "first", "second", "min", "max", "bor", "band")
+_KEEPS_A_BOOL_VALUE = ("lor", "land")
+
+
+def _ops_that_keep_a_value(dtype):
+    """The names of the ops in ``_KEEPS_A_VALUE`` (and lor and land for BOOL) that take ``dtype``.
+
+    For a UDT, only any, first and second, which take every UDT when UDFs are available;
+    trying min or max on one would compile them.
+    """
+    if dtype._is_udt:
+        from .. import _supports_udfs
+
+        return ["any", "first", "second"] if _supports_udfs else []
+    names = []
+    for name in _KEEPS_A_VALUE + (_KEEPS_A_BOOL_VALUE if dtype == BOOL else ()):
+        try:
+            get_typed_op(getattr(binary, name), dtype, kind="binary")
+        except KeyError:
+            continue
+        names.append(name)
+    return names
 
 
 def _check_dup_op_for_one_value(dup_op, dtype):
@@ -217,11 +237,12 @@ def _check_dup_op_for_one_value(dup_op, dtype):
     ):
         return
     name = op.name if op.type == dtype else f"{op.name}[{op.type}]"
+    names = _ops_that_keep_a_value(dtype)  # at least any, first and second, or none (a UDT)
+    use = f"None or one of {', '.join(names[:-1])} or {names[-1]}" if names else "None"
     raise ValueError(
         f"dup_op={name} would change the value given: with a scalar value, every duplicate "
         "has that value, so dup_op must give a value back when it combines it with itself. "
-        f"Use None or one of any, first, second, min, max, bor or band for {dtype} (lor or "
-        f"land for BOOL), or pass one value per index to combine duplicates with {name}."
+        f"Use {use} for {dtype}, or pass one value per index to combine duplicates with {name}."
     )
 
 

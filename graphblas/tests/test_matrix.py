@@ -194,6 +194,35 @@ def test_from_coo_scalar_dup_op_that_keeps_the_value(dup_op, dtype):
         assert C.ss.is_iso
 
 
+@pytest.mark.parametrize(
+    ("dtype", "value", "use"),
+    [
+        ("FP64", 2.5, "None or one of any, first, second, min or max for FP64,"),
+        ("BOOL", True, "None or one of any, first, second, min, max, lor or land for BOOL,"),
+        ("INT64", 7, "None or one of any, first, second, min, max, bor or band for INT64,"),
+        pytest.param(
+            "FC64",
+            1j,
+            "None or one of any, first or second for FC64,",
+            marks=pytest.mark.skipif("not dtypes._supports_complex"),
+        ),
+    ],
+)
+def test_from_coo_scalar_dup_op_message(dtype, value, use):
+    # The message suggests only the ops that take the type
+    with pytest.raises(ValueError, match="would change the value given") as excinfo:
+        Matrix.from_coo([0, 0], [1, 1], value, dtype, dup_op=binary.pair)
+    assert use in str(excinfo.value)
+
+
+def test_from_coo_scalar_dup_op_of_another_type():
+    # An op that does not take the type raises as it does with one value per index
+    with pytest.raises(KeyError, match="does not work with"):
+        Matrix.from_coo([0, 0], [1, 1], 2.5, "FP64", dup_op=binary.bor)
+    with pytest.raises(KeyError, match="does not work with"):
+        Matrix.from_coo([0, 0], [1, 1], [2.5, 2.5], "FP64", dup_op=binary.bor)
+
+
 @pytest.mark.skipif("not supports_udfs")
 def test_from_coo_scalar_dup_op_udt():
     # Built-in ops lifted field by field to a UDT keep its value too; a user's op does not count
