@@ -416,8 +416,8 @@ def test_full_value_mask_with_accum_reads_like_graphblas(
     monkeypatch, output_format, mask_format, mask_dtype
 ):
     # A full value mask turned into a structural one selects what GraphBLAS's value mask
-    # would, in every orientation of the output and the mask. SuiteSparse 10.5.3 reads
-    # -0.0 by its bytes when the two share an orientation and as false otherwise.
+    # would, in every orientation of the output and the mask. SuiteSparse 10.5.3 reads -0.0
+    # in a non-iso mask by its bytes when the two share an orientation and as false otherwise.
     import graphblas.core.base
 
     n = 4  # small enough that GraphBLAS needs no workaround for the reference
@@ -436,6 +436,42 @@ def test_full_value_mask_with_accum_reads_like_graphblas(
         return C
 
     result = update()
-    monkeypatch.setattr(graphblas.core.base, "_mask_for_accum", lambda mask, accum, output: mask)
+    monkeypatch.setattr(graphblas.core.base, "_mask_for_accum", lambda mask, *args: mask)
+    expected = update()
+    assert result.isequal(expected)
+
+
+@pytest.mark.skipif("gb.backend != 'suitesparse'")
+@pytest.mark.parametrize("output_format", ["by_row", "by_col"])
+@pytest.mark.parametrize("line", ["row", "column"])
+@pytest.mark.parametrize("iso", [False, True])
+@pytest.mark.parametrize("mask_dtype", ["FP64", "FC64"])
+def test_full_vector_value_mask_row_assign_reads_like_graphblas(
+    monkeypatch, output_format, line, iso, mask_dtype
+):
+    # A row or column assign reads its Vector mask along that row or column of the output,
+    # so a -0.0 in a non-iso mask selects only when the line runs along the output's
+    # orientation; an iso -0.0 mask selects either way. The workaround reads it the same way.
+    import graphblas.core.base
+
+    n = 4  # small enough that GraphBLAS needs no workaround for the reference
+    if iso:
+        m = Vector(mask_dtype, n)
+        m[:] = -0.0
+    else:
+        m = Vector.from_coo(range(n), [1.0, -0.0, 0.0, np.nan], mask_dtype, size=n)
+    u = Vector.from_coo(range(n), 5, size=n)
+
+    def update():
+        C = Matrix.from_coo([0, 1], [0, 0], [1, 1], nrows=n, ncols=n)
+        C.ss.config["format"] = output_format
+        if line == "row":
+            C(m.V, binary.plus)[2, :] << u
+        else:
+            C(m.V, binary.plus)[:, 2] << u
+        return C
+
+    result = update()
+    monkeypatch.setattr(graphblas.core.base, "_mask_for_accum", lambda mask, *args: mask)
     expected = update()
     assert result.isequal(expected)

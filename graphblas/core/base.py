@@ -509,7 +509,7 @@ class BaseType:
             # mask-kind match for full-tensor operations.
             strict_kind = expr.method_name != "__setitem__"
             mask = _check_mask(mask, self, strict_kind=strict_kind)
-            mask = _mask_for_accum(mask, accum, self)
+            mask = _mask_for_accum(mask, accum, self, expr.cfunc_name)
             if mask is None:
                 # A mask that selects every position is no mask, and replace removes nothing
                 complement = structure = replace = False

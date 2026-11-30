@@ -202,7 +202,7 @@ def _stores_every_position(obj):
     return obj._nvals == size
 
 
-def _mask_for_accum(mask, accum, output):
+def _mask_for_accum(mask, accum, output, cfunc_name):
     """The mask to use for ``output(mask, accum) << expr``, or None for no mask.
 
     SuiteSparse:GraphBLAS segfaults on a full mask with an accumulator and no complement,
@@ -219,7 +219,7 @@ def _mask_for_accum(mask, accum, output):
     mask it removes what the valued one would. Counting the mask's values finishes its
     pending tuples, which every masked GraphBLAS call does anyway; only a valued mask
     that stores every position costs a pass over its values (a select for bool and
-    integer types, an assign of True through the mask for others).
+    integer types, an assign of True through the mask for others; see _select_through).
 
     Remove this function and its call in ``BaseType._update`` once every supported
     SuiteSparse:GraphBLAS has the fix to ``GB_subassign_08n_template.c`` (``mjdense`` for a
@@ -236,18 +236,51 @@ def _mask_for_accum(mask, accum, output):
         if parent.dtype.np_type.kind in "biu":
             selected = parent.select("!=", 0).new()  # faster than mask.new() here
         else:
-            # SuiteSparse 10.5.3 reads -0.0 in a value mask as true when the mask has the
-            # output's orientation (it tests the bytes) and as false when it does not (it
-            # casts to bool). Select in the output's orientation, so it reads the same way.
-            selected = type(parent)(BOOL, *parent.shape)
-            if backend == "suitesparse" and parent.ndim == 2:
-                selected.ss.config["format"] = (
-                    "by_row" if output.ss.orientation == "rowwise" else "by_col"
-                )
-            selected(mask) << True
+            selected = _select_through(mask, output, cfunc_name)
         if not _stores_every_position(selected):
             return selected.S
     return None
+
+
+def _select_through(mask, output, cfunc_name):
+    """A BOOL object that is true where the value ``mask`` selects for ``output``.
+
+    SuiteSparse 10.5.3 reads -0.0 in a non-iso value mask as true when the mask runs along
+    the output's orientation (it tests the bytes) and as false when it runs across it (it
+    casts to bool); an iso -0.0 mask reads as true either way. So this assigns True through
+    the mask into an object stored as the output is, and GraphBLAS reads it the same way.
+    A Vector mask on a Matrix output is a row or column assign (``cfunc_name`` says which):
+    it is read along that row or column of the output.
+    """
+    parent = mask.parent
+    if backend != "suitesparse" or output.ndim == 1:
+        selected = type(parent)(BOOL, *parent.shape)
+        selected(mask) << True
+        return selected
+    from .matrix import Matrix
+    from .vector import Vector
+
+    orientation = "by_row" if output.ss.orientation == "rowwise" else "by_col"
+    if parent.ndim == 2:
+        selected = Matrix(BOOL, *parent.shape)
+        selected.ss.config["format"] = orientation
+        selected(mask) << True
+        return selected
+    size = parent._size
+    true = Vector.from_scalar(True, size)
+    if "_Row_" in cfunc_name:
+        line = Matrix(BOOL, 1, size)
+        line.ss.config["format"] = orientation
+        line(mask)[0, :] << true
+        return line[0, :].new()
+    if "_Col_" in cfunc_name:
+        line = Matrix(BOOL, size, 1)
+        line.ss.config["format"] = orientation
+        line(mask)[:, 0] << true
+        return line[:, 0].new()
+    selected = Vector(BOOL, size)  # pragma: no cover (a Vector mask is for a row or column)
+    selected(mask) << True
+    return selected
 
 
 def _check_mask(mask, output=None, strict_kind=False):
