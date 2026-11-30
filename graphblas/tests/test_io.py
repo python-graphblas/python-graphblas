@@ -784,3 +784,20 @@ def test_mmwrite_symmetry_given():
     assert mm.getvalue().decode().splitlines()[0].split()[-1] == "general"
     mm.seek(0)
     assert gb.io.mmread(mm).isequal(A)
+
+
+@pytest.mark.skipif("not ss")
+def test_mmwrite_symmetry_skips_non_square(monkeypatch):
+    # A non-square Matrix is written "general" without comparing it with its transpose
+    A = Matrix.from_coo([0, 1], [2, 0], [0, 4], nrows=2, ncols=3)
+
+    def isequal(*args, **kwargs):  # pragma: no cover (must not be called)
+        raise AssertionError("isequal called")
+
+    monkeypatch.setattr(Matrix, "isequal", isequal)
+    mm = BytesIO()
+    gb.io.mmwrite(mm, A)
+    assert mm.getvalue().decode().splitlines()[0].split()[-1] == "general"
+    monkeypatch.undo()
+    mm.seek(0)
+    assert gb.io.mmread(mm).isequal(A)
