@@ -47,8 +47,8 @@ def _pack_securely(import_, obj, format, opts, **kwargs):
 def _resolve_serialized_dtype(data_obj, data_nbytes, obj_kind):
     """Return the dtype of a serialized Matrix or Vector.
 
-    ``GxB_deserialize_type_name`` gives the type's C name: ``'int64_t'`` for a
-    built-in type, the ``jit_c_name`` for a UDT. A UDT's C name usually names
+    The blob's type code names a built-in type (``_serialized_builtin_dtype``); for a UDT,
+    ``GxB_deserialize_type_name`` gives its ``jit_c_name``. A UDT's C name usually names
     no dtype (``gbudt_Edge``), so this falls back to the object's ``GrB_NAME``,
     where ``serialize`` stores the UDT's numpy dtype as a string.
 
