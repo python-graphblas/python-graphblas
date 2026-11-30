@@ -1,4 +1,6 @@
 import cmath
+import collections
+import datetime
 import inspect
 import itertools
 import math
@@ -179,6 +181,64 @@ def test_durations_into_short_text():
     assert Vector.from_coo([0, 1], mixed, dtype=text).to_coo()[1].tolist() == ["1 da", "3 ho"]
 
 
+# vanilla's from_coo needs Numba to type its default dup_op for a text UDT
+@pytest.mark.skipif("not supports_udfs and not suitesparse")
+def test_durations_into_short_text_from_sequences():
+    """Durations in a list or tuple are cut short one by one, each in its own unit.
+
+    That holds when they are mixed with durations in other units, with numbers or with dates,
+    and for a deque of a duration and a date. A ragged list or deque raises numpy's ValueError.
+    """
+    text = dtypes.register_anonymous(np.dtype("U4"), "_ShortTextSequences")
+
+    def stored(values):
+        return Vector.from_coo([0, 1], values, dtype=text).to_coo()[1].tolist()
+
+    hours = np.array(3, "m8[h]")
+    assert stored([np.timedelta64(1, "D"), np.timedelta64(3, "h")]) == ["1 da", "3 ho"]
+    assert stored((np.array(1, "m8[D]"), hours)) == ["1 da", "3 ho"]
+    assert stored([np.array(1, "m8[Y]"), hours]) == ["1 ye", "3 ho"]
+    assert stored([np.array(12345), np.array(6.5)]) == ["1234", "6.5"]
+    assert stored([hours, np.datetime64("2020-01-02")]) == ["3 ho", "2020"]
+    dates = collections.deque([np.timedelta64(3, "h"), np.datetime64("2020-01-02")])
+    assert stored(dates) == ["3 ho", "2020"]
+    # A Python timedelta is not a numpy duration: numpy writes it as str does
+    assert stored([datetime.timedelta(days=1), datetime.timedelta(hours=3)]) == ["1 da", "3:00"]
+    with pytest.raises(ValueError, match="inhomogeneous"):
+        stored([np.array([1, 2], "m8[D]"), np.array([3], "m8[D]")])
+    with pytest.raises(ValueError, match="inhomogeneous"):
+        stored(collections.deque([[1, 2], [3]]))
+
+
+@pytest.mark.skipif("not supports_udfs and not suitesparse")
+def test_durations_into_short_text_from_pandas():
+    """Durations in a pandas Series or TimedeltaIndex are cut short in the unit pandas stores."""
+    pd = pytest.importorskip("pandas")
+    text = dtypes.register_anonymous(np.dtype("U4"), "_ShortTextPandas")
+    week = pd.Series(np.array([1, 7], "m8[D]"))
+    # pandas stores s, ms, us or ns, and in each a day starts with 8640 and a week with 6048
+    assert Vector.from_coo([0, 1], week, dtype=text).to_coo()[1].tolist() == ["8640", "6048"]
+    v = Vector.from_dense(pd.TimedeltaIndex(week), dtype=text)
+    assert v.to_coo()[1].tolist() == ["8640", "6048"]
+    words = pd.Series(["abcdef", "x"])
+    assert Vector.from_coo([0, 1], words, dtype=text).to_coo()[1].tolist() == ["abcd", "x"]
+
+
+@pytest.mark.skipif("not supports_udfs")  # == and ewise_union on a text UDT need Numba
+def test_durations_compared_with_short_text():
+    """A duration compared with a short text UDT, or filled into one, is cut short first."""
+    text = dtypes.register_anonymous(np.dtype("U4"), "_ShortTextCompared")
+    v = Vector.from_coo([0], ["5 da"], dtype=text, size=2)
+    assert (v == np.array([5], "m8[D]")).new().to_coo()[1].tolist() == [True]
+    assert Scalar.from_value("5 da", text).isequal(np.array([5], "m8[D]"))
+    w = Vector.from_coo([1], ["7 da"], dtype=text)
+    nine = np.array([9], "m8[D]")
+    assert v.ewise_union(w, binary.first, nine, nine).new().to_coo()[1].tolist() == [
+        "5 da",
+        "9 da",
+    ]
+
+
 _SHORT_TEXT_PROBE = """
 import numpy as np
 from graphblas import Matrix, Scalar, Vector, binary, dtypes
@@ -188,6 +248,7 @@ v = Vector.from_coo([0, 1], durations, dtype=text)
 v[0] = np.array([5], "m8[D]")
 v[1] = np.array(6, "m8[D]")
 Scalar.from_value(np.array([5], "m8[D]"), text)
+Scalar.from_value("1234", text).isequal(np.array([123456], "m8[D]"))
 (v == np.array([5], "m8[D]")).new()
 v.ewise_union(v, binary.first, durations[:1], durations[:1]).new()
 Matrix.from_dense([durations], dtype=text)
