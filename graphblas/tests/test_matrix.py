@@ -1327,6 +1327,21 @@ def test_apply_into_its_jumbled_input(apply_kind, update):
         assert C.isequal(expected), name
 
 
+@pytest.mark.parametrize("apply_kind", list(_ALIASED_APPLIES))
+def test_apply_of_a_jumbled_input_into_another_output(apply_kind):
+    # Only an apply into its own input needed the wait: a jumbled input that is not the
+    # output gives the right values under a mask and an accumulator as it is
+    apply = _ALIASED_APPLIES[apply_kind]
+    mask = Matrix.from_coo([0, 0, 0], [0, 1, 2], [True, True, False], nrows=2, ncols=5).S
+    sorted_C = Matrix.from_coo([0, 0, 0], [2, 0, 4], [-4, 1, 1], nrows=2, ncols=5)
+    expected = Matrix.from_coo([0, 1], [0, 3], [7, 7], nrows=2, ncols=5)
+    expected(mask, binary.plus) << apply(sorted_C)
+    for name, C in _jumbled_matrices():
+        D = Matrix.from_coo([0, 1], [0, 3], [7, 7], nrows=2, ncols=5)
+        D(mask, binary.plus) << apply(C)
+        assert D.isequal(expected), name
+
+
 def test_apply_binary(A):
     result_right = Matrix.from_coo(
         [3, 0, 3, 5, 6, 0, 6, 1, 6, 2, 4, 1],
