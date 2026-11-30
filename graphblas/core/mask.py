@@ -196,6 +196,90 @@ class ComplementedValueMask(Mask):
         return f"~{self.parent._name_html}.V"
 
 
+def _stores_every_position(obj):
+    """Whether a Vector or Matrix stores a value at every position; finishes pending tuples."""
+    size = obj._size if obj.ndim == 1 else obj._nrows * obj._ncols
+    return obj._nvals == size
+
+
+def _mask_for_accum(mask, accum, output, cfunc_name):
+    """The mask to use for ``output(mask, accum) << expr``, or None for no mask.
+
+    SuiteSparse:GraphBLAS segfaults on a full mask with an accumulator and no complement,
+    with or without replace (assign method 08n, once a vector of the mask has more than 32
+    times the entries of the update's). Checked on 10.5.3; the code is the same in every
+    supported release. So a mask that stores a value at every position is changed here;
+    any other mask is returned as it is:
+
+    - a structural one selects every position, which is no mask (None);
+    - a valued one selects the positions whose value is true. They become a structural
+      mask, or no mask if they are every position.
+
+    Replace keeps its meaning: with no mask it removes nothing, and with the structural
+    mask it removes what the valued one would. Counting the mask's values finishes its
+    pending tuples, which every masked GraphBLAS call does anyway; only a valued mask
+    that stores every position costs a pass over its values (a select for bool and
+    integer types, an assign of True through the mask for others; see _select_through).
+
+    Remove this function and its call in ``BaseType._update`` once every supported
+    SuiteSparse:GraphBLAS has the fix to ``GB_subassign_08n_template.c`` (``mjdense`` for a
+    full mask); ``test_full_mask_with_accum`` checks either way.
+    """
+    if accum is None or mask.complement:
+        return mask
+    parent = mask.parent
+    if not _stores_every_position(parent):
+        return mask
+    if not mask.structure:
+        if parent.dtype._is_udt:
+            return mask  # GraphBLAS rejects it as a valued mask
+        if parent.dtype.np_type.kind in "biu":
+            selected = parent.select("!=", 0).new()  # faster than mask.new() here
+        else:
+            selected = _select_through(mask, output, cfunc_name)
+        if not _stores_every_position(selected):
+            return selected.S
+    return None
+
+
+def _select_through(mask, output, cfunc_name):
+    """A BOOL object that is true where the value ``mask`` selects for ``output``.
+
+    SuiteSparse 10.5.3 reads -0.0 in a non-iso value mask as true when the mask runs along
+    the output's orientation (it tests the bytes) and as false when it runs across it (it
+    casts to bool); an iso -0.0 mask reads as true either way. So this assigns True through
+    the mask into an object stored as the output is, and GraphBLAS reads it the same way.
+    A Vector mask on a Matrix output is a row or column assign (``cfunc_name`` says which):
+    it is read along that row or column of the output.
+    """
+    parent = mask.parent
+    if backend != "suitesparse" or output.ndim == 1:
+        selected = type(parent)(BOOL, *parent.shape)
+        selected(mask) << True
+        return selected
+    from .matrix import Matrix
+    from .vector import Vector
+
+    orientation = "by_row" if output.ss.orientation == "rowwise" else "by_col"
+    if parent.ndim == 2:
+        selected = Matrix(BOOL, *parent.shape)
+        selected.ss.config["format"] = orientation
+        selected(mask) << True
+        return selected
+    size = parent._size
+    true = Vector.from_scalar(True, size)
+    if "_Row_" in cfunc_name:
+        line = Matrix(BOOL, 1, size)
+        line.ss.config["format"] = orientation
+        line(mask)[0, :] << true
+        return line[0, :].new()
+    # A column assign, since _check_mask refuses a Vector mask on any other Matrix update
+    line = Matrix(BOOL, size, 1)
+    line.ss.config["format"] = orientation
+    line(mask)[:, 0] << true
+    return line[:, 0].new()
+
+
 def _check_mask(mask, output=None, strict_kind=False):
     if not isinstance(mask, Mask):
         # Convert bool objects to value masks
