@@ -94,19 +94,10 @@ def get_typed_op(op, dtype, dtype2=None, *, is_left_scalar=False, is_right_scala
                 # Indexed with two types, it has the type they promote to
                 return op[_monoid_pair_type(op.binaryop.name, dtype, dtype2)]
             return op._compile_udt(dtype, dtype2)
-        # Generic case: try to unify the two dtypes
-        try:
-            return op[
-                unify(dtype, dtype2, is_left_scalar=is_left_scalar, is_right_scalar=is_right_scalar)
-            ]
-        except (TypeError, AttributeError):  # pragma: no cover (safety)
-            # A pair of types with a UDT returns above, and unify raises for neither built-in
-            # types nor one UDT twice, so only an op whose op[...] raises gets here.
-            if op.is_positional:
-                return op[UINT64]
-            if op._udt_types is None:
-                raise
-            return op._compile_udt(dtype, dtype2)
+        # Generic case: two built-in types, or one UDT twice
+        return op[
+            unify(dtype, dtype2, is_left_scalar=is_left_scalar, is_right_scalar=is_right_scalar)
+        ]
     if isinstance(op, ParameterizedUdf):
         op = op()  # Use default parameters of parameterized UDFs
         return get_typed_op(
