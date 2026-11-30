@@ -2,6 +2,7 @@ import inspect
 import itertools
 import math
 import pickle
+import re
 import sys
 import tracemalloc
 import types
@@ -4741,6 +4742,340 @@ def test_ss_descriptors(A):
     else:
         with pytest.raises(ValueError, match="escriptor"):
             (A @ A).new(nthreads=4, axb_method="dot", sort=True)
+
+
+# The positional multiplies that return an index of the output, by the operand that supplies it:
+# 0 for the first (C's row: firsti, firsti1), 1 for the second (C's column: secondj, secondj1).
+_OUTPUT_INDEX_MULTS = {"firsti": 0, "firsti1": 0, "secondj": 1, "secondj1": 1}
+
+
+def _hyper(M, orientation="by_row"):
+    M = M.dup()
+    M.ss.config["format"] = orientation
+    M.ss.config["sparsity_control"] = "hypersparse"
+    M.wait()
+    assert M.ss.format.startswith("hyper")
+    return M
+
+
+def _formatted(M, orientation, sparsity):
+    M = M.dup()
+    M.ss.config["format"] = orientation
+    M.ss.config["sparsity_control"] = sparsity
+    M.wait()
+    return M
+
+
+def _positional_expected(expr_of, mult, mon):
+    """What ``expr_of(semiring)`` gives with ``{mon}_{mult}``, computed without positional ops.
+
+    Every term of an entry has the same value, the entry's row (firsti) or column (secondj),
+    plus 1 for firsti1 and secondj1, so the entry is that index for min, max and any, the
+    index times the number of terms for plus, and the index to that power for times.
+    """
+    expr = expr_of(semiring.any_pair[dtypes.INT64])
+    pattern = expr.new()
+    counts = expr_of(semiring.plus_pair[dtypes.INT64]).new()
+    if pattern.ndim == 1:
+        idx, _ = pattern.to_coo()
+        _, cnt = counts.to_coo()
+        # mxv gives w(i) from A(i,k), whose row firsti reads; vxm gives w(j) from B(k,j),
+        # whose column secondj reads. The other index is that of the Vector: 0.
+        cfunc_name = getattr(expr, "expr", expr).cfunc_name
+        reads = 0 if cfunc_name == "GrB_mxv" else 1
+        index = idx if _OUTPUT_INDEX_MULTS[mult] == reads else np.zeros_like(idx)
+    else:
+        rows, cols, _ = pattern.to_coo()
+        _, _, cnt = counts.to_coo()
+        index = rows if _OUTPUT_INDEX_MULTS[mult] == 0 else cols
+    index = index.astype(np.int64) + (1 if mult.endswith("1") else 0)
+    if mon == "plus":
+        vals = index * cnt
+    elif mon == "times":
+        vals = np.array(
+            [pow(int(i), int(c), 2**64) for i, c in zip(index, cnt, strict=True)], np.uint64
+        )
+        vals = vals.view(np.int64)
+    else:
+        vals = index
+    if pattern.ndim == 1:
+        return Vector.from_coo(idx, vals, dtype=dtypes.INT64, size=pattern.size)
+    return Matrix.from_coo(rows, cols, vals, dtypes.INT64, nrows=pattern.nrows, ncols=pattern.ncols)
+
+
+def _positional_cases():
+    """(name, expr_of) where ``expr_of(semiring)`` is a product SuiteSparse 10.5.3 would compute
+    by dot2 with the operand that supplies the output's index hypersparse.
+    """
+    rng = np.random.default_rng(651)
+
+    def rand(nrows, ncols, empty_rows=(), empty_cols=(), density=0.6):
+        dense = rng.random((nrows, ncols)) < density
+        dense[list(empty_rows), :] = False
+        dense[:, list(empty_cols)] = False
+        r, c = np.nonzero(dense)
+        return Matrix.from_coo(r, c, 1, dtypes.INT64, nrows=nrows, ncols=ncols)
+
+    # Rows 0, 3 and 7 of L and columns 1, 2, 5 and 6 of R are empty, so positions in a
+    # hyperlist differ from the indices
+    L = rand(8, 7, empty_rows=(0, 3, 7))
+    R = rand(7, 9, empty_cols=(1, 2, 5, 6))
+    Lh, Rh = _hyper(L), _hyper(R, "by_col")
+    v = Vector.from_coo([0, 2, 3, 5], 1, size=7, dtype=dtypes.INT64)
+    vfull = Vector.from_coo(np.arange(7), 1, dtype=dtypes.INT64)
+    u = Vector.from_coo([1, 2, 4, 6], 1, size=7, dtype=dtypes.INT64)
+    Lt_hyper = _hyper(L.T.new(), "by_col")  # Lt_hyper.T is L, hypersparse by row
+    Rt_hyper = _hyper(R.T.new())  # Rt_hyper.T is R, hypersparse by column
+    cases = [
+        # (a) the A'*B form: the first operand by row and the second by column
+        ("mxm L hypercsr, R csc", lambda sr: Lh.mxm(_formatted(R, "by_col", "sparse"), sr)),
+        ("mxm L hypercsr, R bitmapc", lambda sr: Lh.mxm(_formatted(R, "by_col", "bitmap"), sr)),
+        ("mxm L csr, R hypercsc", lambda sr: _formatted(L, "by_row", "sparse").mxm(Rh, sr)),
+        ("mxm L bitmapr, R hypercsc", lambda sr: _formatted(L, "by_row", "bitmap").mxm(Rh, sr)),
+        ("mxm both hypersparse", lambda sr: Lh.mxm(Rh, sr)),
+        ("mxm transposed operands", lambda sr: Lt_hyper.T.mxm(Rt_hyper.T, sr)),
+        ("mxv A hypercsr, v sparse", lambda sr: Lh.mxv(v, sr)),
+        ("mxv A hypercsr, v full", lambda sr: Lh.mxv(vfull, sr)),
+        ("mxv A.T, A hypercsc", lambda sr: Lt_hyper.T.mxv(vfull, sr)),
+        ("vxm B hypercsc", lambda sr: u.vxm(Rh, sr)),
+        ("vxm B.T, B hypercsr", lambda sr: u.vxm(Rt_hyper.T, sr)),
+    ]
+    # (b) a hypersparse A times a bitmap or full B, which SuiteSparse transposes for dot2
+    N = 1000
+    A = _hyper(Matrix.from_coo([1, N - 3, N - 3], [2, 0, N - 1], 1, dtypes.INT64, nrows=N, ncols=N))
+    ufull = Vector.from_coo(np.arange(N), 1, dtype=dtypes.INT64)
+    F = Matrix.from_dense(np.ones((N, 3), np.int64))
+    Fc = _formatted(F, "by_col", "full")
+    Ac = _hyper(A.T.new(), "by_col")
+    cases += [
+        ("vxm u full, B hypercsr", lambda sr: ufull.vxm(A, sr)),
+        ("mxm A hypercsc, B fullc, C by col", lambda sr: _ByCol(Ac.mxm(Fc, sr))),
+        ("mxm A fullr, B hypercsr, C by row", lambda sr: F.T.new().mxm(A, sr)),
+    ]
+    # (c) axb_method="dot", with the hypersparse operand in either orientation
+    Lhc, Rhr = _hyper(L, "by_col"), _hyper(R)
+    Lcsr, Rcsr = _formatted(L, "by_row", "sparse"), _formatted(R, "by_row", "sparse")
+    cases += [
+        ("dot: mxm L hypercsc, R csr", lambda sr: _WithOpts(Lhc.mxm(Rcsr, sr), axb_method="dot")),
+        ("DOT: mxm L csr, R hypercsr", lambda sr: _WithOpts(Lcsr.mxm(Rhr, sr), AxB_method="DOT")),
+        ("dot: mxv A hypercsc", lambda sr: _WithOpts(Lhc.mxv(vfull, sr), axb_method="dot")),
+    ]
+    return cases
+
+
+class _WithOpts:
+    """Evaluate an expression with descriptor options, as ``expr.new(**opts)`` does."""
+
+    def __init__(self, expr, **opts):
+        self.expr = expr
+        self.opts = opts
+        self.ndim = expr.ndim
+
+    def new(self):
+        return self.expr.new(**self.opts)
+
+
+class _ByCol(_WithOpts):
+    """Evaluate an expression into a Matrix stored by column."""
+
+    def new(self):
+        C = Matrix(self.expr.dtype, *self.expr.shape)
+        C.ss.config["format"] = "by_col"
+        C << self.expr
+        return C
+
+
+@pytest.mark.skipif("not suitesparse")
+@pytest.mark.parametrize("jit", ["off", "run"])
+def test_ss_positional_hypersparse_dot(jit):
+    """Positional multiplies that return an index of the output are right on hypersparse
+    operands. SuiteSparse:GraphBLAS (10.5.3 and earlier) computes some products by a dot
+    product over only the nonempty rows or columns of a hypersparse operand, and FIRSTI,
+    FIRSTI1, SECONDJ and SECONDJ1 then gave positions in its hyperlist.
+    """
+    prev = gb.ss.config["jit_c_control"]
+    gb.ss.config["jit_c_control"] = jit
+    try:
+        for name, expr_of in _positional_cases():
+            for mult, mon in itertools.product(
+                _OUTPUT_INDEX_MULTS, ["min", "max", "plus", "times", "any"]
+            ):
+                sr = getattr(semiring.ss, f"{mon}_{mult}")[dtypes.INT64]
+                result = expr_of(sr).new()
+                expected = _positional_expected(expr_of, mult, mon)
+                assert result.isequal(expected, check_dtype=True), (name, sr.name)
+            # The others read the inner index, which is not packed; they still run
+            for mult in ["firstj", "firstj1", "secondi", "secondi1"]:
+                sr = getattr(semiring.ss, f"min_{mult}")[dtypes.INT64]
+                assert expr_of(sr).new().nvals == expr_of(semiring.any_pair).new().nvals
+    finally:
+        gb.ss.config["jit_c_control"] = prev
+
+
+@pytest.mark.skipif("not suitesparse")
+def test_ss_positional_hypersparse_masked_accum():
+    """The same with a mask, a complemented mask, an accumulator into a full C, and other
+    input types.
+    """
+    L = _hyper(Matrix.from_coo([1, 1, 4, 6], [2, 5, 2, 0], 1, dtypes.INT64, nrows=8, ncols=7))
+    R = _hyper(Matrix.from_coo([2, 0, 5], [0, 4, 8], 1, dtypes.INT64, nrows=7, ncols=9), "by_col")
+    M = Matrix.from_coo([1, 4, 6], [0, 0, 4], True, nrows=8, ncols=9)
+    M.ss.config["sparsity_control"] = "bitmap"
+    for sr in [semiring.ss.min_firsti, semiring.ss.max_secondj1]:
+        name = sr.name
+        for dtype in [dtypes.INT32, dtypes.INT64, dtypes.FP64, dtypes.BOOL]:
+            typed = sr[dtype]
+            Lt, Rt = L.dup(dtype), R.dup(dtype)
+            Lt.ss.config["sparsity_control"] = "hypersparse"
+            Rt.ss.config["sparsity_control"] = "hypersparse"
+            expected = _positional_expected(lambda s: L.mxm(R, s), name.split("_", 1)[1], "min")
+            expected = expected.dup(typed.return_type)
+            assert Lt.mxm(Rt, typed).new().isequal(expected, check_dtype=True), (name, dtype)
+        typed = sr[dtypes.INT64]
+        expected = _positional_expected(lambda s: L.mxm(R, s), name.split("_", 1)[1], "min")
+        C = L.mxm(R, typed).new(mask=M.S)
+        assert C.isequal(expected.dup(mask=M.S))
+        C = L.mxm(R, typed).new(mask=~M.S)
+        assert C.isequal(expected.dup(mask=~M.S))
+        C = Matrix(dtypes.INT64, 8, 9)
+        C[:, :] = 1000
+        C(accum=binary.min) << L.mxm(R, typed)
+        full = Matrix(dtypes.INT64, 8, 9)
+        full[:, :] = 1000
+        full(accum=binary.min) << expected
+        assert C.isequal(full)
+
+
+@pytest.mark.skipif("not suitesparse")
+def test_ss_positional_hypersparse_pending():
+    """The format the product sees is the one after its wait: with pending work (in
+    non-blocking mode), a sparse Matrix whose deletions leave three rows becomes hypersparse.
+    """
+    N = 1000
+    A = Matrix.from_coo(np.arange(N), np.arange(N) % 7, 1, dtypes.INT64, nrows=N, ncols=N)
+    for i in range(N):
+        if i not in {3, 500, 900}:
+            del A[i, i % 7]
+    v = Vector.from_coo(np.arange(N), 1, dtype=dtypes.INT64)
+    w = A.mxv(v, semiring.ss.min_firsti[dtypes.INT64]).new()
+    assert w.isequal(Vector.from_coo([3, 500, 900], [3, 500, 900], size=N))
+
+
+@pytest.mark.skipif("not suitesparse or not supports_udfs")
+def test_ss_positional_hypersparse_user_ops():
+    """A Semiring of a positional BinaryOp, or of an IndexBinaryOp that reads ix or jy."""
+    from graphblas import indexbinary
+
+    N = 1000
+    A = _hyper(Matrix.from_coo([3, 900], [5, 5], 1, dtypes.INT64, nrows=N, ncols=N))
+    B = _hyper(A.T.new(), "by_col")
+    v = Vector.from_coo(np.arange(N), 1, dtype=dtypes.INT64)
+    sr = semiring.register_anonymous(monoid.min, binary.ss.firsti)[dtypes.INT64]
+    assert A.mxv(v, sr).new().isequal(Vector.from_coo([3, 900], [3, 900], size=N))
+
+    def row_x(x, ix, jx, y, iy, jy, theta):  # pragma: no cover (numba)
+        return ix
+
+    def col_y(x, ix, jx, y, iy, jy, theta):  # pragma: no cover (numba)
+        return jy
+
+    def inner(x, ix, jx, y, iy, jy, theta):  # pragma: no cover (numba)
+        return jx
+
+    for func, mxv_expected, vxm_expected in [
+        (row_x, [3, 900], [0, 0]),
+        (col_y, [0, 0], [3, 900]),
+        (inner, [5, 5], [5, 5]),
+    ]:
+        bound = indexbinary.register_anonymous(func)[dtypes.INT64](theta=0)
+        sr = semiring.register_anonymous(monoid.min, bound)
+        w = A.mxv(v, sr).new()
+        assert w.isequal(Vector.from_coo([3, 900], mxv_expected, size=N)), func.__name__
+        w = v.vxm(B, sr).new()
+        assert w.isequal(Vector.from_coo([3, 900], vxm_expected, size=N)), func.__name__
+
+
+@pytest.mark.skipif("not suitesparse")
+def test_ss_positional_hypersparse_untouched(monkeypatch):
+    """Products the fix leaves alone call GraphBLAS as before: the same recorded calls as a
+    non-positional semiring on the same operands, with the same descriptor options. Only a
+    positional multiply whose index comes from a hypersparse operand asks for saxpy.
+    """
+    import graphblas.core.base
+
+    L = Matrix.from_coo([1, 1, 4, 6], [2, 5, 2, 0], 1, dtypes.INT64, nrows=8, ncols=7)
+    R = Matrix.from_coo([2, 0, 5], [0, 4, 8], 1, dtypes.INT64, nrows=7, ncols=9)
+    Lh, Rh = _hyper(L), _hyper(R, "by_col")
+    Ls, Rs = _formatted(L, "by_row", "sparse"), _formatted(R, "by_col", "sparse")
+    v = Vector.from_coo(np.arange(7), 1, dtype=dtypes.INT64)
+    u = Vector.from_coo(np.arange(8), 1, dtype=dtypes.INT64)
+    S = semiring.ss
+    plain = semiring.plus_times[dtypes.INT64]
+    lookup = graphblas.core.base.descriptor_lookup
+    seen = []
+
+    def spy(**kwargs):
+        seen.append(kwargs)
+        return lookup(**kwargs)
+
+    monkeypatch.setattr(graphblas.core.base, "descriptor_lookup", spy)
+
+    def recorded(expr_of, sr, **opts):
+        """The recorded calls, and the options the descriptor was looked up with."""
+        seen.clear()
+        with gb.Recorder() as rec:
+            expr_of(sr).new(name="C", **opts)
+        lines = [re.sub(r"Desc_\d+", "Desc", line.replace(sr.gb_name, "OP")) for line in rec.data]
+        assert len(seen) == 1, seen
+        return lines, seen[0]
+
+    untouched = [
+        # positional in the inner index only
+        (lambda sr: Lh.mxm(Rh, sr), S.min_firstj[dtypes.INT64]),
+        (lambda sr: Lh.mxm(Rh, sr), S.any_secondi[dtypes.INT64]),
+        # the operand that supplies the index is not hypersparse
+        (lambda sr: Ls.mxm(Rh, sr), S.min_firsti[dtypes.INT64]),
+        (lambda sr: Lh.mxm(Rs, sr), S.min_secondj[dtypes.INT64]),
+        (lambda sr: Ls.mxm(Rs, sr), S.min_firsti1[dtypes.INT64]),
+        (lambda sr: Lh.mxv(v, sr), S.min_secondj[dtypes.INT64]),
+        (lambda sr: u.vxm(Lh, sr), S.min_firsti[dtypes.INT64]),
+    ]
+    for expr_of, sr in untouched:
+        for opts in [{}, {"axb_method": "dot"}, {"AxB_method": "saxpy"}, {"axb_method": "hash"}]:
+            assert recorded(expr_of, sr, **opts) == recorded(expr_of, plain, **opts), sr.name
+    # A positional multiply whose index comes from a hypersparse operand asks for saxpy
+    affected = [
+        (lambda sr: Lh.mxm(Rs, sr), S.min_firsti[dtypes.INT64]),
+        (lambda sr: Ls.mxm(Rh, sr), S.min_secondj1[dtypes.INT64]),
+        (lambda sr: Lh.mxv(v, sr), S.any_firsti[dtypes.INT64]),
+        (lambda sr: Lh.T.mxm(Lh, sr), S.max_secondj[dtypes.INT64]),
+    ]
+    for expr_of, sr in affected:
+        for opts, expected in [
+            ({}, {"axb_method": "saxpy"}),
+            ({"axb_method": "dot"}, {"axb_method": "saxpy"}),
+            ({"AxB_method": "Dot", "nthreads": 2}, {"axb_method": "saxpy", "nthreads": 2}),
+            ({"axb_method": "default"}, {"axb_method": "saxpy"}),
+            ({"axb_method": "gustavson"}, {"axb_method": "gustavson"}),
+            ({"axb_method": "hash"}, {"axb_method": "hash"}),
+        ]:
+            lines, desc_opts = recorded(expr_of, sr, **opts)
+            plain_lines, _ = recorded(expr_of, plain, **opts)
+            given = {
+                k.lower(): v
+                for k, v in desc_opts.items()
+                if k.lower() in {"axb_method", "nthreads"}
+            }
+            assert given == expected, (sr.name, opts)
+            # The same calls otherwise; with no options, the descriptor is a new one
+            if not opts:
+                plain_lines = [
+                    re.sub(r", (NULL|GrB_DESC_\w+)\);$", ", Desc);", line) for line in plain_lines
+                ]
+            assert lines == plain_lines, (sr.name, opts)
+    # Duplicate options still raise
+    with pytest.raises(ValueError, match="Duplicate descriptor"):
+        Lh.mxm(Rs, S.min_firsti[dtypes.INT64]).new(axb_method="dot", AxB_method="dot")
 
 
 @autocompute

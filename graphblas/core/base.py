@@ -3,7 +3,7 @@ from contextvars import ContextVar
 from .. import _config_bool, backend
 from .. import replace as replace_singleton
 from ..exceptions import check_status
-from . import NULL
+from . import NULL, ffi, lib
 from .descriptor import lookup as descriptor_lookup
 from .expr import AmbiguousAssignOrExtract, Updater
 from .literals import _literal_store_dtype
@@ -24,6 +24,54 @@ def record_raw(text):
 def _is_recording():
     """Whether a Recorder is active; fast paths that bypass ``call`` must check this."""
     return _recorder.get(_prev_recorder) is not None
+
+
+def _is_hypersparse(x):
+    """Whether ``x`` (a Matrix, or the Matrix of a TransposedMatrix) is hypersparse after its
+    pending work is done. A Vector never is.
+    """
+    if x.ndim == 1:
+        return False
+    if x._is_transposed:
+        x = x._matrix
+    # A product waits on its inputs first, and the wait may change the format. This wait is
+    # not recorded: the recorded product does it.
+    check_status(lib.GrB_Matrix_wait(x._carg, lib.GrB_MATERIALIZE), x)
+    status = ffi.new("int32_t*")
+    check_status(lib.GxB_Matrix_Option_get_INT32(x._carg, lib.GxB_SPARSITY_STATUS, status), x)
+    return status[0] == lib.GxB_HYPERSPARSE
+
+
+def _saxpy_for_hypersparse_index(expr, opts):
+    """Return ``opts``, asking for the saxpy method if SuiteSparse's dot product could give
+    the product ``expr`` wrong indices.
+
+    SuiteSparse:GraphBLAS (10.5.3 and earlier) computes some products with a dot product
+    (dot2) over only the nonempty rows or columns of a hypersparse operand. A multiplier
+    that returns an index of the output (FIRSTI, FIRSTI1, SECONDJ, SECONDJ1, or an
+    IndexBinaryOp reading ``ix`` or ``jy``) then gets the row's or column's position in the
+    operand's hyperlist, not its index. dot2 gets a hypersparse operand in the A'*B form,
+    from a hypersparse A times a bitmap or full B (which it transposes for dot2), and with
+    ``axb_method="dot"``. The saxpy methods are right in each case, so this asks for saxpy
+    when the operand that supplies the index (``expr.op._output_index_operands``) is
+    hypersparse and the method asked for is the default or the dot product.
+    """
+    if backend != "suitesparse":  # pragma: no cover (these ops are SuiteSparse's)
+        return opts
+    keys = [key for key in opts if key.lower() == "axb_method"]
+    if len(keys) > 1:
+        return opts  # descriptor_lookup raises for the duplicate
+    method = opts[keys[0]] if keys else None
+    if isinstance(method, str):
+        method = method.lower()
+    if method not in (None, False, "default", "dot", lib.GxB_DEFAULT, lib.GxB_AxB_DOT):
+        return opts  # a saxpy method, or a value that descriptor_lookup rejects
+    which = expr.op._output_index_operands
+    first, second = expr.args
+    if (which & 1 and _is_hypersparse(first)) or (which & 2 and _is_hypersparse(second)):
+        opts = {key: val for key, val in opts.items() if key not in keys}
+        opts["axb_method"] = "saxpy"
+    return opts
 
 
 def call(cfunc_name, args):
@@ -512,6 +560,8 @@ class BaseType:
             complement = mask.complement
             structure = mask.structure
 
+        if expr.op is not None and expr.op._output_index_operands:
+            opts = _saxpy_for_hypersparse_index(expr, opts)
         # Get descriptor based on flags
         desc = descriptor_lookup(
             transpose_first=expr.at,
