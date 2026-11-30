@@ -3306,6 +3306,24 @@ def test_to_dense_from_dense():
 
 
 @pytest.mark.skipif("not suitesparse")
+def test_ss_sort_pending_tuples():
+    # A Vector built only by setting elements holds them as pending tuples; ss.sort sorts
+    # its values all the same
+    v = Vector(int, 5)
+    v[3] = 7
+    v[1] = 9
+    v[4] = 1
+    w, p = v.ss.sort()
+    assert w.isequal(Vector.from_coo([0, 1, 2], [1, 7, 9], size=5))
+    assert p.isequal(Vector.from_coo([0, 1, 2], [4, 3, 1], size=5))
+    v = Vector(int, 5)
+    v[3] = 7
+    v[1] = 9
+    _, p = v.ss.sort(values=False)
+    assert p.isequal(Vector.from_coo([0, 1], [3, 1], size=5))
+
+
+@pytest.mark.skipif("not suitesparse")
 def test_ss_sort(v):
     # For equal values, indices are guaranteed to be sorted
     expected_p = Vector.from_coo([0, 1, 2, 3], [6, 1, 3, 4], size=7)
