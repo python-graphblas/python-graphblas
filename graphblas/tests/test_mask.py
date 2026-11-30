@@ -361,7 +361,9 @@ def test_full_mask_with_accum(blocking):
     report = f"returncode: {result.returncode}\nstdout:\n{result.stdout}\nstderr:\n{result.stderr}"
     assert result.returncode == 0, report
     lines = dict(line.split(": ", 1) for line in result.stdout.splitlines() if ": " in line)
-    assert lines.get("package") == str(repo_root / "graphblas" / "__init__.py"), report
+    package = lines.get("package")
+    assert package, report
+    assert Path(package).samefile(repo_root / "graphblas" / "__init__.py"), report
     assert result.stdout.splitlines()[-1] == "done", report
 
 

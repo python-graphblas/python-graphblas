@@ -205,10 +205,11 @@ def _stores_every_position(obj):
 def _mask_for_accum(mask, accum):
     """The mask to use for ``C(mask, accum) << expr``, or None for no mask.
 
-    SuiteSparse:GraphBLAS 10.5.3 segfaults on a full mask with an accumulator and no
-    complement, with or without replace (assign method 08n, once a vector of the mask
-    has more than 32 times the entries of the update's). So a mask that stores a value
-    at every position is changed here; any other mask is returned as it is:
+    SuiteSparse:GraphBLAS segfaults on a full mask with an accumulator and no complement,
+    with or without replace (assign method 08n, once a vector of the mask has more than 32
+    times the entries of the update's). Checked on 10.5.3; the code is the same in every
+    supported release. So a mask that stores a value at every position is changed here;
+    any other mask is returned as it is:
 
     - a structural one selects every position, which is no mask (None);
     - a valued one selects the positions whose value is true. They become a structural
@@ -219,6 +220,10 @@ def _mask_for_accum(mask, accum):
     pending tuples, which every masked GraphBLAS call does anyway; only a valued mask
     that stores every position costs a pass over its values (a select for bool and
     integer types, ``mask.new()`` for others).
+
+    Remove this function and its call in ``BaseType._update`` once every supported
+    SuiteSparse:GraphBLAS has the fix to ``GB_subassign_08n_template.c`` (``mjdense`` for a
+    full mask); ``test_full_mask_with_accum`` checks either way.
     """
     if accum is None or mask.complement:
         return mask
