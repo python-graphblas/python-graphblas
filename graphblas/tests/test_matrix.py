@@ -5060,7 +5060,8 @@ def test_ss_coo_indptr_without_numba_sums_the_counts_in_place(monkeypatch):
             tracemalloc.stop()
     assert indptr.dtype == np.uint64
     assert_array_equal(indptr, expected)
-    if np.dtype(np.intp).itemsize == 8:  # (on 32-bit platforms the uint64 sum casts them)
+    # The bound holds on 64-bit platforms; on 32-bit ones the uint64 sum casts the counts
+    if np.dtype(np.intp).itemsize == 8:  # pragma: no branch (32-bit)
         # indptr and the counts, 8 bytes per row each, and no other array of their size
         assert peak < 20 * size
 

@@ -236,7 +236,7 @@ def values_to_numpy_buffer(
             ):
                 # Python ints make INT64 on every platform, as in lookup_dtype(int) and
                 # Scalar.from_value, not NumPy's default integer
-                array = array.astype(np.int64)
+                array = array.astype(np.int64)  # pragma: no cover (32-bit)
         if array.dtype.hasobject:
             raise ValueError("object dtype for values is not allowed")
         dtype = lookup_dtype(array.dtype)

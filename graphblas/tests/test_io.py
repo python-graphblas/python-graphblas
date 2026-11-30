@@ -51,12 +51,12 @@ def _scipy_mm_in_one_thread():
     scipy.io registers them with threadpoolctl when it is imported, so import it first: a
     limit set before then does not reach them.
     """
-    if not emscripten:
-        yield
-        return
-    threadpoolctl = pytest.importorskip("threadpoolctl")
-    pytest.importorskip("scipy.io")
-    with threadpoolctl.threadpool_limits(1):
+    if emscripten:  # pragma: no cover (pyodide)
+        threadpoolctl = pytest.importorskip("threadpoolctl")
+        pytest.importorskip("scipy.io")
+        with threadpoolctl.threadpool_limits(1):
+            yield
+    else:
         yield
 
 
