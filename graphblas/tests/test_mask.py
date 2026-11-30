@@ -8,8 +8,9 @@ import numpy as np
 import pytest
 
 import graphblas as gb
-from graphblas import Matrix, Vector, binary
+from graphblas import Matrix, Vector, binary, dtypes
 from graphblas.core.mask import Mask
+from graphblas.exceptions import DomainMismatch
 
 
 @pytest.mark.parametrize("as_matrix", [False, True])
@@ -475,3 +476,41 @@ def test_full_vector_value_mask_row_assign_reads_like_graphblas(
     monkeypatch.setattr(graphblas.core.base, "_mask_for_accum", lambda mask, *args: mask)
     expected = update()
     assert result.isequal(expected)
+
+
+def test_full_value_mask_with_accum():
+    """A full value mask with an accumulator selects the positions whose value is true.
+
+    The objects are too small for the crash in ``test_full_mask_with_accum``, so this runs in
+    process, on both backends. A float mask counts NaN as true and 0.0 as false, for a Matrix
+    and a Vector; a mask true at every position is the same as no mask, with or without
+    replace; and a UDT mask raises the error it raises without an accumulator. How -0.0 reads
+    depends on orientation; ``test_full_value_mask_with_accum_reads_like_graphblas`` checks it.
+    """
+    n = 8
+    C = Matrix.from_coo([0, 0, 0], [0, 3, n - 1], [1, 1, 1], nrows=1, ncols=n)
+    A = Matrix.from_coo([0, 0, 0], [3, 6, n - 1], [2, 2, 2], nrows=1, ncols=n)
+    floats = np.ones(n)
+    floats[3] = 0.0
+    floats[6] = np.nan
+    D = C.dup()
+    D(Matrix.from_dense(floats[None, :]).V, binary.plus) << A
+    expected = Matrix.from_coo([0, 0, 0, 0], [0, 3, 6, n - 1], [1, 1, 2, 3], nrows=1, ncols=n)
+    assert D.isequal(expected)
+    w = Vector.from_coo([0, 3, n - 1], [1, 1, 1], size=n)
+    w(Vector.from_dense(floats).V, binary.plus) << Vector.from_coo([3, 6, n - 1], [2, 2, 2], size=n)
+    assert w.isequal(Vector.from_coo([0, 3, 6, n - 1], [1, 1, 2, 3], size=n))
+    everywhere = Matrix.from_dense(np.ones((1, n), bool))
+    expected = C.dup()
+    expected(binary.plus) << A
+    for replace in [False, True]:
+        D = C.dup()
+        D(everywhere.V, binary.plus, replace=replace) << A
+        assert D.isequal(expected)
+    udt = dtypes.register_anonymous(np.dtype([("x", np.int32)]), "_FullValueMaskUDT")
+    U = Matrix.from_dense(np.ones((1, n), udt.np_type), dtype=udt)
+    with pytest.raises(DomainMismatch) as without_accum:
+        C.dup()(U.V) << A
+    with pytest.raises(DomainMismatch, match="cannot be typecast to boolean") as with_accum:
+        C.dup()(U.V, binary.plus) << A
+    assert str(with_accum.value) == str(without_accum.value)
