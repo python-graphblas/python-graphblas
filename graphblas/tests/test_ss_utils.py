@@ -454,6 +454,25 @@ def _is_engaged(context):
     return True
 
 
+def test_context_probes():
+    """``_is_engaged`` answers False for a Context that is not engaged.
+
+    The tests that assert it is True rely on that to fail. It tells the global Context, an
+    engaged Context and one never engaged apart, with and without another one engaged.
+    """
+    idle = gb.ss.Context(engage=False, stack=False)
+    assert not _some_context_engaged()
+    assert _is_engaged(gb.ss.global_context)
+    assert not _is_engaged(idle)
+    with gb.ss.Context(nthreads=2) as ctx:
+        assert _some_context_engaged()
+        assert _is_engaged(ctx)
+        assert not _is_engaged(idle)
+        assert not _is_engaged(gb.ss.global_context)
+        assert _is_engaged(ctx)  # the probe engaged it again
+    assert _is_engaged(gb.ss.global_context)
+
+
 def _descriptor_context(exc):
     """The Context of the descriptor that the traceback of ``exc`` keeps alive."""
     tb = exc.__traceback__
