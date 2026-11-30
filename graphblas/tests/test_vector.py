@@ -3305,6 +3305,45 @@ def test_to_dense_from_dense():
         Vector.from_dense(1)
 
 
+@pytest.mark.parametrize("dtype", [np.float64, np.float32, np.complex128])
+def test_from_dense_nan_missing_value(dtype):
+    """A NaN ``missing_value`` (a number, a 0-d array or a Scalar) leaves the NaNs missing.
+
+    Another ``missing_value`` is found by comparing with it, which would keep every NaN, since
+    NaN is never equal to NaN. The NaNs are found before a cast to ``dtype``, and an integer
+    array keeps every position.
+    """
+    if np.dtype(dtype).kind == "c" and not dtypes._supports_complex and not supports_udfs:
+        pytest.skip("vanilla builds from complex entries (a UDT) only with Numba")
+    rng = np.random.default_rng(41)
+    x = rng.random(20).astype(dtype)
+    x[rng.random(x.shape) < 0.4] = np.nan
+    (indices,) = np.nonzero(~np.isnan(x))
+    nans = [np.nan, float("nan"), np.float32("nan"), complex("nan"), Scalar.from_value(np.nan)]
+    nans.append(Scalar.from_value(np.float32("nan"), dtype=dtypes.FP32, is_cscalar=False))
+    nans.append(Scalar.from_value(complex("nan")))
+    nans.extend([np.array(np.nan), np.array(np.float32("nan"))])
+    for nan in nans:
+        v = Vector.from_dense(x, missing_value=nan)
+        assert v.isequal(Vector.from_coo(indices, x[indices], size=20), check_dtype=True)
+    for to in [np.complex64 if np.dtype(dtype).kind == "c" else np.float32, bool]:
+        expected = Vector.from_coo(indices, x[indices], to, size=20)
+        assert Vector.from_dense(x, missing_value=np.nan, dtype=to).isequal(
+            expected, check_dtype=True
+        )
+    ints = rng.integers(0, 5, 12)
+    for nan in [np.nan, np.float16("nan")]:
+        assert Vector.from_dense(ints, missing_value=nan).nvals == ints.size
+
+
+def test_from_dense_nan_missing_value_keeps_shape_errors():
+    """A NaN ``missing_value`` leaves the errors for values of the wrong shape as they are."""
+    with pytest.raises(TypeError, match="not a scalar"):
+        Vector.from_dense(1.0, missing_value=np.nan)
+    with pytest.raises(ValueError, match="A >1d array is required"):
+        Vector.from_dense([1.0, np.nan], missing_value=np.nan, dtype="FP64[2]")
+
+
 @pytest.mark.skipif("not suitesparse")
 def test_ss_sort(v):
     # For equal values, indices are guaranteed to be sorted

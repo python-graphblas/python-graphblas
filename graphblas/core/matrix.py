@@ -50,6 +50,7 @@ from .udt import (
 )
 from .utils import (
     _CArray,
+    _nan_free,
     _Pointer,
     check_element_shape,
     class_property,
@@ -1599,6 +1600,7 @@ class Matrix(BaseType):
             List of values.
         missing_value : scalar, optional
             A scalar value to consider "missing"; elements of this value will be dropped.
+            A NaN ``missing_value`` drops the NaNs.
             If None, then the resulting Matrix will be dense.
         dtype : DataType, optional
             Data type of the Matrix. If not provided, the values will be inspected
@@ -1618,6 +1620,30 @@ class Matrix(BaseType):
         Matrix
 
         """
+        if (nan_free := _nan_free(values, missing_value, dtype, 2)) is not None:
+            values, keep = nan_free
+            if keep is None:
+                missing_value = None  # no bool or integer value is NaN
+            elif backend == "suitesparse":
+                # Zero the NaNs before the cast to dtype; the bitmap leaves them out
+                nrows, ncols = values.shape
+                filled = np.where(keep, values, 0)
+                return cls.ss.import_bitmapr(
+                    bitmap=keep,
+                    values=filled,
+                    nrows=nrows,
+                    ncols=ncols,
+                    dtype=dtype,
+                    take_ownership=True,
+                    name=name,
+                    **opts,
+                )
+            else:
+                nrows, ncols = values.shape
+                indptr = np.zeros(nrows + 1, np.uint64)
+                np.cumsum(keep.sum(axis=1), out=indptr[1:])
+                cols = np.broadcast_to(np.arange(ncols, dtype=np.uint64), values.shape)[keep]
+                return cls.from_csr(indptr, cols, values[keep], dtype, ncols=ncols, name=name)
         values, dtype = values_to_numpy_buffer(values, dtype, subarray_after=2)
         if values.ndim == 0:
             raise TypeError(
