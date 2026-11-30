@@ -273,14 +273,11 @@ def _select_through(mask, output, cfunc_name):
         line.ss.config["format"] = orientation
         line(mask)[0, :] << true
         return line[0, :].new()
-    if "_Col_" in cfunc_name:
-        line = Matrix(BOOL, size, 1)
-        line.ss.config["format"] = orientation
-        line(mask)[:, 0] << true
-        return line[:, 0].new()
-    selected = Vector(BOOL, size)  # pragma: no cover (a Vector mask is for a row or column)
-    selected(mask) << True
-    return selected
+    # A column assign, since _check_mask refuses a Vector mask on any other Matrix update
+    line = Matrix(BOOL, size, 1)
+    line.ss.config["format"] = orientation
+    line(mask)[:, 0] << true
+    return line[:, 0].new()
 
 
 def _check_mask(mask, output=None, strict_kind=False):
