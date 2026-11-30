@@ -4205,7 +4205,7 @@ def test_array_udt_to_pydata_sparse_refuses():
 
 
 def test_autocompute_option_read_as_a_boolean():
-    """The Tensor reads autocompute as #690's ``_config_bool`` does, so ``"false"`` (what
+    """The Tensor reads autocompute as ``_config_bool`` does, so ``"false"`` (what
     ``GRAPHBLAS_AUTOCOMPUTE=false`` sets) turns it off and ``"true"`` on, for an expression
     operand (Tensor or Matrix) and a Scalar expression index.
     """
