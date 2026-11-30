@@ -78,3 +78,59 @@ def test_bad_scan():
     v = Vector.from_coo(range(10), range(10))
     with pytest.raises(TypeError, match="Bad type for argument `op`"):
         v.ss.scan(op=binary.first)
+
+
+def _scan_operand(kind, indices, values, size, dtype):
+    # A 1-by-size row, a size-by-1 column, or a Vector with entries at ``indices``: iso when
+    # ``values`` is a scalar (assigned to every index), not iso when it is a list
+    if isinstance(values, list):
+        if kind == "vector":
+            return Vector.from_coo(indices, values, dtype, size=size)
+        zeros = [0] * len(indices)
+        if kind == "rowwise":
+            return Matrix.from_coo(zeros, indices, values, dtype, nrows=1, ncols=size)
+        return Matrix.from_coo(indices, zeros, values, dtype, nrows=size, ncols=1)
+    if kind == "vector":
+        x = Vector(dtype, size)
+        x[indices] = values
+    elif kind == "rowwise":
+        x = Matrix(dtype, 1, size)
+        x[0, indices] = values
+    else:
+        x = Matrix(dtype, size, 1)
+        x[indices, 0] = values
+    x.wait()
+    assert x.ss.is_iso
+    return x
+
+
+def _scan(x, kind, op):
+    return x.ss.scan(op, order="columnwise") if kind == "columnwise" else x.ss.scan(op)
+
+
+@pytest.mark.skipif("not suitesparse")
+@pytest.mark.parametrize("kind", ["rowwise", "columnwise", "vector"])
+def test_scan_iso_input(kind):
+    # The scan of an iso input is iso only for an op such as min; plus and times give
+    # new values, which the result keeps
+    x = _scan_operand(kind, [0, 2, 3], 2, 5, "INT64")
+    for op, values in [("plus", [2, 4, 6]), ("times", [2, 4, 8]), ("min", [2, 2, 2])]:
+        expected = _scan_operand(kind, [0, 2, 3], values, 5, "INT64")
+        assert _scan(x, kind, op).isequal(expected), op
+
+
+@pytest.mark.skipif("not suitesparse")
+@pytest.mark.parametrize("kind", ["rowwise", "columnwise", "vector"])
+def test_scan_iso_result(kind):
+    # Two equal values that are not stored iso: an op such as min gives an iso result
+    for op, dtype, value in [
+        ("min", "INT64", 5),
+        ("max", "INT64", 5),
+        ("any", "INT64", 5),
+        ("lor", "BOOL", True),
+        ("land", "BOOL", True),
+    ]:
+        x = _scan_operand(kind, [0, 1], [value, value], 2, dtype)
+        assert not x.ss.is_iso
+        expected = _scan_operand(kind, [0, 1], [value, value], 2, dtype)
+        assert _scan(x, kind, op).isequal(expected), op
