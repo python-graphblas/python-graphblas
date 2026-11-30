@@ -114,9 +114,15 @@ def test_scan_iso_input(kind):
     # The scan of an iso input is iso only for an op such as min; plus and times give
     # new values, which the result keeps
     x = _scan_operand(kind, [0, 2, 3], 2, 5, "INT64")
-    for op, values in [("plus", [2, 4, 6]), ("times", [2, 4, 8]), ("min", [2, 2, 2])]:
+    for op, values, is_iso in [
+        ("plus", [2, 4, 6], False),
+        ("times", [2, 4, 8], False),
+        ("min", [2, 2, 2], True),
+    ]:
         expected = _scan_operand(kind, [0, 2, 3], values, 5, "INT64")
-        assert _scan(x, kind, op).isequal(expected), op
+        result = _scan(x, kind, op)
+        assert result.isequal(expected), op
+        assert result.ss.is_iso is is_iso, op  # isequal does not compare it
 
 
 @pytest.mark.skipif("not suitesparse")
