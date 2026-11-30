@@ -871,7 +871,9 @@ def test_indexbinaryop_needs_suitesparse_9_4(monkeypatch):
             False,
         ),
         (["libomp.dylib"], {}, "omp", None, False),  # set in numba.config by the user
-        (["libomp.dylib"], {}, "default", ["omp", "tbb", "workqueue"], False),
+        (["libomp.dylib"], {}, "default", ["omp", "tbb", "workqueue"], True),
+        (["libomp.dylib"], {}, "default", ["workqueue", "omp", "tbb"], False),
+        (["libomp.dylib"], {}, "default", ["tbb", "workqueue", "omp"], False),
     ],
 )
 def test_keep_numba_off_a_second_openmp(tmp_path, bundled, environ, layer, priority, changed):
@@ -879,7 +881,7 @@ def test_keep_numba_off_a_second_openmp(tmp_path, bundled, environ, layer, prior
     # layer loads, so that layer goes last, unless the user chose a layer or a priority
     from types import SimpleNamespace
 
-    from graphblas.core.ss._utils import _keep_numba_off_a_second_openmp
+    from graphblas.core import _keep_numba_off_a_second_openmp
 
     if bundled is not None:
         (tmp_path / ".dylibs").mkdir()
@@ -888,24 +890,52 @@ def test_keep_numba_off_a_second_openmp(tmp_path, bundled, environ, layer, prior
     before = priority or ["tbb", "omp", "workqueue"]
     config = SimpleNamespace(THREADING_LAYER=layer, THREADING_LAYER_PRIORITY=list(before))
     assert _keep_numba_off_a_second_openmp(config, environ, str(tmp_path)) is changed
-    expected = ["tbb", "workqueue", "omp"] if changed else before
+    expected = [name for name in before if name != "omp"] + ["omp"] if changed else before
     assert config.THREADING_LAYER_PRIORITY == expected
     assert config.THREADING_LAYER == layer
 
 
 @pytest.mark.skipif("not supports_udfs")
 def test_numba_threading_layer_priority():
-    # Loading graphblas changes numba's priority only when suitesparse-graphblas bundles
-    # libomp (a macOS wheel) and the user chose nothing
-    import numba
-    import suitesparse_graphblas
+    # Where suitesparse-graphblas bundles libomp (a macOS wheel) and the environment chose no
+    # layer, numba's "omp" layer comes after "workqueue" from the moment graphblas imports numba
+    from types import SimpleNamespace
 
-    dylibs = Path(suitesparse_graphblas.__file__).parent / ".dylibs"
+    import numba
+
+    from graphblas.core import _keep_numba_off_a_second_openmp, _suitesparse_graphblas_dir
+
+    package_dir = _suitesparse_graphblas_dir()
+    dylibs = package_dir / ".dylibs"
     bundles_libomp = dylibs.is_dir() and any(
         p.name.startswith(("libomp", "libiomp")) for p in dylibs.iterdir()
     )
     chose = "NUMBA_THREADING_LAYER" in os.environ or "NUMBA_THREADING_LAYER_PRIORITY" in os.environ
-    if bundles_libomp and not chose:
-        assert numba.config.THREADING_LAYER_PRIORITY == ["tbb", "workqueue", "omp"]
-    elif not chose:
-        assert numba.config.THREADING_LAYER_PRIORITY == ["tbb", "omp", "workqueue"]
+    # The check already ran, so running it again changes nothing, with or without a bundle
+    priority = list(numba.config.THREADING_LAYER_PRIORITY)
+    config = SimpleNamespace(
+        THREADING_LAYER=numba.config.THREADING_LAYER, THREADING_LAYER_PRIORITY=priority
+    )
+    assert not _keep_numba_off_a_second_openmp(config, os.environ, package_dir)
+    if not bundles_libomp or chose or numba.config.THREADING_LAYER != "default":
+        return
+    assert priority.index("omp") > priority.index("workqueue")
+    # Also after gb.init() alone, before Matrix, Vector or Scalar load
+    repo_root = Path(__file__).resolve().parents[2]
+    pythonpath = os.pathsep.join(filter(None, [str(repo_root), os.environ.get("PYTHONPATH")]))
+    probe = (
+        "import sys; import graphblas as gb; gb.init(); "
+        "assert 'graphblas.core.ss._utils' not in sys.modules; "
+        "import numba; print(*numba.config.THREADING_LAYER_PRIORITY)"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", probe],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=dict(os.environ, PYTHONPATH=pythonpath),
+        timeout=120,
+    )
+    assert result.returncode == 0, result.stderr
+    after = result.stdout.split()
+    assert after.index("omp") > after.index("workqueue"), result.stdout
