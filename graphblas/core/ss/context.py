@@ -8,6 +8,38 @@ ffi_new = ffi.new
 
 
 class Context(BaseConfig):
+    """Set ``nthreads`` and ``chunk`` for the GraphBLAS calls on one thread.
+
+    While a Context is engaged, GraphBLAS calls on the thread that engaged it use its
+    settings in place of the global ones in ``gb.ss.config``; other threads keep theirs.
+
+    .. code-block:: python
+
+        import graphblas as gb
+
+        A = gb.Matrix.from_coo([0, 1], [1, 0], [1.0, 2.0])
+        with gb.ss.Context(nthreads=4):
+            C = (A @ A).new()
+
+    A new Context is engaged at once unless ``engage=False``. Leaving the ``with`` block,
+    or ``disengage()``, engages the Context that was current before, so Contexts nest.
+    Options left as None are copied from the current Context, or from the global settings
+    when ``stack=False``. Read and change options as items: ``ctx["nthreads"] = 2``.
+    For one operation, pass the options to it instead: ``(A @ A).new(nthreads=2)``.
+
+    Config parameters
+    -----------------
+    nthreads : int
+        Maximum number of OpenMP threads to use. 0 or negative copies the global
+        setting, ``gb.ss.config["nthreads"]``.
+    chunk : double
+        The least work to give each thread, so a small problem runs on fewer threads
+        (``floor(work / chunk)``, at most ``nthreads``). Below 1 means SuiteSparse's
+        default, 65536.
+    gpu_id : int
+        Only for SuiteSparse:GraphBLAS 10.1 and earlier; see ``gb.ss.config``.
+    """
+
     _context_keys = {"chunk", "gpu_id", "nthreads"}
     _options = {
         "chunk": (lib.GxB_CONTEXT_CHUNK, "double"),
@@ -25,9 +57,10 @@ class Context(BaseConfig):
 
     def __init__(self, engage=True, *, stack=True, nthreads=None, chunk=None, gpu_id=None):
         # Set before super().__init__(), which fixes the allowed attributes (see BaseConfig).
+        # Set _prev_context first: __del__ reads it if a later line raises.
+        self._prev_context = None
         self.gb_obj = ffi_new("GxB_Context*")
         check_status_carg(lib.GxB_Context_new(self.gb_obj), "Context", self.gb_obj[0])
-        self._prev_context = None
         super().__init__()
         if stack:
             context = threadlocal.context
@@ -69,10 +102,20 @@ class Context(BaseConfig):
     def __del__(self):
         gb_obj = getattr(self, "gb_obj", None)
         if gb_obj is not None and lib is not None:  # pragma: no branch (safety)
-            try:
-                self.disengage()
-            except InvalidValue:
-                pass
+            # Freeing an engaged Context is undefined behavior in GraphBLAS. A Context
+            # that ``engage`` engaged has ``_prev_context`` set or is the current one
+            # until ``disengage``.
+            if self._prev_context is not None or threadlocal.context is self:
+                try:
+                    self.disengage()
+                except InvalidValue:
+                    pass
+            elif gb_obj[0] != ffi.NULL:  # NULL would disengage any Context
+                # A descriptor's Context is engaged only inside ``_call``. Disengage it
+                # anyway, in case interrupts skipped both restores there. The status is
+                # ignored: it is GrB_INVALID_VALUE, with no change, if another Context
+                # is engaged.
+                lib.GxB_Context_disengage(gb_obj[0])
             lib.GxB_Context_free(gb_obj)
 
     def engage(self):
@@ -81,14 +124,32 @@ class Context(BaseConfig):
         check_status(lib.GxB_Context_engage(self._carg), self)
         threadlocal.context = self
 
-    def _engage(self):
-        """Like engage, but don't set to threadlocal.context.
+    def _call(self, func, *args):
+        """Return ``func(*args)`` with this Context engaged on this thread.
 
-        This is useful if you want to disengage when the object is deleted by going out of scope.
+        The current Context (``threadlocal.context``: the global one, or a user's
+        ``with Context(...)``) is engaged again afterwards, even if ``func`` raises.
+        This Context is the current one while ``func`` runs, so a nested ``_call``
+        restores it. A descriptor's Context is engaged only this way (see
+        ``call_in_context``).
         """
-        if self._prev_context is None and (context := threadlocal.context) is not self:
-            self._prev_context = context
-        check_status(lib.GxB_Context_engage(self._carg), self)
+        prev = threadlocal.context
+        try:
+            try:
+                check_status(lib.GxB_Context_engage(self._carg), self)
+                threadlocal.context = self
+                return func(*args)
+            finally:
+                threadlocal.context = prev
+                lib.GxB_Context_engage(prev._carg)
+        finally:
+            # Again, because PyPy can raise KeyboardInterrupt at the first bytecode of
+            # the inner ``finally``, before its restore runs. Engaging ``prev`` twice is
+            # harmless. Both restores ignore the status: ``prev`` is GxB_CONTEXT_WORLD
+            # or a live Context, so engaging it fails only where GraphBLAS disables
+            # Contexts (GxB_atfork_child), and there the first engage raised.
+            threadlocal.context = prev
+            lib.GxB_Context_engage(prev._carg)
 
     def disengage(self):
         prev_context = self._prev_context
