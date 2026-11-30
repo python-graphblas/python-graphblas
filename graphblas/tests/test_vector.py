@@ -3298,6 +3298,14 @@ def test_from_dense_nan_missing_value(dtype):
         assert Vector.from_dense(ints, missing_value=nan).nvals == ints.size
 
 
+def test_from_dense_nan_missing_value_keeps_shape_errors():
+    """A NaN ``missing_value`` leaves the errors for values of the wrong shape as they are."""
+    with pytest.raises(TypeError, match="not a scalar"):
+        Vector.from_dense(1.0, missing_value=np.nan)
+    with pytest.raises(ValueError, match="A >1d array is required"):
+        Vector.from_dense([1.0, np.nan], missing_value=np.nan, dtype="FP64[2]")
+
+
 @pytest.mark.skipif("not suitesparse")
 def test_ss_sort(v):
     # For equal values, indices are guaranteed to be sorted
