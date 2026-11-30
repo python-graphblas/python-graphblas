@@ -1964,6 +1964,20 @@ def test_reduce_rowwise_columnwise_binaryop_without_monoid(A):
     assert B.reduce_rowwise(binary.iseq).new().isequal(expected, check_dtype=True)
 
 
+def test_reduce_rowwise_keeps_other_not_implemented_messages(A, monkeypatch):
+    """Another call's NotImplementedException is raised as it is.
+
+    Only a reduce with a BinaryOp gets the message that says to use a Monoid.
+    """
+
+    def refuse(cfunc_name, args):
+        raise NotImplementedException(f"{cfunc_name} refused")
+
+    monkeypatch.setattr(gb.core.base, "call", refuse)
+    with pytest.raises(NotImplementedException, match="^GrB_Matrix_reduce_Monoid refused$"):
+        A.reduce_rowwise(monoid.plus).new()
+
+
 def test_reduce_column(A):
     result = Vector.from_coo([0, 1, 2, 3, 4, 5, 6], [3, 2, 9, 10, 11, 8, 4])
     w = A.reduce_columnwise(monoid.plus).new()
