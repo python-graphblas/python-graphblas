@@ -202,8 +202,8 @@ def _stores_every_position(obj):
     return obj._nvals == size
 
 
-def _mask_for_accum(mask, accum):
-    """The mask to use for ``C(mask, accum) << expr``, or None for no mask.
+def _mask_for_accum(mask, accum, output):
+    """The mask to use for ``output(mask, accum) << expr``, or None for no mask.
 
     SuiteSparse:GraphBLAS segfaults on a full mask with an accumulator and no complement,
     with or without replace (assign method 08n, once a vector of the mask has more than 32
@@ -219,7 +219,7 @@ def _mask_for_accum(mask, accum):
     mask it removes what the valued one would. Counting the mask's values finishes its
     pending tuples, which every masked GraphBLAS call does anyway; only a valued mask
     that stores every position costs a pass over its values (a select for bool and
-    integer types, ``mask.new()`` for others).
+    integer types, an assign of True through the mask for others).
 
     Remove this function and its call in ``BaseType._update`` once every supported
     SuiteSparse:GraphBLAS has the fix to ``GB_subassign_08n_template.c`` (``mjdense`` for a
@@ -236,8 +236,15 @@ def _mask_for_accum(mask, accum):
         if parent.dtype.np_type.kind in "biu":
             selected = parent.select("!=", 0).new()  # faster than mask.new() here
         else:
-            # A value mask tests the bytes of a value, so -0.0 selects; ``!= 0`` would not
-            selected = mask.new()
+            # SuiteSparse 10.5.3 reads -0.0 in a value mask as true when the mask has the
+            # output's orientation (it tests the bytes) and as false when it does not (it
+            # casts to bool). Select in the output's orientation, so it reads the same way.
+            selected = type(parent)(BOOL, *parent.shape)
+            if backend == "suitesparse" and parent.ndim == 2:
+                selected.ss.config["format"] = (
+                    "by_row" if output.ss.orientation == "rowwise" else "by_col"
+                )
+            selected(mask) << True
         if not _stores_every_position(selected):
             return selected.S
     return None

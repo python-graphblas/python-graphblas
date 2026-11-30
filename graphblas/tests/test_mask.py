@@ -406,3 +406,36 @@ def test_full_mask_with_accum_keeps_mask_kinds():
     D = C.dup()
     D(full.S) << Matrix.from_coo([0], [3], [5], nrows=1, ncols=n)
     assert D.isequal(Matrix.from_coo([0], [3], [5], nrows=1, ncols=n))
+
+
+@pytest.mark.skipif("gb.backend != 'suitesparse'")
+@pytest.mark.parametrize("output_format", ["by_row", "by_col"])
+@pytest.mark.parametrize("mask_format", ["by_row", "by_col"])
+@pytest.mark.parametrize("mask_dtype", ["FP64", "FP32", "FC64"])
+def test_full_value_mask_with_accum_reads_like_graphblas(
+    monkeypatch, output_format, mask_format, mask_dtype
+):
+    # A full value mask turned into a structural one selects what GraphBLAS's value mask
+    # would, in every orientation of the output and the mask. SuiteSparse 10.5.3 reads
+    # -0.0 by its bytes when the two share an orientation and as false otherwise.
+    import graphblas.core.base
+
+    n = 4  # small enough that GraphBLAS needs no workaround for the reference
+    values = np.ones((2, n))
+    values[0, 1] = -0.0
+    values[1, 2] = 0.0
+    values[1, 3] = np.nan
+    M = Matrix.from_dense(values, dtype=mask_dtype)
+    M.ss.config["format"] = mask_format
+    A = Matrix.from_coo([0, 0, 1, 1], [1, 3, 2, 3], [5, 5, 5, 5], nrows=2, ncols=n)
+
+    def update():
+        C = Matrix.from_coo([0, 1], [0, 0], [1, 1], nrows=2, ncols=n)
+        C.ss.config["format"] = output_format
+        C(M.V, binary.plus) << A
+        return C
+
+    result = update()
+    monkeypatch.setattr(graphblas.core.base, "_mask_for_accum", lambda mask, accum, output: mask)
+    expected = update()
+    assert result.isequal(expected)

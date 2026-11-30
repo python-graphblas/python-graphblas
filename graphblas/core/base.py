@@ -508,7 +508,8 @@ class BaseType:
             # row/column with a Vector mask, so only enforce the strict
             # mask-kind match for full-tensor operations.
             strict_kind = expr.method_name != "__setitem__"
-            mask = _mask_for_accum(_check_mask(mask, self, strict_kind=strict_kind), accum)
+            mask = _check_mask(mask, self, strict_kind=strict_kind)
+            mask = _mask_for_accum(mask, accum, self)
             if mask is None:
                 # A mask that selects every position is no mask, and replace removes nothing
                 complement = structure = replace = False
