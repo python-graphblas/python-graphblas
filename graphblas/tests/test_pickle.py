@@ -582,7 +582,7 @@ def _describe(objects):
     return rv
 
 
-def _op_cross_backend(d):
+def _op_cross_backend(d):  # pragma: no cover (runs in the spawned child)
     return _describe(d), pickle.dumps(_cross_backend_objects())
 
 
@@ -633,7 +633,7 @@ def _describe_complex(objects):
     return rv
 
 
-def _op_complex_cross_backend(d):
+def _op_complex_cross_backend(d):  # pragma: no cover (runs in the spawned child)
     return _describe_complex(d), pickle.dumps(_complex_objects())
 
 
