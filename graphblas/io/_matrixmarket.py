@@ -190,6 +190,37 @@ def mmwrite(
         comment=comment,
         field=field,
         precision=precision,
-        symmetry=symmetry,
+        symmetry=_symmetry(matrix) if symmetry is None else symmetry,
         **kwargs,
     )
+
+
+def _symmetry(matrix):
+    """The Matrix Market symmetry that keeps every stored entry of ``matrix``.
+
+    scipy chooses one from the values alone and reads a missing entry as 0, so it wrote an
+    off-diagonal stored 0 whose mirror was missing as "symmetric", and the 0 was lost. Here
+    the stored entries decide, and no symmetry that would leave one of them out is chosen.
+    """
+    from .. import agg, unary
+
+    if matrix._nrows != matrix._ncols or matrix.dtype._is_udt:
+        return "general"
+    # Each symmetry needs a symmetric pattern, whose row and column counts agree. Counting
+    # sends most other matrices to "general" faster than comparing with the transpose does.
+    row_counts = matrix.reduce_rowwise(agg.count).new()
+    if not row_counts.isequal(matrix.reduce_columnwise(agg.count).new()):
+        return "general"
+    if matrix.isequal(matrix.T):
+        return "symmetric"
+    kind = matrix.dtype.np_type.kind
+    if kind == "c" and matrix.isequal(matrix.T.apply(unary.conj).new()):
+        return "hermitian"
+    # The skew-symmetric format leaves out the diagonal, so it is used only when none is stored
+    if (
+        kind in "ifc"
+        and matrix.diag().nvals == 0
+        and matrix.isequal(matrix.T.apply(unary.ainv).new())
+    ):
+        return "skew-symmetric"
+    return "general"
