@@ -126,6 +126,28 @@ def _reposition(updater, indices, chunk):
     updater[indices] = chunk
 
 
+def _empty_like(A):
+    """Return a new empty Matrix with the shape, dtype and name of ``A``, to use in its place.
+
+    The callers swap it in for an operand when the dimension they reduce or multiply over
+    has size 0, so that the result has no entries. In that case SuiteSparse:GraphBLAS
+    (checked through 10.5.3) returns an entry for every output position when the reduced
+    Matrix is iso, or, for a product, when both operands are iso, so replacing one operand
+    is enough. A Matrix with a 0 dimension is iso after ``A[...] = 5``; a new Matrix is
+    not. The name of ``A``, and for ``A.T`` the transpose, keep the expression's repr and
+    descriptor. Calls with no 0 dimension pay only for the size check.
+
+    Delete this function and the two-line guards that call it (``Matrix._mxv``, ``_mxm``,
+    ``reduce_rowwise``, ``reduce_columnwise``, ``Vector._vxm`` and ``_inner``) once every
+    supported SuiteSparse:GraphBLAS skips its iso full shortcut in ``GB_AxB_saxpy`` and
+    ``GB_AxB_dot`` when the inner dimension is 0. ``test_reduce_mxm_mxv_empty_inner_iso``
+    and ``test_vxm_inner_empty_inner_iso`` check the result with or without the guards.
+    """
+    if A._is_transposed:
+        return _empty_like(A._matrix).T
+    return Matrix(A.dtype, A._nrows, A._ncols, name=A.name)
+
+
 def _power(updater, A, n, op):
     opts = updater.opts
 
@@ -2415,6 +2437,8 @@ class Matrix(BaseType):
             other = self._expect_type(other, Vector, within=method_name, argname="other", op=op)
             op = get_typed_op(op, self.dtype, other.dtype, kind="semiring")
             self._expect_op(op, "Semiring", within=method_name, argname="op")
+        if self._ncols == 0:
+            self = _empty_like(self)
 
         expr = VectorExpression(
             method_name,
@@ -2482,6 +2506,8 @@ class Matrix(BaseType):
             )
             op = get_typed_op(op, self.dtype, other.dtype, kind="semiring")
             self._expect_op(op, "Semiring", within=method_name, argname="op")
+        if self._ncols == 0:
+            self = _empty_like(self)
 
         expr = MatrixExpression(
             method_name,
@@ -2841,6 +2867,8 @@ class Matrix(BaseType):
         # Also, SuiteSparse doesn't like user-defined binarops here.
         if op.opclass == "BinaryOp" and op.monoid is not None:
             op = op.monoid
+        if self._ncols == 0:
+            self = _empty_like(self)
         return VectorExpression(
             method_name,
             f"GrB_Matrix_reduce_{op.opclass}",
@@ -2879,6 +2907,8 @@ class Matrix(BaseType):
         # Also, SuiteSparse doesn't like user-defined binarops here.
         if op.opclass == "BinaryOp" and op.monoid is not None:
             op = op.monoid
+        if self._nrows == 0:
+            self = _empty_like(self)
         return VectorExpression(
             method_name,
             f"GrB_Matrix_reduce_{op.opclass}",
