@@ -8,7 +8,7 @@ import pytest
 
 import graphblas as gb
 from graphblas import Matrix, Vector, dtypes
-from graphblas.exceptions import GraphblasException
+from graphblas.exceptions import GraphblasException, OutputIsReadonly
 
 try:
     import networkx as nx
@@ -481,6 +481,462 @@ def test_from_scipy_sparse_keeps_signed_zeros(format):
     assert np.isnan(A.to_coo()[2]).all()
     if suitesparse and format != "coo":
         assert A.ss.is_iso
+
+
+# Reading scipy's arrays in place: ``from_scipy_sparse(A, copy=False)``
+can_borrow = suitesparse and hasattr(gb.core.lib, "GxB_load_Matrix_from_Container")
+
+
+def _is_readonly(A):
+    lib = gb.core.lib
+    val = gb.core.ffi.new("int32_t*")
+    assert lib.GrB_Matrix_get_INT32(A.gb_obj[0], val, lib.GxB_IS_READONLY) == lib.GrB_SUCCESS
+    return bool(val[0])
+
+
+def _is_valid(A):
+    lib = gb.core.lib
+    info = lib.GxB_Matrix_fprint(A.gb_obj[0], gb.core.NULL, lib.GxB_SILENT, gb.core.NULL)
+    return info == lib.GrB_SUCCESS
+
+
+def _compressed(format, index_dtype=np.int32, dtype=np.float64, shape=(5, 7)):
+    """A csr or csc array in canonical format, with empty rows and three entries in row 2
+    and in column 2.
+    """
+    rng = np.random.default_rng(0)
+    dense = 1 + rng.integers(0, 9, shape) * (rng.random(shape) < 0.4)
+    dense[1::2] = 0
+    dense[2, :3] = [1, 2, 3]
+    dense[:3, 2] = [4, 5, 6]
+    dense = dense.astype(dtype)
+    a = (ss.csr_array if format == "csr" else ss.csc_array)(dense)
+    a.indptr = a.indptr.astype(index_dtype)
+    a.indices = a.indices.astype(index_dtype)
+    assert a.has_canonical_format
+    return a
+
+
+def _arrays(a):
+    return [a.indptr.copy(), a.indices.copy(), a.data.copy()]
+
+
+def _same_arrays(a, arrays):
+    return all(
+        np.array_equal(x, y) for x, y in zip([a.indptr, a.indices, a.data], arrays, strict=True)
+    )
+
+
+@pytest.mark.skipif("not ss")
+@pytest.mark.parametrize("format", ["csr", "csc"])
+@pytest.mark.parametrize("index_dtype", [np.int32, np.int64])
+def test_from_scipy_sparse_copy_false(format, index_dtype):
+    """A csr or csc array in canonical format is read in place with ``copy=False``.
+
+    The Matrix equals the one copied from it, is stored by row for csr and by column for
+    csc, uses the arrays of ``a`` themselves, and is valid by SuiteSparse's full check.
+    """
+    dtypes_ = [bool, np.int8, np.uint16, np.int32, np.uint64, np.float32, np.float64]
+    if dtypes._supports_complex:
+        dtypes_.append(np.complex128)
+    for dtype in dtypes_:
+        a = _compressed(format, index_dtype, dtype)
+        expected = gb.io.from_scipy_sparse(a)
+        if not can_borrow:
+            match = "backend always copies" if not suitesparse else "10.0 or later"
+            with pytest.raises(ValueError, match=match):
+                gb.io.from_scipy_sparse(a, copy=False)
+            A = gb.io.from_scipy_sparse(a, copy=None)  # copies
+            assert A.isequal(expected, check_dtype=True)
+            continue
+        for copy in [False, None]:
+            A = gb.io.from_scipy_sparse(a, copy=copy, name="borrowed")
+            assert A.name == "borrowed"
+            assert _is_readonly(A)
+            assert _is_valid(A)
+            assert A.isequal(expected, check_dtype=True)
+            assert A.ss.format == format
+            np.testing.assert_array_equal(A.to_dense(fill_value=0), a.toarray())
+    # A change to the values of ``a`` shows in A: they are the same memory
+    a = _compressed(format, index_dtype)
+    if can_borrow:
+        A = gb.io.from_scipy_sparse(a, copy=False)
+        a.data[0] = 100
+        assert A.reduce_scalar(gb.monoid.max).new().value == 100
+    # The default still copies
+    A = gb.io.from_scipy_sparse(a)
+    assert not can_borrow or not _is_readonly(A)
+
+
+@pytest.mark.skipif("not ss")
+@pytest.mark.skipif("not can_borrow")
+def test_from_scipy_sparse_copy_false_empty():
+    """Arrays with no entries, and shapes with no rows or columns, are read in place."""
+    for format in ["csr", "csc"]:
+        cls = ss.csr_array if format == "csr" else ss.csc_array
+        for shape in [(3, 4), (0, 0), (0, 5), (5, 0)]:
+            a = cls(shape)
+            A = gb.io.from_scipy_sparse(a, copy=False)
+            assert A.shape == shape
+            assert A.nvals == 0
+            assert _is_readonly(A)
+            assert _is_valid(A)
+
+
+@pytest.mark.skipif("not ss")
+@pytest.mark.parametrize("format", ["csr", "csc"])
+def test_from_scipy_sparse_copy_false_cannot(format):
+    """``copy=False`` raises ValueError when the arrays cannot be read in place, and
+    ``copy=None`` copies them instead.
+    """
+    a = _compressed(format)
+    unsorted = a.copy()
+    j = unsorted.indptr[2]  # the third row (column) has at least two entries
+    assert unsorted.indptr[3] - j >= 2
+    unsorted.indices[[j, j + 1]] = unsorted.indices[[j + 1, j]]
+    unsorted.data[[j, j + 1]] = unsorted.data[[j + 1, j]]
+    unsorted.has_sorted_indices = False
+    repeated = a.copy()
+    repeated.indices[j + 1] = repeated.indices[j]
+    repeated.has_canonical_format = False
+    strided = a.copy()
+    strided.data = np.repeat(a.data, 2)[::2]
+    small_index = a.copy()
+    small_index.indices = a.indices.astype(np.int16)
+    cases = [
+        (a.tocoo(), "only csr and csc arrays"),
+        (a.tolil(), "only csr and csc arrays"),
+        (unsorted, "must be sorted with no repeats"),
+        (repeated, "must be sorted with no repeats"),
+        (strided, "data are not a contiguous"),
+        (small_index, "indices have data type int16"),
+    ]
+    for b, match in cases:
+        expected = gb.io.from_scipy_sparse(b, dup_op=gb.binary.plus)
+        if can_borrow:
+            with pytest.raises(ValueError, match=match):
+                gb.io.from_scipy_sparse(b, copy=False)
+        else:
+            with pytest.raises(ValueError, match="backend always copies|10.0 or later"):
+                gb.io.from_scipy_sparse(b, copy=False)
+        if b is repeated:
+            with pytest.raises(ValueError, match="Duplicate indices found"):
+                gb.io.from_scipy_sparse(b, copy=None)
+            A = gb.io.from_scipy_sparse(b, copy=None, dup_op=gb.binary.plus)
+        else:
+            A = gb.io.from_scipy_sparse(b, copy=None)
+        assert A.isequal(expected, check_dtype=True)
+        assert not can_borrow or not _is_readonly(A)
+
+
+@pytest.mark.skipif("not ss")
+@pytest.mark.skipif("not can_borrow")
+@pytest.mark.parametrize("format", ["csr", "csc"])
+def test_from_scipy_sparse_copy_false_invalid(format):
+    """Arrays that would make SuiteSparse read out of bounds raise ValueError.
+
+    scipy accepts each of these; its cached ``has_canonical_format`` stays True. The
+    test fails if ``copy=False`` or ``copy=None`` returns a Matrix that reads them.
+    """
+    a = _compressed(format)
+    nmajor, nminor = a.shape if format == "csr" else a.shape[::-1]
+    too_big = a.copy()
+    too_big.indices[-1] = nminor
+    negative = a.copy()
+    negative.indices[0] = -1
+    decreasing = a.copy()
+    decreasing.indptr[1] = decreasing.indptr[2] + 1
+    nonzero_start = a.copy()
+    nonzero_start.indptr = a.indptr + 1
+    too_short = a.copy()
+    too_short.indptr = a.indptr[:-1]
+    too_few = a.copy()
+    too_few.indices = a.indices[:-1]
+    too_few.data = a.data[:-1]
+    cases = [
+        (too_big, "an index is out of range"),
+        (negative, "an index is out of range"),
+        (decreasing, "the index pointers decrease"),
+        (nonzero_start, "the index pointers start at 1, not 0"),
+        (too_short, f"there are {nmajor} index pointers, not {nmajor + 1}"),
+        (too_few, f"the index pointers count {a.nnz} entries, more than the {a.nnz - 1}"),
+    ]
+    for b, reason in cases:
+        b.has_canonical_format = True
+        for copy in [False, None]:
+            with pytest.raises(ValueError, match=f"scipy.sparse array are invalid: {reason}"):
+                gb.io.from_scipy_sparse(b, copy=copy)
+
+
+@pytest.mark.skipif("not ss")
+@pytest.mark.skipif("not can_borrow")
+@pytest.mark.parametrize("format", ["csr", "csc"])
+def test_from_scipy_sparse_copy_false_is_read_only(format):
+    """Every operation that would change a Matrix read in place raises OutputIsReadonly.
+
+    The Matrix and scipy's arrays stay as they were. ``clear`` instead empties it,
+    leaving an ordinary Matrix. The test fails if GraphBLAS writes to scipy's arrays,
+    or if ``ss.export(give_ownership=True)`` hands them over (NumPy would free them).
+    """
+    a = _compressed(format, shape=(6, 6))
+    arrays = _arrays(a)
+    B = Matrix.from_dense(np.ones((6, 6)))
+    v = Vector.from_dense(np.ones(6))
+    coo = a.tocoo()
+    r, c = int(coo.row[0]), int(coo.col[0])
+
+    def setitem(A):
+        A[0, 0] = 5.0
+
+    def setrow(A):
+        A[0, :] = v
+
+    def delitem(A):
+        del A[r, c]
+
+    def update(A):
+        A << A.mxm(B)
+
+    def accum(A):
+        A(gb.binary.plus) << B
+
+    def masked(A):
+        A(B.S) << B
+
+    def iadd(A):
+        A += B
+
+    writes = [
+        setitem,
+        setrow,
+        delitem,
+        update,
+        accum,
+        masked,
+        iadd,
+        lambda A: A.update(A.apply(gb.unary.abs)),
+        lambda A: A.resize(8, 8),
+        lambda A: A.setdiag(3.0),
+        lambda A: A.build([0], [0], [1.0]),
+        lambda A: A.ss.config.__setitem__("format", "by_col"),
+        lambda A: A.ss.config.__setitem__("sparsity_control", "bitmap"),
+        lambda A: A.ss.unpack("csr"),
+        lambda A: A.ss.pack_csr(**Matrix.from_dense(np.eye(6)).ss.export("csr")),
+        lambda A: A.ss.export("csr", give_ownership=True),
+        lambda A: A.ss.export(give_ownership=True),
+        lambda A: A.ss.build_diag(v),
+        lambda A: A.ss.build_scalar([0], [0], 1.0),
+        lambda A: A.ss.concat([[B]]),
+        lambda A: A.ss.reshape(4, 9, inplace=True),
+    ]
+    for write in writes:
+        A = gb.io.from_scipy_sparse(a, copy=False)
+        expected = A.dup()
+        with pytest.raises(OutputIsReadonly):
+            write(A)
+        assert _is_readonly(A)
+        assert A.isequal(expected, check_dtype=True)
+        assert _same_arrays(a, arrays)
+    # Reads, copies and exports that copy work, and leave A read-only
+    A = gb.io.from_scipy_sparse(a, copy=False)
+    expected = gb.io.from_scipy_sparse(a)
+    A.wait()
+    D = A.dup()
+    assert not _is_readonly(D)
+    D[0, 0] = 5.0
+    info = A.ss.export("csr")
+    assert info["values"].size == a.nnz
+    assert (gb.io.to_scipy_sparse(A, format) != a).nnz == 0
+    assert A.mxm(A.T).new().isequal(expected.mxm(expected.T).new())
+    assert _is_readonly(A)
+    assert A.isequal(expected, check_dtype=True)
+    assert _same_arrays(a, arrays)
+    # clear (as does build, which clears first) leaves an ordinary Matrix
+    A.clear()
+    assert not _is_readonly(A)
+    A[0, 0] = 1.0
+    assert A.nvals == 1
+    assert _same_arrays(a, arrays)
+
+
+@pytest.mark.skipif("not suitesparse")
+@pytest.mark.skipif("not hasattr(gb.core.lib, 'GxB_Vector_load')")
+def test_export_give_ownership_of_read_only_vector():
+    """A Vector whose array GraphBLAS does not own refuses to give it away.
+
+    SuiteSparse exports it as if it owned the array, and NumPy would then free it.
+    """
+    ffi, lib = gb.core.ffi, gb.core.lib
+    buf = np.arange(1, 5, dtype=np.int64)
+    v = Vector(int, 4)
+    ptr = ffi.new("void**", ffi.cast("void*", buf.ctypes.data))
+    info = lib.GxB_Vector_load(
+        v._carg, ptr, lib.GrB_INT64, 4, buf.nbytes, lib.GxB_IS_READONLY, gb.core.NULL
+    )
+    assert info == lib.GrB_SUCCESS
+    with pytest.raises(OutputIsReadonly, match="cannot give them away"):
+        v.ss.export(give_ownership=True)
+    assert v.ss.export()["values"].tolist() == [1, 2, 3, 4]
+    v.clear()
+    assert buf.tolist() == [1, 2, 3, 4]
+
+
+@pytest.mark.skipif("not ss")
+@pytest.mark.skipif("not can_borrow")
+def test_from_scipy_sparse_copy_false_keeps_arrays_alive():
+    """The Matrix keeps the arrays it reads alive until it is freed, and no longer.
+
+    The arrays outlive the scipy array and a reassignment of its attributes. The test
+    fails if a borrowed Matrix reads freed memory, or if it never lets the arrays go.
+    """
+    import gc
+    import weakref
+
+    a = _compressed("csr", np.int64)
+    expected = gb.io.from_scipy_sparse(a)
+    A = gb.io.from_scipy_sparse(a, copy=False)
+    # scipy's arrays may be views: watch the arrays that own the memory
+    refs = [weakref.ref(x if x.base is None else x.base) for x in [a.indptr, a.indices, a.data]]
+    a.data = a.data.copy()  # scipy's array lets go of the old data array
+    a.indices = a.indices.copy()
+    del a
+    gc.collect()
+    assert all(ref() is not None for ref in refs)
+    # Overwrite freed memory, if any, before reading
+    junk = [np.full(1000, -1, dtype=np.int64) for _ in range(100)]
+    assert A.isequal(expected, check_dtype=True)
+    del junk
+    T = A.T  # a view holds A
+    del A
+    gc.collect()
+    assert all(ref() is not None for ref in refs)
+    assert T.new().isequal(expected.T.new(), check_dtype=True)
+    del T
+    gc.collect()
+    assert all(ref() is None for ref in refs)
+
+
+_AT_EXIT_SCRIPT = """
+import atexit, gc, weakref
+import numpy as np
+import scipy.sparse as ss
+import graphblas as gb
+
+state = {}
+
+
+def at_exit():
+    alive = [ref() is not None for ref in state["refs"]]
+    # Reuse any memory freed so far, then read the Matrix
+    junk = [np.full(size // 8, 12345.0) for size in state["sizes"] for _ in range(3)]
+    total = state["M"].reduce_scalar().new().value
+    print(alive, total == state["expected"], flush=True)
+
+
+atexit.register(at_exit)  # before the first borrow
+n = 100_000
+indptr = np.arange(0, 10 * n + 1, 10, dtype=np.int64)
+indices = np.tile(np.arange(10, dtype=np.int64) * (n // 10), n)
+a = ss.csr_array((np.ones(10 * n), indices, indptr), shape=(n, n))
+M = gb.io.from_scipy_sparse(a, copy=False)
+state["M"] = M
+state["expected"] = M.reduce_scalar().new().value
+arrays = [a.indptr, a.indices, a.data]
+state["refs"] = [weakref.ref(x if x.base is None else x.base) for x in arrays]
+state["sizes"] = [x.nbytes for x in arrays]
+del a, arrays, indptr, indices
+gc.collect()
+"""
+
+
+@pytest.mark.skipif("not ss")
+@pytest.mark.skipif("not can_borrow")
+@pytest.mark.slow
+def test_from_scipy_sparse_copy_false_keeps_arrays_at_exit(tmp_path):
+    """An atexit hook registered before the first borrow can still read the Matrix.
+
+    By default, ``weakref.finalize`` lets go of what it holds at exit, in an atexit hook
+    that runs before every hook registered earlier. The test fails if the arrays are gone by
+    the time such a hook runs, or if the Matrix then reads freed memory (a wrong sum or a
+    crash).
+    """
+    import os
+    import subprocess
+    from pathlib import Path
+
+    script = tmp_path / "borrow_at_exit.py"
+    script.write_text(_AT_EXIT_SCRIPT)
+    env = dict(os.environ)
+    root = str(Path(gb.__file__).parent.parent)  # the graphblas under test
+    env["PYTHONPATH"] = os.pathsep.join(filter(None, [root, env.get("PYTHONPATH")]))
+    result = subprocess.run(
+        [sys.executable, str(script)],
+        capture_output=True,
+        text=True,
+        timeout=300,
+        env=env,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "[True, True, True] True"
+
+
+@pytest.mark.skipif("not ss")
+@pytest.mark.skipif("not can_borrow")
+def test_from_scipy_sparse_copy_false_threads():
+    """Threads can read one Matrix read in place while another tries to change it.
+
+    Every read gives the right answer, every write raises, and scipy's arrays stay as they
+    were. Loading the arrays happens once, before the threads start: nothing unloads the
+    Matrix afterwards, so no thread can find it empty.
+    """
+    import threading
+
+    a = _compressed("csr", shape=(40, 30))
+    arrays = _arrays(a)
+    A = gb.io.from_scipy_sparse(a, copy=False)
+    x = Vector.from_dense(np.arange(30, dtype=np.float64))
+    expected = gb.io.from_scipy_sparse(a).mxv(x).new()
+    errors = []
+    stop = threading.Event()
+
+    def reader():
+        try:
+            for _ in range(200):
+                if not A.mxv(x).new().isequal(expected):
+                    errors.append("wrong mxv")  # pragma: no cover (fails the test)
+                if A.nvals != a.nnz:
+                    errors.append("wrong nvals")  # pragma: no cover (fails the test)
+        except Exception as exc:  # pragma: no cover (fails the test)
+            errors.append(repr(exc))
+
+    def writer():
+        while not stop.is_set():
+            try:
+                A[0, 0] = 1.0
+            except OutputIsReadonly:
+                pass
+            else:  # pragma: no cover (fails the test)
+                errors.append("a write did not raise")
+            A.dup()
+
+    prev = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)
+    try:
+        readers = [threading.Thread(target=reader) for _ in range(3)]
+        w = threading.Thread(target=writer)
+        w.start()
+        for t in readers:
+            t.start()
+        for t in readers:
+            t.join()
+        stop.set()
+        w.join()
+    finally:
+        sys.setswitchinterval(prev)
+    assert errors == []
+    assert _is_readonly(A)
+    assert _same_arrays(a, arrays)
 
 
 @pytest.mark.skipif("not ss")
