@@ -31,8 +31,14 @@ from operator import mul
 import numpy as np
 
 from ..exceptions import DomainMismatch
-from . import _has_numba, ffi, utils
-from .dtypes import _nats_in_leaf_units, _registry, _view_if_same_layout, lookup_dtype
+from . import _has_numba, _numba_missing, ffi, utils
+from .dtypes import (
+    _nats_in_leaf_units,
+    _numba_untyped_array_element,
+    _registry,
+    _view_if_same_layout,
+    lookup_dtype,
+)
 from .utils import output_type
 
 # The built-in ops that lift to UDTs, each with the Python operator or function
@@ -50,6 +56,100 @@ BUILTIN_UDT_UNARY_OPS = {
     "ainv": "-",
     "abs": "abs",
 }
+# The built-in monoids that lift to UDTs, with an identity made for each UDT
+BUILTIN_UDT_MONOIDS = {"plus", "times", "min", "max"}
+
+# The built-in ops that compute on UDTs only with Numba, which compiles them for each UDT:
+# the lifted ops above, and the ones named here. ``pair`` and the positional ops compute on
+# UDTs without Numba.
+_UDT_OPS_NEEDING_NUMBA = {
+    "unary": {*BUILTIN_UDT_UNARY_OPS, "identity", "one"},
+    "binary": {*BUILTIN_UDT_BINARY_OPS, "first", "second", "any", "eq", "ne"},
+    "monoid": {*BUILTIN_UDT_MONOIDS, "any"},
+}
+
+
+def _udt_needs_numba(op, *dtypes):
+    """Whether Numba is missing and built-in ``op`` would compute on these types with it.
+
+    One of ``dtypes`` is a UDT. The checks Numba plays no part in, which an op on UDTs
+    makes before its code is generated (half floats, operand layout and pairing, the
+    element types of each leaf, a monoid's identity), run here too and raise the same
+    ``KeyError`` they raise with Numba. A failure of Numba's own typing, such as
+    ``times`` on text, cannot be foreseen without Numba.
+    """
+    if _has_numba or not any(dtype._is_udt for dtype in dtypes):
+        return False
+    if op._modname == "semiring":
+        # Before the test for a user's op: a semiring the user made from built-in parts
+        # lifts as they do. Its monoid takes the binary op's result: BOOL from eq and ne,
+        # the left type from first, the right from second and any, and from an arithmetic
+        # op the layout of its UDT operand, with leaves of the same kinds.
+        binaryop = op.binaryop
+        if not _udt_needs_numba(binaryop, *dtypes):
+            return False
+        x, y = dtypes if len(dtypes) == 2 else (dtypes[0], dtypes[0])
+        if binaryop.name in {"eq", "ne"}:
+            return True
+        if binaryop.name == "first":
+            result = x
+        elif binaryop.name in {"second", "any"}:
+            result = y
+        else:
+            result = x if x._is_udt else y
+        if not result._is_udt:
+            return result in op.monoid.types
+        return _udt_needs_numba(op.monoid, result)
+    if op._anonymous or op.name not in _UDT_OPS_NEEDING_NUMBA.get(op._modname, ()):
+        return False
+    if any(dtype._is_udt and _numba_cannot_type(dtype.np_type) for dtype in dtypes):
+        return False  # with Numba, such a UDT cannot be registered
+    name = op.name
+    if op._modname == "unary":
+        _refuse_half(op, *dtypes)
+    else:
+        # A binary op, or a monoid's, takes two operands
+        dtypes = dtypes if len(dtypes) == 2 else (dtypes[0], dtypes[0])
+        _refuse_half(op.binaryop if op._modname == "monoid" else op, *dtypes)
+    is_lifted = name in BUILTIN_UDT_BINARY_OPS or name in BUILTIN_UDT_UNARY_OPS
+    if is_lifted and all(_get_udt_info(dtype) is None for dtype in dtypes):
+        return False  # a lifted op needs a record or an array
+    if op._modname != "unary" and (is_lifted or name in {"eq", "ne"}):
+        dtype, dtype2 = dtypes
+        _check_udt_pair(name, dtype, dtype2, _get_udt_info(dtype), _get_udt_info(dtype2))
+        if is_lifted:
+            _check_element_types(name, dtype, dtype2)
+        else:
+            _check_leaves_compare(name, dtype, dtype2)
+    if op._modname == "monoid" and name in BUILTIN_UDT_MONOIDS:
+        from .operator.monoid import _udt_identity
+
+        try:
+            _udt_identity(name, dtypes[0])
+        except (TypeError, ValueError):
+            # numpy has no such value, such as a zero date: with Numba, compiling the op
+            # fails first
+            return False
+    return True
+
+
+def _numba_cannot_type(np_type):
+    """Whether Numba cannot type ``np_type``, which ``dtypes._numba_type`` raises for.
+
+    That is an array of bool, dates, durations, text or bytes, or a type numpy does not
+    define, such as ml_dtypes' bfloat16. This does not import Numba.
+    """
+    return _numba_untyped_array_element(np_type) is not None or any(
+        leaf.type.__module__ != "numpy" for leaf in _leaf_dtypes(np_type)
+    )
+
+
+def _udt_needs_numba_error(op, *dtypes):
+    """Return the ``KeyError`` that says to install Numba if :func:`_udt_needs_numba`, or None."""
+    if not _udt_needs_numba(op, *dtypes):
+        return None
+    types = dtypes[0] if len(dtypes) == 1 else f"({', '.join(map(str, dtypes))})"
+    return KeyError(_numba_missing(f"{op} on {types}"))
 
 
 # Ops with no meaning on complex fields: no ordering for min and max, and no
@@ -280,6 +380,23 @@ def _udt_op_types(op_name, dtype, dtype2):
     return lookup_dtype(result), [(in_x, in_y)]
 
 
+def _check_element_types(op_name, dtype, dtype2):
+    """Raise the ``KeyError`` that :func:`_udt_op_types` raises for these types, if any.
+
+    It types each record leaf, or the elements of arrays, with :func:`_element_types`,
+    but registers no result type.
+    """
+    np_x, np_y = dtype.np_type, dtype2.np_type
+    if np_x.names is None and np_y.names is None:
+        pairs = [((np_x.subdtype or (np_x,))[0], (np_y.subdtype or (np_y,))[0])]
+    else:
+        xs = [leaf.base for *_, leaf in _iter_record_leaves(np_x)] if np_x.names else None
+        ys = [leaf.base for *_, leaf in _iter_record_leaves(np_y)] if np_y.names else None
+        pairs = zip(xs or [np_x] * len(ys), ys or [np_y] * len(xs), strict=True)
+    for elem_x, elem_y in pairs:
+        _element_types(op_name, dtype, dtype2, elem_x, elem_y)
+
+
 def _monoid_pair_type(binaryop_name, dtype, dtype2):
     """Return the type of a built-in Monoid indexed with two UDT types, compiling nothing.
 
@@ -441,14 +558,15 @@ def _store_cast_op(result_dtype, output_dtype, *, is_value=False):
     """
     if result_dtype is output_dtype or not (result_dtype._is_udt or output_dtype._is_udt):
         return None
-    reason = "UDTs do not cast"
-    if _has_numba and result_dtype._is_udt and output_dtype._is_udt:
-        if (reason := _udt_cast_error(result_dtype, output_dtype)) is None:
+    if not (result_dtype._is_udt and output_dtype._is_udt):
+        reason = "a UDT casts only to another UDT"
+    elif (reason := _udt_cast_error(result_dtype, output_dtype)) is None:
+        if not _has_numba:
+            reason = _numba_missing("casting between UDTs")
+        else:
             from .operator.unary import _udt_cast_op
 
             return _udt_cast_op(result_dtype, output_dtype)
-    elif _has_numba:
-        reason = "a UDT casts only to another UDT"
     if is_value:
         raise DomainMismatch(
             f"cannot store a value of type {result_dtype} in an object of type "

@@ -15,7 +15,7 @@ from ... import (
 )
 from ...dtypes import UINT64, lookup_dtype, unify
 from ..expr import InfixExprBase
-from ..udt import _monoid_pair_type
+from ..udt import _monoid_pair_type, _udt_needs_numba_error
 from .base import (
     _SS_OPERATORS,
     OpBase,
@@ -84,6 +84,8 @@ def get_typed_op(op, dtype, dtype2=None, *, is_left_scalar=False, is_right_scala
             if op.is_positional:
                 return op[UINT64]
             if op._udt_types is None:
+                if (error := _udt_needs_numba_error(op, dtype, dtype2)) is not None:
+                    raise error
                 raise KeyError(f"{op.name} does not work with ({dtype}, {dtype2})")
             if isinstance(op, Monoid):
                 # A Monoid has one type, but used element-wise it acts as its

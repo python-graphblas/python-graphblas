@@ -2,9 +2,14 @@
 User-defined Functions (UDFs)
 =============================
 
-Python-graphblas requires ``numba`` which enables compiling user-defined Python functions
-to native machine code for use by the GraphBLAS backend. This provides functions which are
-very performant.
+Python-graphblas uses ``numba`` to compile user-defined Python functions to native machine
+code for use by the GraphBLAS backend. This provides functions which are very performant.
+
+Numba is an optional dependency. Install it with ``pip install numba`` or
+``conda install -c conda-forge numba``; ``pip install python-graphblas[default]`` includes it.
+Without Numba, registering an operator raises ``RuntimeError``, and a built-in operator that
+is a UDF, such as ``binary.isclose`` or ``binary.numpy.gcd``, raises ``AttributeError``.
+Each error says to install Numba.
 
 Example user-defined UnaryOp:
 

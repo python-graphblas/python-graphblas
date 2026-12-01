@@ -5,7 +5,7 @@ from types import BuiltinFunctionType, ModuleType
 from ... import _STANDARD_OPERATOR_NAMES, backend, op
 from ...dtypes import BOOL, UINT64, _supports_complex, lookup_dtype
 from ...exceptions import UdfParseError
-from .. import _has_numba, _supports_udfs, ffi, lib
+from .. import _has_numba, _numba_missing, _supports_udfs, ffi, lib
 from ..expr import InfixExprBase
 from ..utils import output_type
 
@@ -360,6 +360,10 @@ class OpBase:
                 if self._udt_types is None:
                     if self.is_positional:
                         return self._typed_ops[UINT64]
+                    from ..udt import _udt_needs_numba_error
+
+                    if (error := _udt_needs_numba_error(self, type_)) is not None:
+                        raise error
                     raise KeyError(f"{self.name} does not work with {type_}")
             else:
                 return self._typed_ops[type_]
@@ -548,9 +552,7 @@ class OpBase:
     @classmethod
     def _check_supports_udf(cls, method_name):
         if not _supports_udfs:
-            raise RuntimeError(
-                f"{cls.__name__}.{method_name}(...) unavailable; install numba for UDF support"
-            )
+            raise RuntimeError(_numba_missing(f"{cls.__name__}.{method_name}(...)"))
 
 
 _builtin_to_op = {}  # Populated in .utils

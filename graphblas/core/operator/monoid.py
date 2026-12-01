@@ -21,12 +21,10 @@ from ...dtypes import (
 )
 from ...exceptions import check_status_carg
 from .. import _has_numba, ffi, lib
+from ..udt import BUILTIN_UDT_MONOIDS as _BUILTIN_UDT_MONOIDS
 from ..utils import libget
 from .base import OpBase, ParameterizedUdf, TypedOpBase, _BinaryopJitDelegate, _hasop
 from .binary import BinaryOp, ParameterizedBinaryOp, TypedBuiltinBinaryOp
-
-# The built-in monoids that lift to UDTs, with an identity made for each UDT
-_BUILTIN_UDT_MONOIDS = {"plus", "times", "min", "max"}
 
 
 def _is_builtin_binaryop(binaryop):

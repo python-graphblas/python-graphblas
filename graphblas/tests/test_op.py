@@ -1,5 +1,6 @@
 import itertools
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -55,6 +56,11 @@ if dtypes._supports_complex:
 from graphblas import Matrix, Vector  # isort:skip (for dask-graphblas)
 
 suitesparse = backend == "suitesparse"
+# The end of each error raised because numba is missing
+NEEDS_NUMBA = (
+    "needs numba, which is not installed. Install it with "
+    "`pip install numba` or `conda install -c conda-forge numba`"
+)
 
 
 def orig_types(op):
@@ -179,7 +185,9 @@ def test_get_typed_op():
 
 @pytest.mark.skipif("supports_udfs")
 def test_udf_mentions_numba():
-    with pytest.raises(AttributeError, match="install numba"):
+    with pytest.raises(
+        AttributeError, match=re.escape(f"graphblas.binary.rfloordiv {NEEDS_NUMBA}")
+    ):
         binary.rfloordiv
     assert "rfloordiv" not in dir(binary)
     with pytest.raises(AttributeError, match="install numba"):
@@ -197,13 +205,27 @@ def test_udf_mentions_numba():
     assert "gcd" not in dir(op.numpy)
 
 
-@pytest.mark.skipif("supports_udfs")
-def test_unaryop_udf_no_support():
+def test_udf_registration_without_numba_says_to_install_it(monkeypatch):
+    """Registering an operator from a Python function without numba names the call and the fix."""
+
     def plus_one(x):  # pragma: no cover (numba)
         return x + 1
 
-    with pytest.raises(RuntimeError, match="UnaryOp.register_new.* unavailable"):
-        unary.register_new("plus_one", plus_one)
+    def is_big(x, row, col, thunk):  # pragma: no cover (numba)
+        return x > thunk
+
+    monkeypatch.setattr(operator.base, "_supports_udfs", False)
+    for register, func, name in [
+        (unary.register_new, plus_one, "UnaryOp.register_new"),
+        (unary.register_anonymous, plus_one, "UnaryOp.register_anonymous"),
+        (binary.register_new, max, "BinaryOp.register_new"),
+        (indexunary.register_new, is_big, "IndexUnaryOp.register_new"),
+        (select.register_anonymous, is_big, "SelectOp.register_anonymous"),
+    ]:
+        args = (func,) if name.endswith("anonymous") else ("_no_numba_udf", func)
+        with pytest.raises(RuntimeError, match=re.escape(f"{name}(...) {NEEDS_NUMBA}")):
+            register(*args)
+    assert not hasattr(unary, "_no_numba_udf")
 
 
 @pytest.mark.skipif("not supports_udfs")
@@ -5477,15 +5499,222 @@ def test_udt_store_casts_each_element_as_builtin_types_do():
 
 
 def test_udt_store_casts_need_numba(monkeypatch):
-    """Without Numba no UDT cast compiles, so every store across types with a UDT raises."""
+    """Without Numba no UDT cast compiles, so every store across types with a UDT raises.
+
+    Between UDTs whose layouts correspond, which cast with Numba, the error says to install it.
+    """
     i8s = dtypes.register_anonymous(np.dtype((np.int8, (2,))), "_NoNumbaCastI8")
     f64s = dtypes.register_anonymous(np.dtype((np.float64, (2,))), "_NoNumbaCastF64")
+    f64s3 = dtypes.register_anonymous(np.dtype((np.float64, (3,))), "_NoNumbaCastF64x3")
     v = Vector(i8s, size=1)
     v[0] = [1, 2]
     monkeypatch.setattr(gb.core.udt, "_has_numba", False)
-    for out in [Vector(f64s, size=1), Vector(dtypes.FP64, size=1)]:
-        with pytest.raises(DomainMismatch, match=r"_NoNumbaCastI8 in an object .*: UDTs do not"):
-            out << v
+    for out, reason in [
+        (f64s, f"casting between UDTs {NEEDS_NUMBA}."),
+        (f64s3, "array UDTs must have the same shape"),
+        (dtypes.FP64, "a UDT casts only to another UDT"),
+    ]:
+        with pytest.raises(
+            DomainMismatch, match=f"_NoNumbaCastI8 in an object .*: {re.escape(reason)}"
+        ):
+            Vector(out, size=1) << v
+
+
+def test_udt_needs_numba_matches_what_numba_does(monkeypatch):
+    """Without Numba, an op on UDTs says it needs Numba where Numba would make it work.
+
+    Each row expects "numba" (the op works with Numba, so without it the KeyError says to
+    install it), ``None`` (the op fails with Numba too and keeps its own error), or the
+    start of the ``KeyError`` the op raises with Numba, which a check that needs no Numba
+    raises without it too. With Numba installed, each row is checked against the op.
+    """
+    from graphblas.core.operator import get_typed_op
+    from graphblas.core.udt import _udt_needs_numba_error
+
+    def reg(np_type, name):
+        return dtypes.register_anonymous(np.dtype(np_type), name)
+
+    rec = reg([("dn_x", np.int64), ("dn_y", np.float64)], "_DnRec")
+    other_rec = reg([("dn_a", np.int64), ("dn_b", np.float64)], "_DnRec2")
+    complex_rec = reg([("dn_x", np.int64), ("dn_c", np.complex128)], "_DnComplex")
+    date_rec = reg([("dn_x", np.int64), ("dn_y", "M8[s]")], "_DnDate")
+    text_rec = reg([("dn_x", np.int64), ("dn_y", "U4")], "_DnTextRec")
+    half_rec = reg([("dn_h", np.float16)], "_DnHalf")
+    text = reg("U13", "_DnText")
+    # (shapes no other test registers: an anonymous UDT takes the last name given)
+    pair = reg((np.int32, (2, 3)), "_DnPair")
+    complex_pair = reg((np.complex128, (3, 1)), "_DnComplexPair")
+    rows = [
+        (binary.eq, (text, text), "numba"),
+        (unary.ainv, (rec,), "numba"),
+        (unary.identity, (rec,), "numba"),
+        (binary.plus, (rec,), "numba"),
+        (binary.first, (rec, rec), "numba"),
+        (binary.first, (rec, other_rec), "numba"),
+        (binary.plus, (rec, INT64), "numba"),
+        (binary.plus, (pair, pair), "numba"),  # arrays: their elements are typed
+        (binary.max, (complex_pair, complex_pair), "binary.max does not work with (_DnComplexP"),
+        (monoid.any, (rec,), "numba"),
+        (monoid.max, (complex_rec,), "binary.max does not work with (_DnComplex, _DnComplex): "),
+        (monoid.max, (date_rec,), "monoid.max does not work with _DnDate: field 'dn_y'"),
+        (binary.plus, (rec, other_rec), "binary.plus does not work with (_DnRec, _DnRec2): "),
+        (binary.plus, (text_rec, rec), "binary.plus does not work with (_DnTextRec, _DnRec): "),
+        (binary.eq, (date_rec, rec), "binary.eq does not work with (_DnDate, _DnRec): "),
+        (binary.plus, (half_rec,), "binary.plus does not work with (_DnHalf, _DnHalf): "),
+        (semiring.min_plus, (rec,), "numba"),
+        (semiring.plus_first, (rec, other_rec), "numba"),  # first gives _DnRec
+        (semiring.max_first, (INT64, rec), "numba"),  # first gives INT64
+        (semiring.lor_eq, (rec,), "numba"),  # eq gives BOOL
+        (Semiring.register_anonymous(monoid.plus, binary.times), (rec,), "numba"),
+        (semiring.lor_first, (rec,), None),  # lor does not take _DnRec
+        (semiring.plus_islt, (rec,), None),  # islt does not compute on UDTs
+        (binary.lt, (rec,), None),
+        (select.valuegt, (rec,), None),
+        (unary.ainv, (text,), None),  # a lifted op needs a record or an array
+        (monoid.plus, (date_rec,), None),  # no zero date for an identity; Numba fails first
+    ]
+    if supports_udfs:
+        for gb_op, op_types, expected in rows:
+            if expected == "numba":
+                get_typed_op(gb_op, *op_types)
+            elif expected is None:
+                with pytest.raises((KeyError, DomainMismatch, UdfParseError)):
+                    get_typed_op(gb_op, *op_types)
+            else:
+                with pytest.raises(KeyError, match=re.escape(expected)):
+                    get_typed_op(gb_op, *op_types)
+            assert _udt_needs_numba_error(gb_op, *op_types) is None
+    monkeypatch.setattr(gb.core.udt, "_has_numba", False)
+    for gb_op, op_types, expected in rows:
+        if expected == "numba":
+            types = op_types[0] if len(op_types) == 1 else f"({op_types[0]}, {op_types[1]})"
+            error = _udt_needs_numba_error(gb_op, *op_types)
+            assert type(error) is KeyError
+            assert error.args == (f"{gb_op} on {types} {NEEDS_NUMBA}",)
+        elif expected is None:
+            assert _udt_needs_numba_error(gb_op, *op_types) is None
+        else:
+            with pytest.raises(KeyError, match=re.escape(expected)):
+                _udt_needs_numba_error(gb_op, *op_types)
+    assert _udt_needs_numba_error(binary.plus, INT64, INT64) is None  # no UDT
+
+
+def test_agg_on_a_udt_its_monoid_does_not_lift_to(monkeypatch):
+    """An aggregator whose monoid does not lift to a UDT, even with Numba, does not say to
+    install Numba: ``_udt_needs_numba`` raises the monoid's own error there.
+    """
+    half = dtypes.register_anonymous(np.dtype([("ah_h", np.float16)]), "_AggHalf")
+    monkeypatch.setattr(gb.core.udt, "_has_numba", False)
+    with pytest.raises(KeyError, match="sum does not work with _AggHalf") as info:
+        agg.sum[half]
+    assert "numba" not in str(info.value)
+
+
+@pytest.mark.skipif("not supports_udfs")
+def test_udt_ops_needing_numba_are_those_that_lift():
+    """``_UDT_OPS_NEEDING_NUMBA`` names the built-in ops that compute on UDTs with Numba.
+
+    With Numba, those are the ops that have ``_udt_types``, and ``pair``, which computes on
+    UDTs without Numba too. A new op that lifts to UDTs must be added to the table.
+    """
+    from graphblas import _STANDARD_OPERATOR_NAMES
+    from graphblas.core.udt import _UDT_OPS_NEEDING_NUMBA
+
+    for module in [unary, binary, monoid]:
+        modname = module.__name__.rsplit(".", 1)[-1]
+        # Only built-in ops: an op that a test or a user registered, such as the UDT unary
+        # op another test makes, is in the module too, and which tests ran first varies
+        names = {
+            name
+            for name in dir(module)
+            if f"{modname}.{name}" in _STANDARD_OPERATOR_NAMES
+            and getattr(getattr(module, name), "_udt_types", None) is not None
+        }
+        assert names - {"pair"} == _UDT_OPS_NEEDING_NUMBA[modname], modname
+
+
+def test_numba_cannot_type_matches_registration():
+    """``_numba_cannot_type`` names the UDTs that, with Numba, cannot be registered.
+
+    Without Numba they register, and an op on one keeps its own error instead of saying
+    to install Numba, which would then refuse the type itself.
+    """
+    from graphblas.core.udt import _numba_cannot_type
+
+    cannot = [
+        np.dtype((np.bool_, 2)),
+        np.dtype(("U2", (3,))),
+        np.dtype([("nt_s", "S2", (2,)), ("nt_k", np.int8)]),
+        np.dtype([("nt_d", "M8[s]", (2,))]),
+    ]
+    can = [
+        np.dtype([("nt_x", np.int64), ("nt_y", np.float64)]),
+        np.dtype((np.float32, 3)),
+        np.dtype("U3"),
+        np.dtype("M8[s]"),
+    ]
+    assert [_numba_cannot_type(np_type) for np_type in cannot] == [True] * len(cannot)
+    assert [_numba_cannot_type(np_type) for np_type in can] == [False] * len(can)
+    if supports_udfs:
+        for np_type in cannot:
+            with pytest.raises(ValueError, match="Numba, which python-graphblas uses for UDTs"):
+                dtypes.register_anonymous(np_type)
+    # A scalar type that is not numpy's own, as ml_dtypes' bfloat16 is; numpy's test type
+    # rational is one
+    rational = pytest.importorskip("numpy._core._rational_tests").rational
+    assert _numba_cannot_type(np.dtype(rational))
+
+
+@pytest.mark.skipif("supports_udfs")
+def test_udt_ops_without_numba_say_to_install_it():
+    """Without Numba, built-in ops that compute on UDTs with Numba raise KeyError saying so."""
+    rec = dtypes.register_anonymous(
+        np.dtype([("nn_x", np.int64), ("nn_y", np.float64)]), "_NoNumbaOpsRec"
+    )
+    v = Vector(rec, size=2)
+    v[0] = (1, 1.5)
+    v[1] = (2, 2.5)
+    A = Matrix(rec, nrows=2, ncols=2)
+    A[0, 1] = (3, 3.5)
+    ints = Vector.from_coo([0], [1], size=2)
+    two = "(_NoNumbaOpsRec, _NoNumbaOpsRec)"
+    for expr, name in [
+        (lambda: v.ewise_add(v, binary.plus).new(), "binary.plus on _NoNumbaOpsRec"),
+        (lambda: v.ewise_mult(ints, binary.times).new(), "binary.times on (_NoNumbaOpsRec, INT64)"),
+        (lambda: v.ewise_mult(v, binary.first).new(), f"binary.first on {two}"),
+        (lambda: v.apply(unary.ainv).new(), "unary.ainv on _NoNumbaOpsRec"),
+        (lambda: v.apply(unary.one).new(), "unary.one on _NoNumbaOpsRec"),
+        (lambda: v.reduce(monoid.max).new(), "monoid.max on _NoNumbaOpsRec"),
+        (lambda: v.reduce(agg.sum).new(), "agg.sum on _NoNumbaOpsRec"),
+        (lambda: v.vxm(A, semiring.plus_times).new(), "semiring.plus_times on _NoNumbaOpsRec"),
+        (lambda: v.vxm(A, semiring.any_second).new(), f"semiring.any_second on {two}"),
+        (lambda: v.isequal(v), f"binary.eq on {two}"),
+        (
+            lambda: v.vxm(A, Semiring.register_anonymous(monoid.plus, binary.times)).new(),
+            "semiring.plus_times on _NoNumbaOpsRec",
+        ),
+    ]:
+        with pytest.raises(KeyError, match=re.escape(f"{name} {NEEDS_NUMBA}")):
+            expr()
+    # These do not compute on UDTs with Numba either, so their errors do not mention it.
+    # Numba cannot type an array of bool, so with Numba that UDT cannot be registered.
+    bools = Vector(dtypes.register_anonymous(np.dtype((np.bool_, 2)), "_NoNumbaBools"), size=1)
+    for expr in [
+        lambda: v.ewise_mult(v, binary.lt).new(),
+        lambda: v.reduce(agg.hypot).new(),
+        lambda: v.select(select.valuegt, 0).new(),
+        lambda: bools.ewise_mult(bools, binary.first).new(),
+        lambda: bools.apply(unary.identity).new(),
+        lambda: v.vxm(A, semiring.lor_first).new(),
+    ]:
+        with pytest.raises(KeyError, match="does not work with") as info:
+            expr()
+        assert "numba" not in str(info.value)
+    # And these work without Numba
+    assert v.ewise_mult(v, binary.pair).new().isequal(Vector.from_coo([0, 1], [1, 1]))
+    assert v.reduce(agg.count).new() == 2
+    assert v.reduce(agg.first).new().value.tolist() == (1, 1.5)
+    assert A.select(select.rowle, 0).new().nvals == 1
 
 
 @pytest.mark.skipif("not supports_udfs")

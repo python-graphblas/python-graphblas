@@ -4541,7 +4541,7 @@ def test_from_scalar():
     if supports_udfs:
         assert A.isequal(B, check_dtype=True)
     else:
-        with pytest.raises(KeyError, match="eq does not work with"):
+        with pytest.raises(KeyError, match=r"binary\.eq on \(INT64\[2\], INT64\[2\]\) needs numba"):
             assert A.isequal(B, check_dtype=True)
 
 
