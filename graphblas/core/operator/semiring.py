@@ -18,6 +18,7 @@ from ...dtypes import (
 )
 from ...exceptions import check_status_carg
 from .. import _supports_udfs, ffi, lib
+from ..udt import _udt_needs_numba, _udt_needs_numba_error
 from .base import (
     _SS_OPERATORS,
     OpBase,
@@ -309,6 +310,11 @@ class Semiring(OpBase):
         dtypes = (dtype, dtype2)
         if dtypes in self._udt_types:
             return self._udt_ops[dtypes]
+        if (error := _udt_needs_numba_error(self, dtype, dtype2)) is not None:
+            raise error
+        if _udt_needs_numba(self.binaryop, dtype, dtype2):
+            # Numba would compile the binary op, but this monoid does not take its result
+            raise KeyError(f"{self.name} does not work with {dtypes} types")
         binaryop = self.binaryop._compile_udt(dtype, dtype2)
         monoid = self.monoid[binaryop.return_type]
         ret_type = monoid.return_type

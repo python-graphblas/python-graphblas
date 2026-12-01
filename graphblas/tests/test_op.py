@@ -5520,52 +5520,98 @@ def test_udt_store_casts_need_numba(monkeypatch):
             Vector(out, size=1) << v
 
 
-def test_udt_needs_numba_error_names_the_op_and_the_fix(monkeypatch):
-    """Without Numba, a built-in op that computes on UDTs with Numba gets a KeyError saying so.
+def test_udt_needs_numba_matches_what_numba_does(monkeypatch):
+    """Without Numba, an op on UDTs says it needs Numba where Numba would make it work.
 
-    ``None`` means the op keeps its own error: it does not compute on UDTs with Numba either.
+    Each row expects "numba" (the op works with Numba, so without it the KeyError says to
+    install it), ``None`` (the op fails with Numba too and keeps its own error), or the
+    start of the ``KeyError`` the op raises with Numba, which a check that needs no Numba
+    raises without it too. With Numba installed, each row is checked against the op.
     """
+    from graphblas.core.operator import get_typed_op
     from graphblas.core.udt import _udt_needs_numba_error
 
-    rec = dtypes.register_anonymous(
-        np.dtype([("nn_x", np.int64), ("nn_y", np.float64)]), "_NoNumbaErrorRec"
-    )
-    other_rec = dtypes.register_anonymous(
-        np.dtype([("nn_a", np.int64), ("nn_b", np.float64)]), "_NoNumbaErrorRec2"
-    )
-    half_rec = dtypes.register_anonymous(np.dtype([("nn_h", np.float16)]), "_NoNumbaErrorHalf")
-    text = dtypes.register_anonymous(np.dtype("U13"), "_NoNumbaErrorText")
-    two = "(_NoNumbaErrorRec, _NoNumbaErrorRec)"
-    needing_numba = [
-        (binary.eq, (text, text), "(_NoNumbaErrorText, _NoNumbaErrorText)"),
-        (unary.ainv, (rec,), "_NoNumbaErrorRec"),
-        (unary.identity, (rec,), "_NoNumbaErrorRec"),
-        (binary.plus, (rec,), "_NoNumbaErrorRec"),
-        (binary.first, (rec, rec), two),
-        (binary.plus, (rec, INT64), "(_NoNumbaErrorRec, INT64)"),
-        (monoid.any, (rec,), "_NoNumbaErrorRec"),
-        (semiring.min_plus, (rec,), "_NoNumbaErrorRec"),
+    def reg(np_type, name):
+        return dtypes.register_anonymous(np.dtype(np_type), name)
+
+    rec = reg([("dn_x", np.int64), ("dn_y", np.float64)], "_DnRec")
+    other_rec = reg([("dn_a", np.int64), ("dn_b", np.float64)], "_DnRec2")
+    complex_rec = reg([("dn_x", np.int64), ("dn_c", np.complex128)], "_DnComplex")
+    date_rec = reg([("dn_x", np.int64), ("dn_y", "M8[s]")], "_DnDate")
+    text_rec = reg([("dn_x", np.int64), ("dn_y", "U4")], "_DnTextRec")
+    half_rec = reg([("dn_h", np.float16)], "_DnHalf")
+    text = reg("U13", "_DnText")
+    rows = [
+        (binary.eq, (text, text), "numba"),
+        (unary.ainv, (rec,), "numba"),
+        (unary.identity, (rec,), "numba"),
+        (binary.plus, (rec,), "numba"),
+        (binary.first, (rec, rec), "numba"),
+        (binary.first, (rec, other_rec), "numba"),
+        (binary.plus, (rec, INT64), "numba"),
+        (monoid.any, (rec,), "numba"),
+        (monoid.max, (complex_rec,), "binary.max does not work with (_DnComplex, _DnComplex): "),
+        (monoid.max, (date_rec,), "monoid.max does not work with _DnDate: field 'dn_y'"),
+        (binary.plus, (rec, other_rec), "binary.plus does not work with (_DnRec, _DnRec2): "),
+        (binary.plus, (text_rec, rec), "binary.plus does not work with (_DnTextRec, _DnRec): "),
+        (binary.eq, (date_rec, rec), "binary.eq does not work with (_DnDate, _DnRec): "),
+        (binary.plus, (half_rec,), "binary.plus does not work with (_DnHalf, _DnHalf): "),
+        (semiring.min_plus, (rec,), "numba"),
+        (semiring.plus_first, (rec, other_rec), "numba"),  # first gives _DnRec
+        (semiring.max_first, (INT64, rec), "numba"),  # first gives INT64
+        (semiring.lor_eq, (rec,), "numba"),  # eq gives BOOL
+        (Semiring.register_anonymous(monoid.plus, binary.times), (rec,), "numba"),
+        (semiring.lor_first, (rec,), None),  # lor does not take _DnRec
+        (semiring.plus_islt, (rec,), None),  # islt does not compute on UDTs
+        (binary.lt, (rec,), None),
+        (select.valuegt, (rec,), None),
+        (unary.ainv, (text,), None),  # a lifted op needs a record or an array
     ]
     if supports_udfs:
-        for gb_op, op_types, _ in needing_numba:
+        for gb_op, op_types, expected in rows:
+            if expected == "numba":
+                get_typed_op(gb_op, *op_types)
+            elif expected is None:
+                with pytest.raises((KeyError, DomainMismatch)):
+                    get_typed_op(gb_op, *op_types)
+            else:
+                with pytest.raises(KeyError, match=re.escape(expected)):
+                    get_typed_op(gb_op, *op_types)
             assert _udt_needs_numba_error(gb_op, *op_types) is None
     monkeypatch.setattr(gb.core.udt, "_has_numba", False)
-    for gb_op, op_types, types in needing_numba:
-        error = _udt_needs_numba_error(gb_op, *op_types)
-        assert type(error) is KeyError
-        assert error.args == (f"{gb_op} on {types} {NEEDS_NUMBA}",)
-    for gb_op, op_types in [
-        (binary.lt, (rec,)),  # does not compute on UDTs
-        (select.valuegt, (rec,)),
-        (binary.plus, (INT64, INT64)),  # no UDT
-        (binary.plus, (rec, other_rec)),  # records that do not pair
-        (binary.plus, (half_rec,)),  # Numba cannot compute on float16
-        (unary.ainv, (text,)),  # a lifted op needs a record or an array
-        (semiring.lor_first, (rec,)),  # its monoid does not compute on UDTs
-        (semiring.plus_islt, (rec,)),  # nor does its binary operator
-        (Semiring.register_anonymous(monoid.plus, binary.times), (rec,)),  # the user's own
-    ]:
-        assert _udt_needs_numba_error(gb_op, *op_types) is None
+    for gb_op, op_types, expected in rows:
+        if expected == "numba":
+            types = op_types[0] if len(op_types) == 1 else f"({op_types[0]}, {op_types[1]})"
+            error = _udt_needs_numba_error(gb_op, *op_types)
+            assert type(error) is KeyError
+            assert error.args == (f"{gb_op} on {types} {NEEDS_NUMBA}",)
+        elif expected is None:
+            assert _udt_needs_numba_error(gb_op, *op_types) is None
+        else:
+            with pytest.raises(KeyError, match=re.escape(expected)):
+                _udt_needs_numba_error(gb_op, *op_types)
+    assert _udt_needs_numba_error(binary.plus, INT64, INT64) is None  # no UDT
+
+
+@pytest.mark.skipif("not supports_udfs")
+def test_udt_ops_needing_numba_are_those_that_lift():
+    """``_UDT_OPS_NEEDING_NUMBA`` names the built-in ops that compute on UDTs with Numba.
+
+    With Numba, those are the ops that have ``_udt_types``, and ``pair``, which computes on
+    UDTs without Numba too. A new op that lifts to UDTs must be added to the table.
+    """
+    from graphblas.core.udt import _UDT_OPS_NEEDING_NUMBA
+
+    for module in [unary, binary, monoid]:
+        names = {
+            name
+            for name in dir(module)
+            if not name.startswith("_")
+            and name not in {"ss", "numpy"}
+            and getattr(getattr(module, name), "_udt_types", None) is not None
+        }
+        modname = module.__name__.rsplit(".", 1)[-1]
+        assert names - {"pair"} == _UDT_OPS_NEEDING_NUMBA[modname], modname
 
 
 def test_numba_cannot_type_matches_registration():
@@ -5623,8 +5669,12 @@ def test_udt_ops_without_numba_say_to_install_it():
         (lambda: v.reduce(monoid.max).new(), "monoid.max on _NoNumbaOpsRec"),
         (lambda: v.reduce(agg.sum).new(), "agg.sum on _NoNumbaOpsRec"),
         (lambda: v.vxm(A, semiring.plus_times).new(), "semiring.plus_times on _NoNumbaOpsRec"),
-        (lambda: v.vxm(A, semiring.any_second).new(), f"binary.second on {two}"),
+        (lambda: v.vxm(A, semiring.any_second).new(), f"semiring.any_second on {two}"),
         (lambda: v.isequal(v), f"binary.eq on {two}"),
+        (
+            lambda: v.vxm(A, Semiring.register_anonymous(monoid.plus, binary.times)).new(),
+            "semiring.plus_times on _NoNumbaOpsRec",
+        ),
     ]:
         with pytest.raises(KeyError, match=re.escape(f"{name} {NEEDS_NUMBA}")):
             expr()
@@ -5637,6 +5687,7 @@ def test_udt_ops_without_numba_say_to_install_it():
         lambda: v.select(select.valuegt, 0).new(),
         lambda: bools.ewise_mult(bools, binary.first).new(),
         lambda: bools.apply(unary.identity).new(),
+        lambda: v.vxm(A, semiring.lor_first).new(),
     ]:
         with pytest.raises(KeyError, match="does not work with") as info:
             expr()

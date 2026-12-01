@@ -171,7 +171,11 @@ class Aggregator:
                 try:
                     typed_monoid = self._monoid[dtype]
                 except (KeyError, TypeError, UdfParseError):
-                    if _udt_needs_numba(self._monoid, dtype):
+                    try:
+                        needs_numba = _udt_needs_numba(self._monoid, dtype)
+                    except KeyError:  # the monoid does not lift to it with Numba either
+                        needs_numba = False
+                    if needs_numba:
                         raise KeyError(_numba_missing(f"{self!r} on {dtype}")) from None
                 else:
                     self.types[dtype] = typed_monoid.return_type
