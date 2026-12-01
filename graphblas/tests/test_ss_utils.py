@@ -928,6 +928,61 @@ def test_deserialize_udt_as_another_layout_raises():
         Vector.ss.deserialize(Vector.from_coo([1], [5]).ss.serialize(), dtype=renamed)
 
 
+def test_deserialize_udt_registered_under_a_name_numpy_reads():
+    """A UDT registered as "P" deserializes into itself, though numpy reads "P" as uint64.
+
+    When a UDT's layout is too long to store in the blob, ``serialize`` stores the name it was
+    registered under instead. That name is not a layout to check ``dtype=`` against, even when
+    numpy reads it as a type of its own.
+    """
+    from graphblas.core.dtypes import _registry
+    from graphblas.core.ss._utils import _layout_from_string
+
+    np_type = np.dtype([(f"dsp_field_{i:02}_with_a_long_name", np.int16) for i in range(12)])
+    assert len(str(np_type)) >= gb.core.lib.GxB_MAX_NAME_LEN  # so the blob gets the name
+    dtype = gb.dtypes.register_new("P", np_type)
+    try:
+        v = Vector(dtype, 3)
+        v[1] = tuple(range(12))
+        A = Matrix(dtype, 2, 2)
+        A[0, 1] = tuple(range(12))
+        w = Vector.ss.deserialize(v.ss.serialize(), dtype=dtype)
+        B = Matrix.ss.deserialize(A.ss.serialize(), dtype=dtype)
+        assert w.to_coo()[1].tolist() == [tuple(range(12))]
+        assert B.to_coo()[2].tolist() == [tuple(range(12))]
+    finally:
+        del _registry["P"]  # leave "P" to numpy for other tests
+        delattr(gb.dtypes, "P")
+    for name in ["P", "B", "e", "half", "double", "Pt"]:
+        assert _layout_from_string(name) is None
+    assert _layout_from_string("[('x', '<i8')]") == np.dtype([("x", "<i8")])
+    assert _layout_from_string("'<V2'") == np.dtype("V2")
+
+
+def test_deserialize_ml_dtypes_udt_into_its_dtype():
+    """A UDT of ml_dtypes' bfloat16 deserializes into its own dtype.
+
+    The blob may record bfloat16 only as numpy writes it, "<V2", so the layout check compares
+    the dtype written the same way, not bfloat16 itself.
+    """
+    ml_dtypes = pytest.importorskip("ml_dtypes")
+    if gb.core._has_numba:
+        pytest.skip("Numba cannot type ml_dtypes' bfloat16 as a UDT")
+    dtype = gb.dtypes.register_anonymous(np.dtype(ml_dtypes.bfloat16))
+    if not dtype._is_udt:  # pragma: no cover (depends on the version)
+        pytest.skip("bfloat16 is a built-in type")
+    v = Vector(dtype, 3)
+    v[1] = ml_dtypes.bfloat16(1.5)
+    w = Vector.ss.deserialize(v.ss.serialize(), dtype=dtype)
+    assert w.dtype is dtype
+    assert w[1].new().value == 1.5
+    # A float16, also of two bytes, is not read as one
+    with pytest.raises(DomainMismatch, match="a layout that differs"):
+        Vector.ss.deserialize(
+            Vector.from_coo([1], [1.5], dtype=np.float16).ss.serialize(), dtype=dtype
+        )
+
+
 _SERIALIZE_UDTS_SCRIPT = """
 import os, sys
 import numpy as np

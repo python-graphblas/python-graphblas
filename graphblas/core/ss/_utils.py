@@ -9,7 +9,7 @@ from suitesparse_graphblas.utils import unclaim_buffer
 
 from ...exceptions import DomainMismatch, _error_code_lookup
 from .. import _has_numba, ffi, lib
-from ..dtypes import _string_to_dtype
+from ..dtypes import _dtype_to_string, _string_to_dtype
 
 
 def _unclaim_taken(*arrays_and_pointers):
@@ -135,7 +135,12 @@ def _check_serialized_layout(dtype, data_obj, data_nbytes, obj_kind, *, required
                 f"{dtype} ({dtype.np_type}); its type may be a built-in one"
             )
         return
-    if _leaf_layout(np_type) != _leaf_layout(dtype.np_type):
+    # The blob holds ``_dtype_to_string`` of the writer's dtype, which can lose what numpy
+    # cannot write (ml_dtypes' bfloat16 may become "<V2"), so compare it with that of ``dtype``
+    own_np_type = _layout_from_string(_dtype_to_string(dtype))
+    if own_np_type is None:  # pragma: no cover (safety: it reads what _dtype_to_string writes)
+        own_np_type = dtype.np_type
+    if _leaf_layout(np_type) != _leaf_layout(own_np_type):
         raise DomainMismatch(
             f"{obj_kind} deserialize: the data holds elements of {np_type}, a layout that "
             f"differs from {dtype} ({dtype.np_type}); give a dtype of the same layout, or none"
@@ -154,17 +159,28 @@ def _serialized_np_type(data_obj, data_nbytes):
     info = lib.GxB_Serialized_get_String(data_obj, name, lib.GrB_NAME, data_nbytes)
     if info != lib.GrB_SUCCESS:  # pragma: no cover (safety)
         return None
-    s = ffi.string(name).decode()
+    return _layout_from_string(ffi.string(name).decode())
+
+
+def _layout_from_string(s):
+    """Return the numpy dtype whose :func:`_dtype_to_string` is ``s``, or None if none is.
+
+    ``serialize`` stores a UDT's ``_dtype_to_string`` in ``GrB_NAME``, or, when that is too
+    long for the blob, the name the UDT was registered under. numpy reads some such names as
+    types of its own ("P" as uint64, "half" as float16), so a bare name is taken as a layout
+    only if ``_dtype_to_string`` writes that name for the type numpy reads it as.
+    """
     try:
         return np.dtype(literal_eval(s))
     except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError):
         pass
     if s.isidentifier():
-        # A type numpy knows by name, such as ml_dtypes' bfloat16, whose ``str`` is "<V2"
         try:
-            return np.dtype(s)
+            np_type = np.dtype(s)
         except TypeError:
-            pass
+            return None
+        if _dtype_to_string(np_type) == s:  # pragma: no cover (ml_dtypes names, "int4")
+            return np_type
     return None
 
 
