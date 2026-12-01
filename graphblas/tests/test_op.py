@@ -5600,17 +5600,19 @@ def test_udt_ops_needing_numba_are_those_that_lift():
     With Numba, those are the ops that have ``_udt_types``, and ``pair``, which computes on
     UDTs without Numba too. A new op that lifts to UDTs must be added to the table.
     """
+    from graphblas import _STANDARD_OPERATOR_NAMES
     from graphblas.core.udt import _UDT_OPS_NEEDING_NUMBA
 
     for module in [unary, binary, monoid]:
+        modname = module.__name__.rsplit(".", 1)[-1]
+        # Only built-in ops: an op that a test or a user registered, such as the UDT unary
+        # op another test makes, is in the module too, and which tests ran first varies
         names = {
             name
             for name in dir(module)
-            if not name.startswith("_")
-            and name not in {"ss", "numpy"}
+            if f"{modname}.{name}" in _STANDARD_OPERATOR_NAMES
             and getattr(getattr(module, name), "_udt_types", None) is not None
         }
-        modname = module.__name__.rsplit(".", 1)[-1]
         assert names - {"pair"} == _UDT_OPS_NEEDING_NUMBA[modname], modname
 
 
