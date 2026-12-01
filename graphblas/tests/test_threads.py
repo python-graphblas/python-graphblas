@@ -87,20 +87,26 @@ def finishers(monkeypatch):
 
 
 @pytest.mark.skipif("not has_will_wait")
-def test_one_thread_leaves_deferred_work():
-    """With one thread, a read that can skip the deferred work leaves it (zombies) in place."""
-    if threads_running():
+def test_one_thread_leaves_deferred_work(finishers):
+    """With one thread the guard is not consulted, and deferred work stays where it may.
+
+    SuiteSparse decides what each read finishes: ``nvals`` leaves deleted entries in place
+    in every version tested (9.3 to 10.5), and ``get`` removes them before 10.5. So only
+    ``nvals`` is checked for the deleted entries.
+    """
+    if threads_running():  # pragma: no cover (safety: another thread, such as pytest-xdist's)
         pytest.skip("another thread is running")
     A = deleted_matrix()
     v = deleted_vector()
     assert will_wait(A)
     assert will_wait(v)
-    assert A.get(1, 1) == 2
     assert A.nvals == 13
-    assert v.get(50) == 1
     assert v.nvals == 13
     assert will_wait(A)
     assert will_wait(v)
+    assert A.get(1, 1) == 2
+    assert v.get(50) == 1
+    assert finishers == []
 
 
 @pytest.mark.skipif("not has_will_wait")
@@ -213,18 +219,17 @@ def test_every_read_hands_the_object_to_the_guard(finishers):
     w = v.dup()
     cases = [(A, name, read) for name, read in _matrix_reads(A, other).items()]
     cases += [(v, name, read) for name, read in _vector_reads(v, w).items()]
-    if not threads_running():
+    if not threads_running():  # pragma: no branch (safety: another thread, such as pytest-xdist's)
         for _obj, _name, read in cases:
             read()
         assert finishers == []
-    missed = []
+    handed = {}
     with another_thread():
         for obj, name, read in cases:
             finishers.clear()
             read()
-            if handle(obj) not in finishers:
-                missed.append(f"{obj.name} {name}")
-    assert missed == []
+            handed[f"{obj.name} {name}"] = handle(obj) in finishers
+    assert [key for key, seen in handed.items() if not seen] == []
 
 
 def test_dimensions_skip_the_guard(finishers):
@@ -260,6 +265,43 @@ def test_a_wait_holds_only_its_stripe():
         reader.start()
         reader.join(timeout=10)
         assert done == [1]
+
+
+def test_a_read_waits_out_a_wait_on_its_stripe():
+    """A read that comes while its object's stripe is locked waits, then finds the work done.
+
+    The main thread takes the stripe's lock and finishes the object itself, as another
+    thread's wait would; the reader must not return before the lock is free, and then must
+    not wait again.
+    """
+    A = deleted_matrix()
+    lock = base._pending_locks[hash(A.gb_obj[0]) % base._PENDING_STRIPES]
+    nvals = []
+    reader = threading.Thread(target=lambda: nvals.append(A.nvals))
+    with lock:
+        reader.start()
+        reader.join(timeout=0.5)
+        assert nvals == []  # blocked on the lock, not done
+        assert lib.GrB_Matrix_wait(A._carg, lib.GrB_MATERIALIZE) == lib.GrB_SUCCESS
+    reader.join(timeout=30)
+    assert nvals == [13]
+    if has_will_wait:
+        assert not will_wait(A)
+
+
+def test_a_null_handle_is_left_to_the_call():
+    """The guard skips an object with no GraphBLAS handle; the call reports the error."""
+    M = Matrix._from_obj(gb.core.ffi.new("GrB_Matrix*"), gb.dtypes.FP64, 2, 2, name="null")
+    with another_thread(), pytest.raises(gb.exceptions.NullPointer):
+        M.nvals
+
+
+def test_reinit_frees_held_locks():
+    """``_reinit_pending_locks``, which a forked child runs, frees a lock left held."""
+    lock = base._pending_locks[0]
+    lock.acquire()  # as the parent's thread, which the child does not have, held it
+    base._reinit_pending_locks()
+    assert not lock.locked()
 
 
 _FORK_SCRIPT = """
