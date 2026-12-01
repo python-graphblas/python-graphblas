@@ -41,6 +41,32 @@ def test_bad_init():
         gb.init(**params)
 
 
+def test_automatic_init_after_init():
+    """An automatic init that finds graphblas initialized leaves it as it is.
+
+    A thread that saw graphblas uninitialized calls ``_init`` as ``__getattr__`` does, and
+    another thread's ``gb.init`` may finish first, with other parameters; that is no error.
+    """
+    params = dict(gb._init_params)
+    assert not params["automatic"]  # conftest calls gb.init
+    gb._init("suitesparse", None, automatic=True)
+    assert gb._init_params == params
+
+
+def test_attribute_read_during_init(monkeypatch):
+    """A graphblas attribute read while this thread initializes does not initialize again.
+
+    Such a read calls ``_init`` from inside the initialization, before ``_init_params`` is
+    set; the init lock is reentrant, so the call gets in, and it must return at once.
+    """
+    monkeypatch.setattr(gb, "_init_params", None)
+    monkeypatch.setattr(gb, "_initializing", True)
+    lib = gb.core.lib
+    assert gb.__getattr__("dtypes") is sys.modules["graphblas.dtypes"]
+    assert gb._init_params is None
+    assert gb.core.lib is lib
+
+
 def test_jit_c_control_config():
     """``_jit_c_control_config`` checks and lowercases ``config["jit_c_control"]`` for init."""
     import yaml
@@ -183,7 +209,7 @@ def test_module_pickles_by_name():
 
     assert pickle.loads(pickle.dumps(gb)) is gb
     cloudpickle = pytest.importorskip("cloudpickle")
-    assert cloudpickle.loads(cloudpickle.dumps(gb)) is gb
+    assert cloudpickle.loads(cloudpickle.dumps(gb)) is gb  # pragma: no cover (no cloudpickle in CI)
 
 
 _FIRST_USE_SCRIPT = """
@@ -235,10 +261,8 @@ def test_threads_first_use():
     of graphblas.core.operator has filled it, and _DeadlockError from two threads entering
     that import cycle through different modules.
     """
-    path = [str(pathlib.Path(gb.__file__).parents[1])]
-    if os.environ.get("PYTHONPATH"):
-        path.append(os.environ["PYTHONPATH"])
-    env = dict(os.environ, PYTHONPATH=os.pathsep.join(path))
+    path = [str(pathlib.Path(gb.__file__).parents[1]), os.environ.get("PYTHONPATH")]
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join(filter(None, path)))
     for _ in range(3):
         result = subprocess.run(
             [sys.executable, "-c", _FIRST_USE_SCRIPT],
