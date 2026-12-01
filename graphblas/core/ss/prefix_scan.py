@@ -169,17 +169,16 @@ def prefix_scan(A, monoid, *, name=None, within, **opts):
     )
     D = d.diag(name="D")
     RV(binaryop, **opts) << semiring(A @ D)
-    # De-compactify into final result
+    # De-compactify into final result: the input's indices with the result's values. Whether
+    # the result is iso is its own, too: an iso input can give a result that is not (plus), and
+    # an input that is not iso can give one that is (min of equal values).
     if is_vector:
         rv_info = RV.ss.export("sparse", sort=True, give_ownership=True)
-        RV = Vector.ss.import_sparse(name=name, **dict(info, values=rv_info["values"]))
-    elif is_transposed:
-        rv_info = RV.ss.export("hypercsr", sort=True, give_ownership=True)
-        RV = Matrix.ss.import_hypercsc(name=name, **dict(info, values=rv_info["values"]))
+        import_ = Vector.ss.import_sparse
     else:
         rv_info = RV.ss.export("hypercsr", sort=True, give_ownership=True)
-        RV = Matrix.ss.import_hypercsr(name=name, **dict(info, values=rv_info["values"]))
-    return RV
+        import_ = Matrix.ss.import_hypercsc if is_transposed else Matrix.ss.import_hypercsr
+    return import_(name=name, **dict(info, values=rv_info["values"], is_iso=rv_info["is_iso"]))
 
 
 # Imported last: matrix.py imports prefix_scan from here, so this module can be the
