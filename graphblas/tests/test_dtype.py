@@ -944,11 +944,16 @@ def test_ml_dtypes_registered_as_udt_without_numba():
 def test_ml_dtypes_udt_string_names_the_type():
     """A UDT of an ml_dtypes type is stored and serialized by the type's name.
 
-    Its numpy ``str`` is a void type ("<V1" for float8_e3m4), which would read back as V1.
+    Its numpy ``str`` is a void type ("<V1" for float8_e3m4), which would read back as V1,
+    or one numpy cannot read: "<f1" for float8_e5m2 and "<W4" for complex32.
     """
     np_type = np.dtype(ml_dtypes.float8_e3m4)
     assert np_type.str == "<V1"
     assert core.dtypes._dtype_to_string(np_type) == "float8_e3m4"
+    for typ in _ml_dtypes_types():
+        name = core.dtypes._dtype_to_string(np.dtype(typ))
+        assert name == typ.__name__
+        assert np.dtype(name) == np.dtype(typ)
 
 
 @pytest.mark.skipif("not ml_dtypes")

@@ -791,8 +791,11 @@ def _dtype_to_string(dtype):
             return s
     except Exception:
         pass
-    if np.dtype(np_type.str) == np_type:
-        return repr(np_type.str)
+    try:
+        if np.dtype(np_type.str) == np_type:
+            return repr(np_type.str)
+    except TypeError:
+        pass  # numpy cannot read every ``str`` it writes: "<f1" for float8_e5m2, say
     # A type numpy knows by a name of its own, such as ml_dtypes' bfloat16, whose ``str``
     # is "<V2": ``_string_to_dtype`` looks the name up
     if np_type.names is None and np_type.subdtype is None:
