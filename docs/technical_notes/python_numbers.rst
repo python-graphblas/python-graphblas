@@ -91,6 +91,12 @@ Typed operators, thunks and fill values
   widens the result instead of raising: ``v.to_dense(fill_value=300)`` is an int64 array.
 - A ``select`` or ``indexunary`` thunk that is not compared with the values, such as the
   row of ``select.rowle``, keeps its own type.
+- A Python number stored into an object, as in ``v[0] = x``, ``v[:] = x`` or
+  ``s.value = x``, converts into the object's type as numpy converts it, and as the
+  constructors do. ``v[0] = 300`` raises ``OverflowError``. A ``float`` truncates into an
+  integer type, so ``v[0] = 1.7`` stores 1, but NaN raises ``ValueError``. A ``complex``
+  for an integer or float type raises ``TypeError``. A numpy scalar or a ``Scalar`` keeps
+  its own type, which GraphBLAS casts, as ``dup`` does: ``v[0] = np.int64(300)`` stores 44.
 
 .. _tn_python_numbers_udt:
 

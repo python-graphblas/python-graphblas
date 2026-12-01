@@ -331,6 +331,145 @@ def test_set_element(v):
     assert v[1].new() == 9
 
 
+def _store_forms(dtype):
+    """Each way to store a value into an object of ``dtype``, read back as a Python value."""
+
+    def vector_element(x):
+        w = Vector(dtype, size=2)
+        w[0] = x
+        return w[0].new().value
+
+    def vector_list(x):
+        w = Vector(dtype, size=2)
+        w[[0, 1]] = x
+        return w[1].new().value
+
+    def vector_list_values(x):
+        w = Vector(dtype, size=2)
+        w[[0, 1]] = [x, x]
+        return w[1].new().value
+
+    def vector_slice(x):
+        w = Vector(dtype, size=2)
+        w[:] = x
+        return w[1].new().value
+
+    def vector_extract_update(x):
+        w = Vector(dtype, size=2)
+        w[1] << x
+        return w[1].new().value
+
+    def vector_update(x):
+        w = Vector(dtype, size=2)
+        w(w.S) << x
+        w << x
+        return w[1].new().value
+
+    def matrix_element(x):
+        A = Matrix(dtype, nrows=2, ncols=2)
+        A[0, 1] = x
+        return A[0, 1].new().value
+
+    def matrix_row(x):
+        A = Matrix(dtype, nrows=2, ncols=2)
+        A[0, :] = x
+        return A[0, 1].new().value
+
+    def matrix_list_values(x):
+        A = Matrix(dtype, nrows=2, ncols=2)
+        A[[0, 1], [0, 1]] = [[1, x], (x, 1)]
+        return A[0, 1].new().value
+
+    def matrix_row_list_values(x):
+        A = Matrix(dtype, nrows=2, ncols=2)
+        A[0, [0, 1]] = [x, x]
+        return A[0, 1].new().value
+
+    # A C scalar converts with cffi, which also refuses a float for an integer type
+    # (test_scalar.test_set_value), so these are GrB_Scalars
+    def scalar_value(x):
+        s = Scalar(dtype, is_cscalar=False)  # pragma: is_grbscalar
+        s.value = x
+        return s.value
+
+    def scalar_update(x):
+        s = Scalar(dtype, is_cscalar=False)  # pragma: is_grbscalar
+        s << x
+        return s.value
+
+    def scalar_from_value(x):
+        return Scalar.from_value(x, dtype, is_cscalar=False).value  # pragma: is_grbscalar
+
+    return [
+        vector_element,
+        vector_list,
+        vector_list_values,
+        vector_slice,
+        vector_extract_update,
+        vector_update,
+        matrix_element,
+        matrix_row,
+        matrix_list_values,
+        matrix_row_list_values,
+        scalar_value,
+        scalar_update,
+        scalar_from_value,
+    ]
+
+
+@pytest.mark.parametrize(
+    ("dtype", "value", "error", "match"),
+    [
+        ("INT8", 300, OverflowError, "Python integer 300 out of bounds for int8"),
+        ("UINT8", -1, OverflowError, "Python integer -1 out of bounds for uint8"),
+        ("INT64", 2**63, OverflowError, "out of bounds for int64"),
+        ("INT8", 300.5, OverflowError, "Python float 300.5 out of bounds for int8"),
+        ("INT8", math.inf, OverflowError, "cannot convert float infinity to integer"),
+        ("INT32", math.nan, ValueError, "cannot convert float NaN to integer"),
+        ("FP64", 1 + 2j, TypeError, "Cannot store complex number"),
+    ],
+)
+def test_store_python_number_that_does_not_fit(dtype, value, error, match):
+    """Storing a Python number raises where numpy and the constructors raise.
+
+    GraphBLAS's cast would make 300 in INT8 44, NaN in an integer type 0, and keep the real
+    part of a complex number, as ``dup`` does for typed values.
+    """
+    if dtype == "FP64" and not dtypes._supports_complex:
+        pytest.skip("no complex types on this backend")
+    for store in _store_forms(dtype):
+        with pytest.raises(error, match=match):
+            store(value)
+    with pytest.raises(error):
+        Vector.from_coo([0], [value], dtype=dtype)
+    with pytest.raises((error, TypeError)):  # cffi's error
+        Scalar.from_value(value, dtype, is_cscalar=True)
+
+
+def test_store_python_number_that_fits():
+    """A Python number that fits is stored as numpy converts it; a typed value is cast.
+
+    A float truncates into an integer type. A numpy scalar and a Scalar have types of their
+    own, which GraphBLAS casts, as ``dup`` does: an INT64 300 is 44 in INT8.
+    """
+    for store in _store_forms("INT8"):
+        assert store(1.7) == 1
+        assert store(-128.9) == -128
+        assert store(True) == 1
+    for store in _store_forms("UINT64"):
+        assert store(2**64 - 1) == 2**64 - 1
+    for store in _store_forms("BOOL"):
+        assert store(2) is True
+    w = Vector("INT8", size=1)
+    w[0] = np.int64(300)
+    assert w[0].new().value == 44
+    w[0] = Scalar.from_value(300)
+    assert w[0].new().value == 44
+    w = Vector("INT8", size=2)
+    w[[0, 1]] = [np.int64(300), 1]
+    assert w[0].new().value == 44
+
+
 def test_remove_element(v):
     assert v[1].new() == 1
     del v[1]
