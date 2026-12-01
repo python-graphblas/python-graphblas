@@ -3331,7 +3331,8 @@ def test_ss_sort(v):
         _, p = v.ss.sort(lambda x, y: False, values=False)  # pragma: no branch (numba)
         expected_p = Vector.from_coo([0, 1, 2, 3], [1, 3, 4, 6], size=7)
         assert p.isequal(expected_p)
-    # Other built-in ops are no strict ordering, and a larger sort with them crashes or hangs
+    # Other built-in ops are no strict ordering: a larger sort with them crashes or hangs
+    # (pair), or gives an arbitrary order (lxor)
     for op in [binary.pair[bool], monoid.lxor]:
         with pytest.raises(ValueError, match="strict ordering"):
             v.ss.sort(op, values=False)
@@ -3500,7 +3501,8 @@ def test_ss_import_values_size():
 )
 def test_ss_sort_needs_a_strict_ordering(op):
     # SuiteSparse 10.5.3 crashes or hangs when op is true for equal values (le, ge, eq, and
-    # lor for BOOL) or true both ways (ne, lxor), so ss.sort refuses such a built-in op
+    # lor for BOOL), and gives an arbitrary order when op is true both ways for unequal values
+    # (ne, lxor), so ss.sort refuses such a built-in op
     dtype = "BOOL" if op.name in {"lxor", "lor"} else "INT64"
     x = Vector.from_coo([0, 1], [3, 3], dtype, size=2)
     with pytest.raises(ValueError, match="strict ordering"):
@@ -3512,8 +3514,8 @@ def test_ss_sort_needs_a_strict_ordering(op):
 
 @pytest.mark.skipif("not suitesparse")
 def test_ss_sort_strict_orderings():
-    # lt and gt (also by their numpy names, or typed for another type) sort, and so does an
-    # op of the user's own
+    # lt and gt (also by their numpy names, or typed for another type) sort, as do islt and
+    # isgt on BOOL values, and so does an op of the user's own
     x = Vector.from_coo([0, 1], [3, 1], "INT64", size=2)
     for op in [binary.lt, binary.lt["FP64"]]:
         assert x.ss.sort(op)[0].isequal(x.ss.sort()[0])
@@ -3526,3 +3528,6 @@ def test_ss_sort_strict_orderings():
 
         op = binary.register_anonymous(less, "less_for_sort")
         assert x.ss.sort(op)[0].isequal(x.ss.sort()[0])
+    b = Vector.from_coo([0, 1, 2], [True, False, True], size=3)
+    assert b.ss.sort(binary.islt)[0].isequal(b.ss.sort(binary.lt)[0])
+    assert b.ss.sort(binary.isgt)[0].isequal(b.ss.sort(binary.gt)[0])
