@@ -212,6 +212,7 @@ print("cache: " + os.environ["GRAPHBLAS_CACHE_PATH"])
 """
 
 
+@skip_on_emscripten("no subprocesses")
 def test_xdist_jit_cache_path_names_the_library_version(tmp_path):
     """Under ``pytest -n``, each worker's JIT cache path names the version of the library loaded.
 
