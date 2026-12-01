@@ -62,7 +62,8 @@ The following are not required by python-graphblas, but may be needed for certai
 
 `numba` is required for user-defined functions (UDFs), for a few built-in operators such as `//`,
 and for computing on user-defined types (UDTs). Without it, these raise an error that says to
-install it. `pip install 'python-graphblas[default]'` installs numba, pandas and scipy.
+install it. `pip install 'python-graphblas[default]'` installs numba (on the Python versions numba supports),
+pandas and scipy.
 
 ## Description
 
@@ -224,7 +225,7 @@ from graphblas import Matrix, Vector, Scalar
 
 ## Performant User Defined Functions
 
-Python-graphblas requires `numba` which enables compiling user-defined Python functions to native C for use in GraphBLAS.
+Python-graphblas uses `numba`, an optional dependency, to compile user-defined Python functions to native code for use in GraphBLAS.
 
 Example customized UnaryOp:
 

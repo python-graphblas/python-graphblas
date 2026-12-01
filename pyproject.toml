@@ -95,7 +95,13 @@ datashade = [ # datashade requires numba
   "datashader >=0.16.1",
   "hvplot >=0.10",
 ]
-test = ["python-graphblas[suitesparse,pandas,scipy]", "packaging >=21", "pytest >=6.2"]
+test = [
+  "python-graphblas[suitesparse,pandas,scipy]",
+  # Most UDF and UDT tests need numba, which `dependencies` no longer brings
+  "python-graphblas[numba]; python_version<'3.16'",
+  "packaging >=21",
+  "pytest >=6.2",
+]
 default = [
   "python-graphblas[suitesparse,pandas,scipy]",
   "python-graphblas[numba]; python_version<'3.16'", # make optional where numba is not supported
