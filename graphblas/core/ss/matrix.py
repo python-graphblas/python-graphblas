@@ -33,7 +33,14 @@ from ..utils import (
     values_to_numpy_buffer,
     wrapdoc,
 )
-from ._utils import _pack_securely, _resolve_serialized_dtype, _unclaim_taken, njit, prange
+from ._utils import (
+    _check_orderable,
+    _pack_securely,
+    _resolve_serialized_dtype,
+    _unclaim_taken,
+    njit,
+    prange,
+)
 from .config import BaseConfig
 from .descriptor import get_descriptor
 
@@ -4132,6 +4139,7 @@ class ss:
         asindex : bool, default False
             Return the column (or row) index of the value when True.  If there are ties
             for "smallest" and "largest", then any valid index may be returned.
+            The indices are UINT64.
 
         **THIS API IS EXPERIMENTAL AND MAY CHANGE**
 
@@ -4153,6 +4161,9 @@ class ss:
             raise ValueError(
                 '`how` argument must be one of: "first", "last", "smallest", "largest", "random"'
             )
+        dtype = self._parent.dtype
+        if how in {"smallest", "largest"}:
+            _check_orderable(dtype, how)
         info = self.export(fmt, sort=True)
         values = info["values"]
         orig_indptr = info["indptr"]
@@ -4171,6 +4182,13 @@ class ss:
                 reverse = False
             else:
                 info["is_iso"] = False
+        udt_values = None
+        if dtype._is_udt and how != "finished":
+            # The parallel kernels below cannot allocate an array of records or text, and
+            # assume one number per entry, so for a UDT they move the positions of the
+            # values instead, and the values are gathered once at the end.
+            udt_values = values
+            values = np.arange(values.shape[0], dtype=np.uint64)
 
         if how == "random":
             # Random without replacement
@@ -4193,7 +4211,11 @@ class ss:
                 else:
                     reverse = not reverse
         elif how in {"smallest", "largest"}:
-            if asindex:
+            if udt_values is not None:
+                values = _argsort_segments(orig_indptr, udt_values)
+                if asindex:
+                    values = info[indices_name][values]
+            elif asindex:
                 values = argsort_values(orig_indptr, info[indices_name], values)
             else:
                 values = sort_values(orig_indptr, values)
@@ -4207,6 +4229,11 @@ class ss:
         if reverse:
             values = reverse_values(new_indptr, values)
         newinfo = dict(info, indptr=new_indptr)
+        if udt_values is not None and not asindex:
+            values = udt_values[values]
+        elif asindex:
+            # The export's info names the dtype of a UDT, which the indices are not
+            newinfo["dtype"] = UINT64
         newinfo["values"] = values
         newinfo[indices_name] = new_indices
         newinfo[nkey] = nval
@@ -4399,6 +4426,18 @@ class ss:
         rv._nrows = rv.nrows
         rv._ncols = rv.ncols
         return rv
+
+
+def _argsort_segments(indptr, values):
+    """Return the positions that sort ``values`` within each ``indptr[i]:indptr[i + 1]``.
+
+    This is the numpy path for UDT values, which numba cannot sort. They go in the
+    order ``np.sort`` gives: a record by its first field, then by each next field to
+    break ties.
+    """
+    positions = np.argsort(values, kind="stable")
+    segments = np.repeat(np.arange(indptr.size - 1), np.diff(indptr.astype(np.int64)))
+    return positions[np.argsort(segments[positions], kind="stable")].astype(np.uint64)
 
 
 @njit(parallel=True)

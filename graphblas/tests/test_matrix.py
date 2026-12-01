@@ -3914,6 +3914,135 @@ def test_ss_compactify(A, do_iso):
         A.ss.compactify("bad_how")
 
 
+@pytest.mark.skipif("not suitesparse")
+@pytest.mark.parametrize("kind", ["record", "text", "date", "subarray"])
+def test_ss_compactify_udt(A, kind):
+    """Compactify and selectk on a UDT give what they give on the numbers its values encode.
+
+    Each UDT value encodes a distinct number, in the same order, so every call must give
+    the encoding of its result on the numbers. With Numba, Matrix.ss.compactify raised on
+    records, text and subarrays: its parallel kernels can neither build arrays of them nor
+    sort them. Subarrays have no order, so "smallest" and "largest" raise TypeError.
+    """
+    r, c, v = A.to_coo()
+    N = Matrix.from_coo(r, c, v * 64 + r.astype(np.int64) * 8 + c.astype(np.int64))
+    # N's values are distinct, and in the order of A's
+    if kind == "record":
+        # A's value first (it has ties), then the position to break them
+        np_type = np.dtype([("top", np.int64), ("tie", np.float64)], align=True)
+
+        def encode(n):
+            rv = np.empty(n.size, np_type)
+            rv["top"], rv["tie"] = divmod(n, 64)
+            return rv
+
+        def decode(vals):
+            return vals["top"] * 64 + vals["tie"].astype(np.int64)
+
+    elif kind == "text":
+        np_type = np.dtype("U5")
+
+        def encode(n):
+            return np.array([f"{x:05d}" for x in n], np_type)
+
+        def decode(vals):
+            return vals.astype(np.int64)
+
+    elif kind == "date":
+        np_type = np.dtype("datetime64[m]")
+        base = np.datetime64("2000-01-01T00:00", "m")
+
+        def encode(n):
+            return base + n
+
+        def decode(vals):
+            return (vals - base).astype(np.int64)
+
+    else:
+        np_type = np.dtype((np.int32, 3))
+
+        def encode(n):
+            return np.stack([n, -n, n], axis=1).astype(np.int32)
+
+        def decode(vals):
+            return vals[:, 0].astype(np.int64)
+
+    udt = dtypes.register_anonymous(np_type)
+    U = Matrix.from_coo(r, c, encode(N.to_coo()[2]), dtype=udt)
+
+    def decoded(M, asindex=False):
+        """Return the numbers M's values encode (or M's indices, checking the dtype)."""
+        if asindex:
+            assert M.dtype == dtypes.UINT64
+            return M
+        assert M.dtype == udt
+        if M.ndim == 1:
+            idx, vals = M.to_coo()
+            return Vector.from_coo(idx, decode(vals), size=M.size)
+        rows, cols, vals = M.to_coo()
+        return Matrix.from_coo(rows, cols, decode(vals), nrows=M.nrows, ncols=M.ncols)
+
+    def drawn_from(result, M, asindex):
+        """Check each row of a random result holds values (or indices) from that row of M."""
+        rows, _, vals = result.to_coo()
+        Mrows, Mcols, Mvals = M.to_coo()
+        allowed = set(zip(Mrows.tolist(), (Mcols if asindex else Mvals).tolist(), strict=True))
+        assert set(zip(rows.tolist(), vals.tolist(), strict=True)) <= allowed
+
+    ordered = kind != "subarray"
+    hows = ["first", "last", "random", "smallest", "largest"] if ordered else ["first", "last"]
+    for how, k, reverse, asindex, order in itertools.product(
+        hows, [None, 0, 1, 2], [False, True], [False, True], ["rowwise", "columnwise"]
+    ):
+        kwargs = {"order": order, "reverse": reverse, "asindex": asindex}
+        result = decoded(U.ss.compactify(how, k, **kwargs), asindex)
+        if how != "random":
+            assert result.isequal(N.ss.compactify(how, k, **kwargs), check_dtype=False)
+            continue
+        expected = N.ss.compactify("first", k, **kwargs)
+        assert result.apply(unary.one).new().isequal(expected.apply(unary.one).new())
+        if order == "columnwise":
+            drawn_from(result.T.new(), N.T.new(), asindex)
+        else:
+            drawn_from(result, N, asindex)
+    for how, k, order in itertools.product(["first", "last"], [1, 2], ["rowwise", "columnwise"]):
+        result = decoded(U.ss.selectk(how, k, order=order))
+        assert result.isequal(N.ss.selectk(how, k, order=order), check_dtype=False)
+    result = decoded(U.ss.selectk("random", 2))
+    assert result.isequal(N.dup(mask=result.S), check_dtype=False)
+    counts = N.ss.selectk("first", 2).reduce_rowwise(agg.count).new()
+    assert result.reduce_rowwise(agg.count).new().isequal(counts)
+
+    # Vector.ss methods, on row 6 (three values)
+    u = U[6, :].new()
+    n = N[6, :].new()
+    for how, size, reverse, asindex in itertools.product(
+        hows, [None, 1, 2], [False, True], [False, True]
+    ):
+        kwargs = {"reverse": reverse, "asindex": asindex}
+        result = decoded(u.ss.compactify(how, size, **kwargs), asindex)
+        if how == "random":
+            assert result.nvals == (size or n.nvals)
+            assert set(result.to_coo()[1].tolist()) <= set(n.to_coo()[int(not asindex)].tolist())
+        else:
+            assert result.isequal(n.ss.compactify(how, size, **kwargs), check_dtype=False)
+    for how in hows:
+        result = decoded(u.ss.selectk(how, 2))
+        if how == "random":
+            assert result.nvals == 2
+            assert result.isequal(n.dup(mask=result.S), check_dtype=False)
+        else:
+            assert result.isequal(n.ss.selectk(how, 2), check_dtype=False)
+    if not ordered:
+        for how in ["smallest", "largest"]:
+            with pytest.raises(TypeError, match="values of .* are arrays"):
+                U.ss.compactify(how, 1)
+            with pytest.raises(TypeError, match="values of .* are arrays"):
+                u.ss.compactify(how, 1)
+            with pytest.raises(TypeError, match="values of .* are arrays"):
+                u.ss.selectk(how, 1)
+
+
 def test_ndim(A):
     assert A.ndim == 2
     assert A.ewise_mult(A).ndim == 2
