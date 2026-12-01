@@ -519,6 +519,44 @@ def test_ewise_mult(A):
         A.ewise_mult(B, semiring.plus_times)
 
 
+def test_ewise_mult_replace_into_its_hypersparse_input():
+    """C(mask, replace=True) << C.ewise_mult(B) gives C .* B under the mask, valid.
+
+    GraphBLAS gave the product the hyperlist of the input C and then cleared C for replace,
+    so C was left invalid, with garbage in its hyperlist (SuiteSparse:GraphBLAS 9.3.1
+    through 10.5.3). Each update below did that for some of the sparsities given.
+    """
+    M = Matrix.from_coo([1, 3, 3], [1, 0, 2], True, nrows=4, ncols=3)
+    B = Matrix.from_dense(np.arange(12).reshape(4, 3))
+    updates = {
+        "C * C": lambda X: X.ewise_mult(X, binary.minus),
+        "C * B": lambda X: X.ewise_mult(B, binary.minus),
+        "B * C": lambda X: B.ewise_mult(X, binary.minus),
+    }
+    for (name, update), (sparsity_b, sparsity_m) in itertools.product(
+        updates.items(), [("sparse", "bitmap"), ("hypersparse", "bitmap"), ("sparse", "sparse")]
+    ):
+        for mask in [M.S, M.V, ~M.S]:
+            C = Matrix.from_coo([1, 3], [1, 2], [-2, -3], nrows=4, ncols=3)
+            if suitesparse:
+                C.ss.config["sparsity_control"] = "hypersparse"
+                B.ss.config["sparsity_control"] = sparsity_b
+                M.ss.config["sparsity_control"] = sparsity_m
+            expected = C.dup()
+            expected(mask, replace=True) << update(C.dup())
+            C(mask, replace=True) << update(C)
+            assert C.nvals == expected.nvals, name
+            assert C.isequal(expected), name
+    # The input can also be C transposed
+    M = Matrix.from_coo([0, 1, 1, 1], [1, 0, 1, 2], True, nrows=3, ncols=3)
+    C = Matrix.from_coo([1], [1], [5], nrows=3, ncols=3)
+    if suitesparse:
+        C.ss.config["sparsity_control"] = "hypersparse"
+        M.ss.config["sparsity_control"] = "bitmap"
+    C(M.S, replace=True) << C.ewise_mult(C.T, binary.plus)
+    assert C.isequal(Matrix.from_coo([1], [1], [10], nrows=3, ncols=3))
+
+
 def test_ewise_add(A):
     # Binary, Monoid, and Semiring
     B = Matrix.from_coo([0, 0, 5], [1, 2, 2], [5, 4, 8], nrows=7, ncols=7)
