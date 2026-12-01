@@ -1035,8 +1035,10 @@ def test_ml_dtypes_udt_name_with_numba_says_why(tmp_path):
     """
     with pytest.raises(ValueError, match="UDT of bfloat16: Numba, which .* cannot type it"):
         core.dtypes._string_to_dtype("bfloat16")
-    with pytest.raises(ValueError, match="cannot type it"):
-        core.dtypes._string_to_dtype("c")
+    if np.dtype("c") not in core.dtypes._registry:  # pragma: no branch (another test's S1 UDT)
+        # Once some test registers an S1 UDT, "c" finds it instead
+        with pytest.raises(ValueError, match="cannot type it"):
+            core.dtypes._string_to_dtype("c")
     if not suitesparse:
         return
     # A blob written in a process without Numba: hide it behind a module that fails to import
