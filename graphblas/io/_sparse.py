@@ -1,8 +1,14 @@
+from ..core.dtypes import _ml_dtypes_storage_type
 from ..core.matrix import Matrix
 from ..core.utils import output_type
 from ..core.vector import Vector
 from ..exceptions import GraphblasException
 from ._scipy import from_scipy_sparse, to_scipy_sparse
+
+
+def _dtype(s):
+    """The dtype to store the values of pydata sparse array ``s`` in."""
+    return _ml_dtypes_storage_type(s.dtype) or s.dtype
 
 
 def from_pydata_sparse(s, *, dup_op=None, name=None):
@@ -43,7 +49,7 @@ def from_pydata_sparse(s, *, dup_op=None, name=None):
         # the .asformat('coo') makes it easier to convert dok/gcxs using a single approach
         _s = s.asformat("coo")
         return Vector.from_coo(
-            _s.coords, _s.data, dtype=_s.dtype, size=_s.shape[0], dup_op=dup_op, name=name
+            _s.coords, _s.data, dtype=_dtype(_s), size=_s.shape[0], dup_op=dup_op, name=name
         )
     # handle two-dimensional arrays
     if isinstance(s, sparse.GCXS):
@@ -62,7 +68,7 @@ def from_pydata_sparse(s, *, dup_op=None, name=None):
             _s.data,
             nrows=_s.shape[0],
             ncols=_s.shape[1],
-            dtype=_s.dtype,
+            dtype=_dtype(_s),
             dup_op=dup_op,
             name=name,
         )

@@ -1,6 +1,10 @@
 import itertools
+import os
+import pathlib
 import pickle
 import string
+import subprocess
+import sys
 import warnings
 
 import numpy as np
@@ -13,6 +17,11 @@ from graphblas.core import lib
 from graphblas.core.operator.udt_codegen import _has_jit_set
 from graphblas.core.utils import values_to_numpy_buffer
 from graphblas.dtypes import lookup_dtype
+
+try:
+    import ml_dtypes
+except ImportError:  # optional
+    ml_dtypes = None
 
 suitesparse = gb.backend == "suitesparse"
 
@@ -679,3 +688,384 @@ def test_dir():
     if dtypes._supports_complex:
         must_have.update({"FC32", "FC64"})
     assert set(dir(dtypes)) & must_have == must_have
+
+
+def _ml_dtypes_types():
+    """Every numpy scalar type that ml_dtypes defines (bfloat16, float8_e4m3fn, int4, ...)."""
+    return [
+        typ
+        for name in dir(ml_dtypes)
+        if isinstance(typ := getattr(ml_dtypes, name), type) and issubclass(typ, np.generic)
+    ]
+
+
+@pytest.mark.skipif("not ml_dtypes")
+def test_ml_dtypes_storage_types():
+    """Each ml_dtypes type is stored as the smallest built-in type that represents it."""
+    storage_type = core.dtypes._ml_dtypes_storage_type
+    expected = {
+        "float": dtypes.FP32,
+        "int": dtypes.INT8,
+        "uint": dtypes.UINT8,
+        # The backend without complex types has nowhere to store complex32 or bcomplex32
+        "complex": dtypes.FC32 if dtypes._supports_complex else None,
+    }
+    typs = _ml_dtypes_types()
+    assert ml_dtypes.bfloat16 in typs
+    assert ml_dtypes.int4 in typs
+    for typ in typs:
+        name = typ.__name__
+        if "complex" in name:
+            kind = "complex"
+        elif "int" in name:
+            kind = "uint" if name.startswith("uint") else "int"
+        else:
+            kind = "float"
+        assert storage_type(np.dtype(typ)) is expected[kind], name
+    # numpy's float16 stays a UDT (docs/technical_notes/udt_types.rst)
+    assert storage_type(np.dtype(np.float16)) is None
+    assert storage_type(None) is None
+
+    np_type = core.dtypes._ml_dtypes_np_type
+    bf16 = np.dtype(ml_dtypes.bfloat16)
+    assert np_type(ml_dtypes.bfloat16) == bf16
+    assert np_type(bf16) == bf16
+    assert np_type("bfloat16") == bf16
+    for not_ml in [None, "FP32", dtypes.FP32, np.float32, "float32", int, {"x": int}]:
+        assert np_type(not_ml) is None, not_ml
+
+
+@pytest.mark.skipif("not ml_dtypes")
+@pytest.mark.skipif("not supports_udfs")
+def test_ml_dtypes_complex_without_complex_types(monkeypatch):
+    """Without complex types, complex32 and bcomplex32 are unknown dtypes, as numpy's are.
+
+    That is the suitesparse-vanilla backend, imitated here on either one. They have no
+    built-in type to be stored in, and with Numba they cannot be UDTs either.
+    """
+    monkeypatch.setattr(core.dtypes, "_supports_complex", False)
+    for typ in [ml_dtypes.complex32, ml_dtypes.bcomplex32]:
+        assert core.dtypes._ml_dtypes_storage_type(np.dtype(typ)) is None
+        with pytest.raises(ValueError, match="Unknown dtype") as exc_info:
+            lookup_dtype(typ)
+        assert "stored as" not in str(exc_info.value)
+
+
+def test_dtype_to_string_of_a_dtype_numpy_cannot_name():
+    """A dtype numpy reads back neither by its ``str`` nor by its name still gets a string.
+
+    It is the layout fallback, as before ml_dtypes' names were looked up. numpy's own test
+    dtype ``rational`` is one: its ``str`` is "<V8", and "rational" is no name numpy knows.
+    """
+    rational = pytest.importorskip("numpy._core._rational_tests").rational
+    np_type = np.dtype(rational)
+    expected = repr(core.dtypes._dtype_to_explicit_dict(np_type))
+    assert core.dtypes._dtype_to_string(np_type) == expected
+
+
+@pytest.mark.skipif("not ml_dtypes")
+def test_ml_dtypes_every_value_round_trips():
+    """A Vector stores every value of each ml_dtypes type exactly and returns it unchanged.
+
+    ``from_dense`` stores the values as numpy converts them to the built-in type, and
+    ``to_dense(dtype=...)`` converts them back unchanged: the same bits in the built-in
+    type, NaN payloads aside. The complex types take every value of each half.
+    """
+    for typ in _ml_dtypes_types():
+        with np.errstate(invalid="ignore"):  # numpy warns on a signaling NaN of float16
+            _check_every_value_round_trips(typ)
+
+
+def _check_every_value_round_trips(typ):
+    """Check ``test_ml_dtypes_every_value_round_trips`` for one type."""
+    np_type = np.dtype(typ)
+    storage = core.dtypes._ml_dtypes_storage_type(np_type)
+    if storage is None:
+        return  # complex32 or bcomplex32 where there are no complex types
+    if np_type.itemsize < 4:
+        raw = np.arange(256**np_type.itemsize, dtype=f"u{np_type.itemsize}")
+    else:
+        half = np.arange(2**16, dtype=np.uint16)
+        raw = np.stack([half, half[::-1]], axis=-1).ravel()
+    values = raw.view(np_type)
+    v = gb.Vector.from_dense(values)
+    assert v.dtype == storage, typ
+    expected = values.astype(storage.np_type)
+    stored = v.to_dense()
+    bits = f"u{storage.np_type.itemsize}"
+    assert (stored.view(bits) == expected.view(bits)).all(), typ
+    back = v.to_dense(dtype=typ)
+    assert back.dtype == np_type
+    nan = np.isnan(expected) if expected.dtype.kind in "fc" else np.zeros(expected.size, bool)
+    assert (back.astype(storage.np_type).view(bits) == expected.view(bits))[~nan].all(), typ
+    assert np.isnan(back.astype(storage.np_type))[nan].all(), typ
+
+
+@pytest.mark.skipif("not ml_dtypes")
+@pytest.mark.parametrize("name", ["bfloat16", "float8_e4m3fn", "float8_e5m2", "int4", "uint4"])
+def test_ml_dtypes_values_become_builtin(name):
+    """Arrays, lists and scalars of an ml_dtypes type make objects of the built-in type.
+
+    float8_e5m2 has numpy kind "f" and the others kind "V", so both kinds are covered.
+    """
+    np_type = np.dtype(getattr(ml_dtypes, name))
+    storage = core.dtypes._ml_dtypes_storage_type(np_type)
+    values = np.array([1, 2, 0, 3], np_type)
+    v = gb.Vector.from_dense(values)
+    assert v.dtype == storage
+    assert v.to_dense().tolist() == [1, 2, 0, 3]
+    assert gb.Vector.from_dense(values, missing_value=values[2]).to_coo()[0].tolist() == [0, 1, 3]
+    expected = gb.Vector.from_coo([0, 2], [1, 2], storage)
+    assert gb.Vector.from_coo([0, 2], values[:2]).isequal(expected, check_dtype=True)
+    assert gb.Vector.from_coo([0, 2], list(values[:2])).isequal(expected, check_dtype=True)
+    assert gb.Vector.from_dict({0: values[0], 2: values[1]}).isequal(expected, check_dtype=True)
+    assert gb.Vector.from_coo([0, 2], values[1]).dtype == storage  # one value at each index
+    assert gb.Vector.from_scalar(values[1], 2).dtype == storage
+
+    A = gb.Matrix.from_dense(values.reshape(2, 2), missing_value=0)  # [[1, 2], [0, 3]]
+    expected = gb.Matrix.from_coo([0, 0, 1], [0, 1, 1], [1, 2, 3], storage)
+    assert A.isequal(expected, check_dtype=True)
+    assert gb.Matrix.from_coo([0, 0, 1], [0, 1, 1], values[[0, 1, 3]]).isequal(
+        expected, check_dtype=True
+    )
+    assert gb.Matrix.from_csr([0, 2, 3], [0, 1, 1], values[[0, 1, 3]]).isequal(
+        expected, check_dtype=True
+    )
+    # Extra dimensions infer an array UDT, as for values of the built-in type
+    array, dtype = values_to_numpy_buffer(values.reshape(2, 2), subarray_after=1)
+    assert array.dtype == storage.np_type
+    assert dtype.np_type == np.dtype((storage.np_type, (2,)))
+
+    s = gb.Scalar.from_value(values[1])
+    assert s.dtype == storage
+    assert s.value == 2
+    w = gb.Vector.from_coo([0, 1], [5, 6], storage)
+    w[0] = values[3]
+    assert w[0].new().value == 3
+    assert (
+        (w + values[1]).new().isequal(gb.Vector.from_coo([0, 1], [5, 8], storage), check_dtype=True)
+    )
+
+
+@pytest.mark.skipif("not ml_dtypes")
+@pytest.mark.skipif("not suitesparse")
+def test_ml_dtypes_ss_import():
+    """``ss.import_*`` stores ml_dtypes values as the built-in type and leaves the array alone.
+
+    With ``take_ownership=True``, GraphBLAS takes the converted copy, not the caller's array.
+    """
+    bf16 = np.dtype(ml_dtypes.bfloat16)
+    v = gb.Vector.ss.import_full(np.array([1.5, -2, 0], bf16))
+    assert v.dtype == dtypes.FP32
+    assert v.to_dense().tolist() == [1.5, -2, 0]
+    values = np.array([1.5, -2, 3], bf16)
+    A = gb.Matrix.ss.import_csr(
+        nrows=2,
+        ncols=2,
+        indptr=[0, 1, 3],
+        col_indices=[0, 0, 1],
+        values=values,
+        take_ownership=True,
+    )
+    assert A.dtype == dtypes.FP32
+    assert A.to_coo()[2].tolist() == [1.5, -2, 3]
+    assert values.flags.owndata
+    assert values.flags.writeable
+    assert values.astype(np.float32).tolist() == [1.5, -2, 3]
+    B = gb.Matrix.ss.import_fullc(np.array([[1, 2], [3, 4]], bf16))
+    assert B.dtype == dtypes.FP32
+    assert B.to_dense().tolist() == [[1, 2], [3, 4]]
+
+
+@pytest.mark.skipif("not ml_dtypes")
+def test_ml_dtypes_export():
+    """``dtype=`` an ml_dtypes type converts the values at the end, as numpy's astype does."""
+    bf16 = np.dtype(ml_dtypes.bfloat16)
+    values = np.array([1.1, 2.5, -3.3, 1e-40])  # all but 2.5 round as bfloat16
+
+    def check(method, *args, **kwargs):
+        """``method(..., dtype=bf16)`` returns the values ``method(...)`` returns, as bfloat16."""
+        plain = method(*args, **kwargs)
+        converted = method(*args, dtype=bf16, **kwargs)
+        plain = plain if isinstance(plain, np.ndarray) else plain[-1]
+        converted = converted if isinstance(converted, np.ndarray) else converted[-1]
+        assert converted.dtype == bf16
+        assert converted.shape == plain.shape
+        assert (converted.view(np.uint16) == plain.astype(bf16).view(np.uint16)).all()
+
+    v = gb.Vector.from_coo([0, 2, 3, 4], values, size=5)  # FP64
+    converted = v.to_coo(dtype=ml_dtypes.bfloat16)[1]
+    assert (converted.view(np.uint16) == values.astype(bf16).view(np.uint16)).all()
+    check(v.to_coo)
+    check(v.to_dense, fill_value=0)
+    assert v.to_dense(fill_value=7, dtype=bf16)[1] == 7
+    check(gb.Vector.from_dense(values).to_dense)
+    check(gb.Vector.from_scalar(1.1, 3).to_dense)  # iso
+    if suitesparse:
+        check(v.ss.head, 2)  # fewer than nvals
+        check(v.ss.head, 9)
+
+    A = gb.Matrix.from_coo([0, 0, 1, 1], [0, 1, 0, 1], values)  # full, FP64
+    for method in [A.to_coo, A.to_edgelist, A.to_csr, A.to_csc, A.to_dcsr, A.to_dcsc]:
+        check(method)
+    check(A.to_dense)
+    check(A.T.to_coo)
+    check(A.T.to_dense)
+    del A[0, 1]
+    check(A.to_dense, fill_value=0)
+    if suitesparse:
+        check(A.ss.head, 2)
+
+    i8 = gb.Vector.from_coo([0, 1], [-8, 7], dtypes.INT8)
+    int4 = i8.to_coo(dtype=ml_dtypes.int4)[1]
+    assert int4.dtype == np.dtype(ml_dtypes.int4)
+    assert int4.tolist() == [-8, 7]
+
+
+@pytest.mark.skipif("not ml_dtypes")
+def test_ml_dtypes_are_not_graphblas_types():
+    """An ml_dtypes type cannot be an object's dtype, and the error says what to do instead."""
+    with pytest.raises(
+        ValueError, match="GraphBLAS has no bfloat16 type. Values of it are stored as FP32"
+    ):
+        gb.Vector(ml_dtypes.bfloat16, 3)
+    with pytest.raises(ValueError, match="GraphBLAS has no int4 type. .* as INT8"):
+        gb.Vector.from_coo([0], [1], dtype=ml_dtypes.int4)
+    with pytest.raises(ValueError, match=r"to_dense\(dtype=bfloat16\) or to_coo"):
+        gb.Vector.from_coo([0], [1.5]).apply(gb.unary.identity).new(dtype="bfloat16")
+
+
+@pytest.mark.skipif("not ml_dtypes")
+def test_ml_dtypes_lookup_finds_a_registered_udt(monkeypatch):
+    """``lookup_dtype`` gives the UDT registered for an ml_dtypes type, by class or name.
+
+    Only ``register_anonymous`` without Numba makes one, so a stand-in takes its place
+    in the registry here.
+    """
+    typ = ml_dtypes.float8_e4m3b11fnuz
+    stand_in = object()
+    monkeypatch.setitem(core.dtypes._registry, np.dtype(typ), stand_in)
+    assert lookup_dtype(typ) is stand_in
+    assert lookup_dtype("float8_e4m3b11fnuz") is stand_in
+
+
+@pytest.mark.skipif("not ml_dtypes")
+@pytest.mark.skipif("supports_udfs")
+def test_ml_dtypes_registered_as_udt_without_numba():
+    """Without Numba, ``register_anonymous`` makes an ml_dtypes type an opaque UDT.
+
+    ``lookup_dtype`` then finds that UDT by the type's name or class too, and an
+    element stored in it keeps its bytes. Values of the type with no ``dtype=`` still
+    make objects of the built-in type. This test registers a type no other test looks
+    up, since a UDT stays registered.
+    """
+    typ = ml_dtypes.float8_e4m3fnuz
+    udt = dtypes.register_anonymous(np.dtype(typ), "_MlFloat8e4m3fnuz")
+    assert lookup_dtype(typ) is udt
+    assert lookup_dtype("float8_e4m3fnuz") is udt
+    values = np.array([1, 2], typ)
+    assert gb.Vector.from_dense(values).dtype == dtypes.FP32
+    v = gb.Vector(typ, 2)
+    assert v.dtype is udt
+    v[0] = values[0]
+    v[1] = values[1]
+    assert (v.to_coo()[1].view(np.uint8) == values.view(np.uint8)).all()
+
+
+@pytest.mark.skipif("not ml_dtypes")
+def test_ml_dtypes_udt_string_names_the_type():
+    """A UDT of an ml_dtypes type is stored and serialized by the type's name.
+
+    Its numpy ``str`` is a void type ("<V1" for float8_e3m4), which would read back as V1,
+    or one numpy cannot read: "<f1" for float8_e5m2 and "<W4" for complex32.
+    """
+    np_type = np.dtype(ml_dtypes.float8_e3m4)
+    assert np_type.str == "<V1"
+    assert core.dtypes._dtype_to_string(np_type) == "float8_e3m4"
+    for typ in _ml_dtypes_types():
+        name = core.dtypes._dtype_to_string(np.dtype(typ))
+        assert name == typ.__name__
+        assert np.dtype(name) == np.dtype(typ)
+
+
+@pytest.mark.skipif("not ml_dtypes")
+@pytest.mark.skipif("supports_udfs")
+@pytest.mark.skipif("not suitesparse")
+def test_ml_dtypes_udt_serializes_without_numba():
+    """A Vector of an ml_dtypes UDT deserializes with that UDT, as pickle keeps it.
+
+    This test registers a type no other test looks up, since a UDT stays registered.
+    """
+    typ = ml_dtypes.float8_e3m4
+    udt = dtypes.register_anonymous(np.dtype(typ), "_MlFloat8e3m4")
+    assert core.dtypes._string_to_dtype(core.dtypes._dtype_to_string(udt)) is udt
+    values = np.array([1.5, -2], typ)
+    v = gb.Vector(udt, 3)
+    v[0] = values[0]
+    v[2] = values[1]
+    w = gb.Vector.ss.deserialize(v.ss.serialize())
+    assert w.dtype is udt
+    assert w.to_coo()[0].tolist() == [0, 2]
+    assert (w.to_coo()[1].view(np.uint8) == values.view(np.uint8)).all()
+
+
+_ML_BLOB_SCRIPT = """
+import sys
+import numpy as np
+import ml_dtypes
+import graphblas as gb
+
+udt = gb.dtypes.register_anonymous(np.dtype(ml_dtypes.bfloat16), "_MlBlobBfloat16")
+v = gb.Vector(udt, 2)
+v[0] = np.array(1.5, ml_dtypes.bfloat16)
+with open(sys.argv[1], "wb") as f:
+    f.write(v.ss.serialize().tobytes())
+"""
+
+
+@pytest.mark.skipif("not ml_dtypes")
+@pytest.mark.skipif("not supports_udfs")
+def test_ml_dtypes_udt_name_with_numba_says_why(tmp_path):
+    """With Numba, the name of an ml_dtypes type gives ValueError: Numba cannot type it.
+
+    That is also the error for a Vector of such a UDT, serialized without Numba, where
+    Numba's NumbaNotImplementedError came out before. A C name numpy reads as a type Numba
+    cannot type ("c", numpy's S1) gives ValueError too, which ``_resolve_serialized_dtype``
+    catches to fall back on the blob's ``GrB_NAME``.
+    """
+    with pytest.raises(ValueError, match="UDT of bfloat16: Numba, which .* cannot type it"):
+        core.dtypes._string_to_dtype("bfloat16")
+    if np.dtype("c") not in core.dtypes._registry:  # pragma: no branch (another test's S1 UDT)
+        # Once some test registers an S1 UDT, "c" finds it instead
+        with pytest.raises(ValueError, match="cannot type it"):
+            core.dtypes._string_to_dtype("c")
+    if not suitesparse:
+        return
+    # A blob written in a process without Numba: hide it behind a module that fails to import
+    blocker = tmp_path / "numba"
+    blocker.mkdir()
+    (blocker / "__init__.py").write_text('raise ModuleNotFoundError("numba blocked")\n')
+    package_root = pathlib.Path(gb.__file__).resolve().parents[1]
+    paths = [str(tmp_path), str(package_root), os.environ.get("PYTHONPATH")]
+    blob = tmp_path / "bfloat16.blob"
+    subprocess.run(
+        [sys.executable, "-c", _ML_BLOB_SCRIPT, str(blob)],
+        check=True,
+        timeout=120,
+        env=dict(os.environ, PYTHONPATH=os.pathsep.join(filter(None, paths))),
+    )
+    data = np.frombuffer(blob.read_bytes(), np.uint8)
+    with pytest.raises(ValueError, match="UDT of bfloat16: Numba"):
+        gb.Vector.ss.deserialize(data)
+
+
+def test_lookup_dtype_old_alias_when_warnings_are_errors():
+    """A numpy alias that warns, such as "a4", gets lookup_dtype's ValueError under -W error.
+
+    The check for an ml_dtypes type calls ``np.dtype`` first, and must not let the
+    DeprecationWarning out in place of that error.
+    """
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        with pytest.raises(ValueError, match="Unknown dtype"):
+            lookup_dtype("a4")

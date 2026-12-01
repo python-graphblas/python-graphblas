@@ -9,7 +9,7 @@ from ..exceptions import DimensionMismatch, GrB_NO_VALUE, NoValue, check_status,
 from . import _supports_udfs, automethods, ffi, lib, utils
 from .base import BaseExpression, BaseType, _is_recording, call
 from .descriptor import lookup as descriptor_lookup
-from .dtypes import _raise_dtype_or_arraylike, _supports_complex
+from .dtypes import _ml_dtypes_np_type, _raise_dtype_or_arraylike, _supports_complex
 from .expr import _ALL_INDICES, AmbiguousAssignOrExtract, IndexerResolver, InfixExprBase, Updater
 from .literals import _literal_operand, _literal_store_dtype, _weak_builtin_literal_dtype
 from .mask import Mask, StructuralMask, ValueMask, _check_mask
@@ -1061,6 +1061,8 @@ class Vector(BaseType):
                 return normalize_values(self, info["values"], dtype, (self._size,), info["is_iso"])
             return self.to_coo(dtype, indices=False)[1]
 
+        if (np_type := _ml_dtypes_np_type(dtype)) is not None:
+            return self.to_dense(fill_value, **opts).astype(np_type)  # no GraphBLAS type for it
         if dtype is None and not self.dtype._is_udt:
             # dtype of fill_value can upcast the dtype
             if type(fill_value) is not Scalar:

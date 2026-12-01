@@ -17,7 +17,7 @@ from ..exceptions import (
 from . import _supports_udfs, automethods, ffi, lib, utils
 from .base import BaseExpression, BaseType, _is_recording, call
 from .descriptor import lookup as descriptor_lookup
-from .dtypes import _raise_dtype_or_arraylike
+from .dtypes import _ml_dtypes_np_type, _raise_dtype_or_arraylike
 from .expr import _ALL_INDICES, AmbiguousAssignOrExtract, IndexerResolver, InfixExprBase, Updater
 from .literals import _literal_operand, _literal_store_dtype, _weak_builtin_literal_dtype
 from .mask import Mask, StructuralMask, ValueMask, _check_mask
@@ -1691,6 +1691,8 @@ class Matrix(BaseType):
             values = self.to_csr(dtype, sort=True)[2]
             return values.reshape(self._nrows, self._ncols, *values.shape[1:])
 
+        if (np_type := _ml_dtypes_np_type(dtype)) is not None:
+            return self.to_dense(fill_value, **opts).astype(np_type)  # no GraphBLAS type for it
         if dtype is None and not self.dtype._is_udt:
             # dtype of fill_value can upcast the dtype
             if type(fill_value) is not Scalar:

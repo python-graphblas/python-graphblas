@@ -554,6 +554,17 @@ def lookup_dtype(key, value=None):
     # np.dtype(x) accepts some weird values; we may want to guard against some
     if key is None:
         raise TypeError("Bad dtype: None.  A valid dtype must be provided.")
+    if (np_type := _ml_dtypes_np_type(key)) is not None:
+        if np_type in _registry:  # a UDT the user registered (``register_anonymous``)
+            return _registry[np_type]
+        if (storage := _ml_dtypes_storage_type(np_type)) is not None:
+            # Not registered as a UDT, as other numpy dtypes are: no operator or cast would
+            # take it, and Numba cannot type it. Values of it convert to ``storage`` instead.
+            raise ValueError(
+                f"Unknown dtype: GraphBLAS has no {np_type} type. Values of it are stored "
+                f"as {storage}, which represents each exactly, and to_dense(dtype={np_type}) "
+                f"or to_coo(dtype={np_type}) converts them back"
+            )
     try:
         # Auto-register!
         return register_anonymous(key)
@@ -586,6 +597,48 @@ def _raise_dtype_or_arraylike(cls_name, dtype, exc):
             f"{cls_name}.from_dense(...)."
         ) from exc
     raise exc
+
+
+def _ml_dtypes_np_type(dtype):
+    """``np.dtype(dtype)`` if it is one of ml_dtypes' types, such as bfloat16, else ``None``.
+
+    This does not import ml_dtypes: a user who has one of its types has imported it.
+    ``dtype`` may also be a type that names one, as ``jax.numpy.bfloat16`` does.
+    """
+    # Skip a list, tuple or dict, which describes a record or an array: numpy warns about
+    # some old forms of those, and register_anonymous converts the spec too, so it would
+    # warn twice
+    if dtype is None or type(dtype) is DataType or isinstance(dtype, (list, tuple, dict)):
+        return None
+    try:
+        np_type = np.dtype(dtype)
+    except Exception:
+        # Not a dtype (TypeError or ValueError), or an old numpy alias such as "a4" whose
+        # DeprecationWarning is an error: lookup_dtype then raises as it does for others
+        return None
+    return np_type if np_type.type.__module__ == "ml_dtypes" else None
+
+
+def _ml_dtypes_storage_type(np_type):
+    """The built-in type that stores values of ``np_type``, if ml_dtypes defines it, else ``None``.
+
+    GraphBLAS has no type for bfloat16, float8_e4m3fn, int4 and ml_dtypes' other
+    types, so their values are stored in the smallest built-in type numpy casts
+    them to safely, which represents each exactly: FP32 for the floats, INT8 or
+    UINT8 for the integers, and FC32 for complex32 and bcomplex32.
+    """
+    if not isinstance(np_type, np.dtype) or np_type.type.__module__ != "ml_dtypes":
+        return None
+    # Smallest first, and an unsigned type before a signed one of its size
+    candidates = [UINT8, INT8, UINT16, INT16, UINT32, INT32, UINT64, INT64, FP32, FP64]
+    if _supports_complex:
+        candidates.extend([FC32, FC64])
+    for dtype in candidates:
+        if np.can_cast(np_type, dtype.np_type, "safe"):
+            return dtype
+    # Only without complex types (suitesparse-vanilla), for complex32 and bcomplex32, whose
+    # values then get "Unknown dtype" as before
+    return None
 
 
 def unify(type1, type2, *, is_left_scalar=False, is_right_scalar=False):
@@ -738,8 +791,19 @@ def _dtype_to_string(dtype):
             return s
     except Exception:
         pass
-    if np.dtype(np_type.str) == np_type:
-        return repr(np_type.str)
+    try:
+        if np.dtype(np_type.str) == np_type:
+            return repr(np_type.str)
+    except TypeError:
+        pass  # numpy cannot read every ``str`` it writes: "<f1" for float8_e5m2, say
+    # A type numpy knows by a name of its own, such as ml_dtypes' bfloat16, whose ``str``
+    # is "<V2": ``_string_to_dtype`` looks the name up
+    if np_type.names is None and np_type.subdtype is None:
+        try:
+            if np.dtype(s) == np_type:  # pragma: no branch (safety)
+                return s
+        except Exception:
+            pass
     # Some nested dtypes (e.g. ``align=True`` outer + ``packed`` inner) don't
     # round-trip via ``str(np_type)`` because numpy's reconstruction enforces
     # the outer's alignment on the inner. Fall back to an explicit per-field
@@ -793,5 +857,19 @@ def _string_to_dtype(s):
         return lookup_dtype(s)
     except Exception:
         pass
+    if s.isidentifier():
+        # A name numpy knows (``_dtype_to_string``). ``lookup_dtype`` makes no UDT of an
+        # ml_dtypes type, but a serialized object of one has that UDT, so register it.
+        np_type = np.dtype(s)
+        try:
+            return register_anonymous(np_type)
+        except (ValueError, TypeError):
+            raise
+        except Exception as exc:  # Numba's NumbaNotImplementedError, for bfloat16 and such
+            # A ValueError, which ``_resolve_serialized_dtype`` expects of a name it cannot use
+            raise ValueError(
+                f"Unable to make a UDT of {np_type}: Numba, which python-graphblas uses for "
+                "UDTs, cannot type it"
+            ) from exc
     np_type = np.dtype(literal_eval(s))
     return lookup_dtype(np_type)

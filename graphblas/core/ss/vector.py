@@ -10,6 +10,7 @@ from ...dtypes import _INDEX, INT64, UINT64, lookup_dtype
 from ...exceptions import InvalidValue, _error_code_lookup, check_status, check_status_carg
 from .. import NULL, ffi, lib
 from ..base import call
+from ..dtypes import _ml_dtypes_np_type
 from ..operator import get_typed_op
 from ..utils import (
     _CArray,
@@ -39,12 +40,10 @@ def head(vector, n=10, dtype=None, *, sort=False):
         return vector.to_coo(dtype, sort=sort)
     if sort:
         vector.wait()
-    if dtype is None:
-        dtype = vector.dtype
-    else:
-        dtype = lookup_dtype(dtype)
+    if (np_type := _ml_dtypes_np_type(dtype)) is None:
+        np_type = (vector.dtype if dtype is None else lookup_dtype(dtype)).np_type
     indices, vals = zip(*itertools.islice(vector.ss.iteritems(), n), strict=True)
-    return np.array(indices, np.uint64), np.array(vals, dtype.np_type)
+    return np.array(indices, np.uint64), np.array(vals, np_type)
 
 
 class VectorConfig(BaseConfig):
