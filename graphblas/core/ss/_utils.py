@@ -74,6 +74,19 @@ def _resolve_serialized_dtype(data_obj, data_nbytes, obj_kind):
     return _string_to_dtype(ffi.string(dtype_char).decode())
 
 
+def _check_orderable(dtype, how):
+    """Raise if ``how`` ("smallest" or "largest") needs to order values of ``dtype`` that have none.
+
+    The values of a UDT made from a numpy subarray dtype are arrays, and numpy sorts the
+    numbers inside each one, not the values against each other.
+    """
+    if dtype.np_type.subdtype is not None:
+        raise TypeError(
+            f'how="{how}" needs values that can be ordered, '
+            f"but the values of {dtype.name} are arrays"
+        )
+
+
 def _jit_c_source(name, funcname, jit_c_definition, types=()):
     """Return the C name and definition to give SuiteSparse for an op registered from C.
 

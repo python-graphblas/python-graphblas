@@ -22,7 +22,13 @@ from ..utils import (
     values_to_numpy_buffer,
     wrapdoc,
 )
-from ._utils import _pack_securely, _resolve_serialized_dtype, _unclaim_taken, njit
+from ._utils import (
+    _check_orderable,
+    _pack_securely,
+    _resolve_serialized_dtype,
+    _unclaim_taken,
+    njit,
+)
 from .config import BaseConfig
 from .descriptor import get_descriptor
 
@@ -1488,6 +1494,8 @@ class ss:
         how = how.lower()
         if k < 0:
             raise ValueError("negative k is not allowed")
+        if how in {"largest", "smallest"}:
+            _check_orderable(self._parent.dtype, how)
         do_sort = how in {"first", "last"}
         info = self._parent.ss.export("sparse", sort=do_sort)
         if how == "random":
@@ -1536,6 +1544,7 @@ class ss:
         asindex : bool, default False
             Return the index of the value when True.  If there are ties for
             "smallest" and "largest", then any valid index may be returned.
+            The indices are UINT64.
         size : int, optional
             The size of the returned Vector.  If not specified, then the Vector
             will be "compacted" to the smallest size that doesn't lose values.
@@ -1548,6 +1557,8 @@ class ss:
             raise ValueError(
                 '`how` argument must be one of: "first", "last", "smallest", "largest", "random"'
             )
+        if how in {"smallest", "largest"}:
+            _check_orderable(self._parent.dtype, how)
         if size is None and self._parent._nvals == 0 or size == 0:
             if asindex:
                 return gb.Vector(UINT64, size=0, name=name)
@@ -1617,6 +1628,9 @@ class ss:
             sorted_index=True,
             size=size,
         )
+        if asindex:
+            # The export's info names the dtype of a UDT, which the indices are not
+            newinfo["dtype"] = UINT64
         return self.import_sparse(
             **newinfo,
             take_ownership=True,
