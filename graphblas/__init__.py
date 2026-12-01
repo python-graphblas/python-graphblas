@@ -81,9 +81,9 @@ del get_config
 # special-attribute access, so it never triggers initialization.
 backend = None
 _init_params = None
-# Serializes initialization. Held only around C calls and assignments, never around an
-# import: a thread inside an import that reads ``core.lib`` waits here, and a thread
-# holding this lock while it waits for that import would never be woken.
+# Serializes initialization. Held only around C calls, assignments and imports that cannot
+# wait for a graphblas module: a thread inside an import that reads ``core.lib`` waits
+# here, and a thread holding this lock while it waits for that import would never be woken.
 _init_lock = _threading.RLock()
 _initializing = False  # True while the thread that holds _init_lock initializes
 _SPECIAL_ATTRS = {

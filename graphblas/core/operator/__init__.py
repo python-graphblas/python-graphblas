@@ -26,8 +26,9 @@ from .agg import Aggregator  # isort:skip
 def _publish_namespaces():
     """Make the operator namespaces attributes of graphblas, now that they are filled.
 
-    Until here graphblas._load keeps them off, so that other threads go through its
-    __getattr__ and wait for this import instead of reading a namespace half filled.
+    Until here graphblas._Module.__setattr__ keeps them off, so that other threads go
+    through graphblas.__getattr__ and wait for this import instead of reading a namespace
+    half filled.
     """
     import sys
 

@@ -235,11 +235,10 @@ def test_threads_first_use():
     of graphblas.core.operator has filled it, and _DeadlockError from two threads entering
     that import cycle through different modules.
     """
-    import os
-    import subprocess
-    import sys
-
-    env = dict(os.environ, PYTHONPATH=str(pathlib.Path(gb.__file__).parents[1]))
+    path = [str(pathlib.Path(gb.__file__).parents[1])]
+    if os.environ.get("PYTHONPATH"):
+        path.append(os.environ["PYTHONPATH"])
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join(path))
     for _ in range(3):
         result = subprocess.run(
             [sys.executable, "-c", _FIRST_USE_SCRIPT],
