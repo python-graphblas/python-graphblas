@@ -271,31 +271,35 @@ def check_values_size(values, dtype, count, is_iso, *, indptr=None, indices=None
         raise ValueError(f"values must have {count} or more elements of dtype {dtype}, not {have}")
 
 
-def _cast_as_graphblas(values, np_type):
-    """Return ``values.astype(np_type)``, but cast as GraphBLAS casts where numpy differs.
+def _export_source(self, dtype):
+    """Return ``(obj, dtype, owned)``: what to export ``self``'s values as ``dtype`` from.
 
-    From a float to an integer type, GraphBLAS makes NaN 0 and saturates a value out of
-    the type's range, where numpy's cast is platform-dependent and warns: on arm64, numpy
-    casts 300.0 to INT8 as 44, where GraphBLAS gives 127. A complex number casts to a
-    real type by its real part, as in numpy, but without numpy's ``ComplexWarning``, and
-    a float too large for FP32 becomes infinite without numpy's overflow warning.
+    Between built-in types GraphBLAS casts, as ``dup(dtype)`` and every operation cast:
+    ``obj`` is ``self.dup(dtype)``, which the export owns (``owned``), and ``dtype`` is
+    None, so ``normalize_values`` leaves the values as they are. numpy's ``astype`` differs
+    from a float to an integer type: GraphBLAS saturates and makes NaN 0, where numpy's
+    cast is platform-dependent and warns. ``ss.export`` dups an object it does not own
+    anyway, so the dup costs no extra copy there. With a UDT on either side, ``obj`` is
+    ``self``, and ``normalize_values`` casts with numpy.
     """
-    if values.dtype.kind == "c" and np_type.kind in "fiu":
-        values = values.real
-    if values.dtype.kind != "f" or np_type.kind not in "iu":
-        # FP64 to FP32 makes a value beyond FP32's range infinite, as in C
-        with np.errstate(over="ignore"):
-            return values.astype(np_type)  # copies
-    # GraphBLAS compares in double with the type's ends: ``x >= (double) INT64_MAX``,
-    # which is 2**63. A float32 array compares with them as float32, which gives the
-    # same result, since no float32 lies between an end and its rounded value.
-    info = np.iinfo(np_type)
-    high = values >= float(info.max)
-    low = values <= float(info.min)
-    rv = np.where(np.isnan(values) | high | low, 0, values).astype(np_type)
-    rv[high] = info.max
-    rv[low] = info.min
-    return rv
+    if dtype is not None:
+        dtype = lookup_dtype(dtype)
+        if dtype != self.dtype and not dtype._is_udt and not self.dtype._is_udt:
+            return self.dup(dtype, name="export_cast"), None, True
+    return self, dtype, False
+
+
+def _extract_type(self, dtype):
+    """Return the type to extract ``self``'s values in, and the dtype left to cast them to.
+
+    ``GrB_*_extractTuples`` casts as GraphBLAS casts, so between built-in types the values
+    are extracted in ``dtype`` itself (see ``_export_source``).
+    """
+    if dtype is not None:
+        dtype = lookup_dtype(dtype)
+        if dtype != self.dtype and not dtype._is_udt and not self.dtype._is_udt:
+            return dtype, None
+    return self.dtype, dtype
 
 
 def normalize_values(self, values, dtype, shape=None, is_iso=False):
@@ -303,7 +307,7 @@ def normalize_values(self, values, dtype, shape=None, is_iso=False):
     if dtype is not None:
         dtype = lookup_dtype(dtype)
         if dtype != self.dtype:
-            values = _cast_as_graphblas(values, dtype.np_type)
+            values = values.astype(dtype.np_type)  # copies
     else:
         dtype = self.dtype
     if is_iso:
