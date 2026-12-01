@@ -104,6 +104,13 @@ def _m_mult_v(updater, left, right, op):
 def _m_union_m(updater, left, right, left_default, right_default, op):
     mask = updater.kwargs.get("mask")
     opts = updater.opts
+    if op.parent is binary.pair:
+        # pair ignores its operands, so the union is 1 wherever either has an entry. The
+        # copies below would cast a UDT operand into the op's type, which GraphBLAS refuses.
+        new_left = left.apply(op, right=1).new(mask=mask, **opts)
+        new_right = right.apply(op, right=1).new(mask=mask, **opts)
+        updater << op(new_left | new_right)
+        return
     new_left = left.dup(op.type, clear=True)
     new_left(mask=mask, **opts) << binary.second(right, left_default)
     new_left(mask=mask, **opts) << binary.first(left | new_left)

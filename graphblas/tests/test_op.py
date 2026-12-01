@@ -6514,6 +6514,47 @@ def test_udt_numba_error_summary_is_never_empty():
         binary.plus[arr_rec]
 
 
+def test_pair_on_a_udt_is_its_int64_op():
+    """``binary.pair`` indexed with a UDT is ``binary.pair[INT64]``, with Numba or without.
+
+    It ignores its operands, so it needs no Numba. Indexed with one UDT it is typed as with
+    two, and so is a semiring made with it. Fails if ``binary.pair[udt]`` needs Numba.
+    """
+    R = dtypes.register_anonymous(np.dtype([("pair_x", np.int64), ("pair_y", np.float64)]))
+    assert binary.pair[R] is binary.pair[R, R] is binary.pair[INT64]
+    assert R in binary.pair
+    assert semiring.any_pair[R] is semiring.any_pair[INT64]
+    assert semiring.plus_pair[R] is semiring.plus_pair[R, R] is semiring.plus_pair[INT64]
+    # Not from_coo, which on the vanilla backend needs Numba for its dup_op
+    values = np.array([(1, 2.0), (3, 4.0)], dtype=R.np_type)
+    v = Vector(R, size=2)
+    v[0] = values[0]
+    v[1] = values[1]
+    assert v.ewise_mult(v, binary.pair[R]).new().isequal(Vector.from_coo([0, 1], [1, 1]))
+    A = Matrix.from_dense(values[None, :], dtype=R)
+    B = Matrix.from_dense(values[:, None], dtype=R)
+    assert A.mxm(B, semiring.plus_pair[R]).new().isequal(Matrix.from_coo([0], [0], [2]))
+    assert semiring.lor_pair[R] is semiring.lor_pair[R, R]
+    assert A.mxm(B, semiring.lor_pair[R]).new().isequal(Matrix.from_coo([0], [0], [True]))
+    # A type the semiring's monoid lacks is typed the same way
+    assert semiring.plus_pair[BOOL] is semiring.plus_pair[INT64]
+    # ewise_union, which the vanilla backend computes from other operations
+    w = Vector(R, size=3)
+    w[1] = values[0]
+    w[2] = values[1]
+    expected = Vector.from_coo([0, 1, 2], [1, 1, 1])
+    for pair in [binary.pair, binary.pair[R]]:
+        assert v.ewise_union(w[:2].new(), pair, 0, 0).new().isequal(expected[:2].new())
+    u = Vector(R, size=3)
+    u[0] = values[0]
+    assert u.ewise_union(w, binary.pair[R], 0, 0).new().isequal(expected)
+    C = Matrix(R, nrows=1, ncols=2)
+    C[0, 1] = values[0]
+    assert (
+        C.ewise_union(A, binary.pair, 0, 0).new().isequal(Matrix.from_coo([0, 0], [0, 1], [1, 1]))
+    )
+
+
 @pytest.mark.skipif("not supports_udfs")
 def test_udt_pair_is_never_unified():
     """Two different UDTs reach the op as they are, never unified to one type.

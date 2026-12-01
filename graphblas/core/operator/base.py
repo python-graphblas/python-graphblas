@@ -363,8 +363,16 @@ class OpBase:
                     raise KeyError(f"{self.name} does not work with {type_}")
             else:
                 return self._typed_ops[type_]
-        # This is a UDT or is able to operate on UDTs such as `first` and `any`
+        # A UDT, or a type the op lacks when it works on UDTs, such as `first` and `any`
         dtype = lookup_dtype(type_)
+        if (
+            self._custom_dtype is not None
+            and (rv := self._custom_dtype(self, dtype, dtype)) is not None
+        ):
+            # As ``op[dtype, dtype]`` is typed (``get_typed_op``): ``pair`` on a UDT is
+            # ``pair[INT64]``, which needs no Numba, and so is a pair semiring on a UDT or
+            # on a type its monoid lacks (``plus_pair[BOOL]`` is ``plus_pair[INT64]``)
+            return rv
         return self._compile_udt(dtype, dtype)
 
     def _add(self, op, *, is_jit=False):
