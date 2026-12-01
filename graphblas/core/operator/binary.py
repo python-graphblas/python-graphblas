@@ -545,7 +545,8 @@ def _make_mixed_sign_comparison(op, dtype, dtype2):
             f"void {c_name} ({z_c_type} *z, const {dtype.c_type} *x, "
             f"const {dtype2.c_type} *y) {{ (*z) = ({z_c_type}) ({c_expr}) ; }}"
         )
-        if _set_jit_c_strings(
+        # The name, at most 20 characters, is far under SuiteSparse's limit, so it is taken
+        if _set_jit_c_strings(  # pragma: no branch (safety)
             rv.gb_obj, c_name, c_defn, lib.GrB_BinaryOp_set_String, enable_jit=False
         ):
             rv._jit_c_info = (c_name, c_defn)
