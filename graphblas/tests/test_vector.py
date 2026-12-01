@@ -233,6 +233,26 @@ def test_from_coo_scalar_dup_op_udt():
         Vector.from_coo([0, 1, 1], 7, dup_op=op)
 
 
+def test_from_coo_scalar_dup_op_udt_message():
+    # For a UDT, the message suggests any, first and second, the ops that take every UDT
+    # when UDFs are available; without UDFs no built-in op takes one, so it suggests None
+    from graphblas.core.operator import get_typed_op
+    from graphblas.core.operator.utils import _ops_that_keep_a_value
+
+    rec = dtypes.register_anonymous(np.dtype([("dm_a", np.int64), ("dm_b", np.float64)]))
+    for name in ["any", "first", "second"]:
+        if supports_udfs:
+            get_typed_op(getattr(binary, name), rec, kind="binary")
+        else:
+            with pytest.raises(KeyError, match="does not work with"):
+                get_typed_op(getattr(binary, name), rec, kind="binary")
+    assert _ops_that_keep_a_value(rec) == (["any", "first", "second"] if supports_udfs else [])
+    if supports_udfs:
+        value = np.zeros(1, rec.np_type)[0]
+        with pytest.raises(ValueError, match="Use None or one of any, first or second for"):
+            Vector.from_coo([0, 1, 1], value, rec, dup_op=binary.pair)
+
+
 @pytest.mark.parametrize(("dup_op", "dtype"), _SCALAR_DUP_OPS_THAT_CHANGE)
 def test_from_coo_scalar_dup_op_that_changes_the_value(dup_op, dtype):
     with pytest.raises(ValueError, match="would change the value given"):
