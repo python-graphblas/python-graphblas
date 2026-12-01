@@ -3066,6 +3066,24 @@ def test_normalize_chunks():
 
 
 @pytest.mark.skipif("not suitesparse")
+def test_ss_split_edge_chunks():
+    # A chunk size of 0 is refused with a ValueError, and a 0-length axis splits into one
+    # 0-length tile, as with None or an explicit [0]
+    A = Matrix.from_coo([0], [1], [1], nrows=2, ncols=3)
+    for chunks in [0, (0, 3), (2, 0)]:
+        with pytest.raises(ValueError, match="greater than 0"):
+            A.ss.split(chunks)
+    for nrows, ncols in [(0, 3), (2, 0), (0, 0)]:
+        B = Matrix(int, nrows, ncols)
+        expected = B.ss.split([[1] * nrows or [0], [1] * ncols or [0]])
+        tiles = B.ss.split(1)
+        assert [[t.shape for t in row] for row in tiles] == [
+            [t.shape for t in row] for row in expected
+        ]
+        assert len(tiles) == max(nrows, 1)
+
+
+@pytest.mark.skipif("not suitesparse")
 def test_ss_split(A):
     results = A.ss.split([4, 3])
     for results in [A.ss.split([4, 3]), A.ss.split([[4, None], 3], name="split")]:

@@ -2680,6 +2680,17 @@ def test_ss_concat(v):
 
 
 @pytest.mark.skipif("not suitesparse")
+def test_ss_split_edge_chunks():
+    # A chunk size of 0 is refused with a ValueError, and a size-0 Vector splits into one
+    # size-0 tile, as with None or an explicit [0]
+    with pytest.raises(ValueError, match="greater than 0"):
+        Vector(int, 3).ss.split(0)
+    tiles = Vector(int, 0).ss.split(2)
+    assert [t.size for t in tiles] == [0]
+    assert [t.size for t in Vector(int, 0).ss.split([None])] == [0]
+
+
+@pytest.mark.skipif("not suitesparse")
 def test_ss_split(v):
     w1, w2 = v.ss.split(4)
     expected1 = Vector.from_coo([1, 3], 1)
