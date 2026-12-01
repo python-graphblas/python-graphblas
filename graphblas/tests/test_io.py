@@ -708,6 +708,49 @@ def test_matrix_to_from_pydata_sparse():
 
 @pytest.mark.skipif("not sparse")
 @pytest.mark.slow
+@pytest.mark.parametrize("format", ["coo", "dok", "gcxs"])
+def test_to_pydata_sparse_keeps_stored_zeros(format):
+    # Regression: a Matrix went through a scipy coo array and sparse.COO.from_scipy_sparse,
+    # which drops the stored zeros of a coo array, so "coo" and "dok" lost every entry
+    # whose value is 0 (or -0.0, or False)
+    A = Matrix.from_coo([0, 0, 2], [3, 1, 0], [1.5, -0.0, 0.0], nrows=3, ncols=4)
+    v = Vector.from_coo([1, 3, 4], [0.0, -0.0, 2.5], size=6)
+    B = Matrix.from_coo([0, 1], [1, 0], [False, True], nrows=2, ncols=2)
+    C = Matrix.from_coo([1, 0], [0, 1], [0, 7], dtype=dtypes.INT8, nrows=2, ncols=2)
+    cases = [A, A.T, v, B, C]
+    if gb.backend == "suitesparse":
+        D = A.dup()
+        D.ss.config["format"] = "by_col"  # to_coo sorts it by column
+        cases.append(D)
+    for X in cases:
+        expected = X.new() if type(X) is gb.core.matrix.TransposedMatrix else X
+        s = gb.io.to_pydata_sparse(X, format=format)
+        assert s.shape == X.shape
+        assert s.nnz == X.nvals
+        coo = s.asformat("coo")
+        # pydata keeps its coordinates sorted, row-major
+        assert np.all(np.diff(np.ravel_multi_index(coo.coords, coo.shape)) > 0)
+        # pydata's operations need signed coordinates: with uint64 ones (to_coo's), s + s
+        # raised "only int indices permitted"
+        assert coo.coords.dtype == np.int64
+        np.testing.assert_array_equal((coo + coo).todense(), coo.todense() + coo.todense())
+        *indices, values = expected.to_coo()
+        row_major = np.lexsort(indices[::-1])  # to_coo sorts by column when stored by column
+        indices = [x[row_major] for x in indices]
+        values = values[row_major]
+        for got, want in zip(coo.coords, indices, strict=True):
+            np.testing.assert_array_equal(got, want)
+        np.testing.assert_array_equal(coo.data, values)
+        np.testing.assert_array_equal(np.signbit(coo.data), np.signbit(values))
+        Y = gb.io.from_pydata_sparse(s)
+        assert Y.isequal(expected, check_dtype=True)
+        *got_indices, got_values = Y.to_coo()  # by column if Y is stored by column
+        order = np.lexsort(got_indices[::-1])
+        np.testing.assert_array_equal(np.signbit(got_values[order]), np.signbit(values))
+
+
+@pytest.mark.skipif("not sparse")
+@pytest.mark.slow
 @pytest.mark.parametrize("axis", [0, 1])
 @pytest.mark.parametrize("dtype", ["int64", "float64", "bool"])
 def test_from_pydata_sparse_gcxs_duplicates(axis, dtype):
