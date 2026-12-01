@@ -853,3 +853,122 @@ def test_indexbinaryop_needs_suitesparse_9_4(monkeypatch):
     )
     with pytest.raises(RuntimeError, match=match):
         gb.indexbinary.ss.register_new("plus_theta", cdef, "FP64", "FP64", "FP64", "FP64")
+
+
+def test_deserialize_udt_into_a_type_of_another_c_name():
+    """A UDT object deserializes into a dtype whose C name differs from the blob's.
+
+    SuiteSparse takes a UDT only into a type of the C name the blob records. Here the dtype is
+    another layout of the same size, as an explicit ``dtype=`` can give, so the C names differ
+    in this one process; the values come back as the bytes of the new layout.
+    """
+    writer_type = gb.dtypes.register_anonymous(
+        np.dtype([("dsx_a", np.int64), ("dsx_b", np.float64)]), "_DeserializeWriterType"
+    )
+    reader_type = gb.dtypes.register_anonymous(
+        np.dtype([("dsx_c", np.int64), ("dsx_d", np.float64)]), "_DeserializeReaderType"
+    )
+    v = Vector(writer_type, 4)
+    v[1] = (7, 2.5)
+    A = Matrix(writer_type, 2, 3)
+    A[1, 2] = (8, -1.5)
+    w = Vector.ss.deserialize(v.ss.serialize(), dtype=reader_type)
+    B = Matrix.ss.deserialize(A.ss.serialize(), dtype=reader_type)
+    assert w.dtype is reader_type
+    assert B.dtype is reader_type
+    assert w.to_coo()[0].tolist() == [1]
+    assert w.to_coo()[1].tolist() == [(7, 2.5)]
+    assert B.to_coo()[2].tolist() == [(8, -1.5)]
+    assert (B.shape, w.size) == ((2, 3), 4)
+    # Of the reader's type in GraphBLAS too, which stores across types of UDTs refuse
+    w2 = Vector(reader_type, 4)
+    w2 << w
+    C = Matrix(reader_type, 3, 2)
+    C << B.T
+    assert w2.to_coo()[1].tolist() == [(7, 2.5)]
+    assert C.to_coo()[2].tolist() == [(8, -1.5)]
+
+
+_SERIALIZE_UDTS_SCRIPT = """
+import os, sys
+import numpy as np
+import graphblas as gb
+
+mode, folder = sys.argv[1], sys.argv[2]
+LAYOUTS = {
+    "record": (np.dtype([("x", np.int64), ("y", np.float64)]), (1, 2.5)),
+    "named": (np.dtype([("u", np.int16), ("v", np.int16)]), (3, 4)),
+    "array": (np.dtype((np.int32, (3,))), [1, 2, 3]),
+}
+if mode == "write":
+    # Each UDT is registered after another, so its C name is not the one a fresh process
+    # gives the layout first; "named" has the C name gbudt_Pt
+    gb.dtypes.register_anonymous(np.dtype([("a", np.int8), ("b", np.int8)]))
+    for key, (np_type, value) in LAYOUTS.items():
+        if key == "named":
+            dtype = gb.dtypes.register_new("Pt", np_type)
+        else:
+            dtype = gb.dtypes.register_anonymous(np_type)
+        v = gb.Vector(dtype, 3)
+        v[1] = value
+        A = gb.Matrix(dtype, 2, 2)
+        A[0, 1] = value
+        for kind, obj in [("Vector", v), ("Matrix", A)]:
+            with open(os.path.join(folder, f"{key}.{kind}"), "wb") as f:
+                f.write(obj.ss.serialize().tobytes())
+else:
+    if mode == "read-after-other":
+        gb.dtypes.register_anonymous(np.dtype([("z", np.int32), ("w", np.int32)]))
+    for name in sorted(os.listdir(folder)):
+        key, kind = name.split(".")
+        data = np.fromfile(os.path.join(folder, name), np.uint8)
+        obj = getattr(gb, kind).ss.deserialize(data)
+        np_type, value = LAYOUTS[key]
+        values = obj.to_coo()[-1].tolist()
+        same = obj.dtype.np_type == np_type and values == [value]
+        print(name, "ok" if same else f"WRONG {obj.dtype} {values}")
+"""
+
+
+@pytest.mark.slow
+def test_deserialize_udt_in_another_process(tmp_path):
+    """A UDT object serialized in one process deserializes in another, with or without Numba.
+
+    The writer registers its UDTs after another, and one with ``register_new``, so their C
+    names differ from the ones the reader gives the same layouts, which SuiteSparse used to
+    refuse with an empty DomainMismatch. The reader also runs after registering a UDT of its
+    own.
+    """
+    package_root = Path(gb.__file__).resolve().parents[1]
+    blocker = tmp_path / "blocker" / "numba"
+    blocker.mkdir(parents=True)
+    (blocker / "__init__.py").write_text('raise ModuleNotFoundError("numba blocked")\n')
+    modes = [True, False] if supports_udfs else [False]
+
+    def run(args, *, with_numba):
+        paths = [str(package_root), os.environ.get("PYTHONPATH")]
+        if not with_numba:
+            paths.insert(0, str(blocker.parent))
+        result = subprocess.run(
+            [sys.executable, "-c", _SERIALIZE_UDTS_SCRIPT, *args],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=300,
+            env=dict(os.environ, PYTHONPATH=os.pathsep.join(filter(None, paths))),
+        )
+        assert result.returncode == 0, f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+        return result.stdout.splitlines()
+
+    for write_numba in modes:
+        folder = tmp_path / f"blobs_numba_{write_numba}"
+        folder.mkdir()
+        run(["write", str(folder)], with_numba=write_numba)
+        for read_numba in modes:
+            for mode in ["read", "read-after-other"]:
+                lines = run([mode, str(folder)], with_numba=read_numba)
+                assert lines == [
+                    f"{key}.{kind} ok"
+                    for key in ["array", "named", "record"]
+                    for kind in ["Matrix", "Vector"]
+                ], (write_numba, read_numba, mode)

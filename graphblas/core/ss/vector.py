@@ -22,7 +22,13 @@ from ..utils import (
     values_to_numpy_buffer,
     wrapdoc,
 )
-from ._utils import _pack_securely, _resolve_serialized_dtype, _unclaim_taken, njit
+from ._utils import (
+    _pack_securely,
+    _resolve_serialized_dtype,
+    _serialized_udt_stand_in,
+    _unclaim_taken,
+    njit,
+)
 from .config import BaseConfig
 from .descriptor import get_descriptor
 
@@ -1790,15 +1796,32 @@ class ss:
             dtype = lookup_dtype(dtype)
         desc = get_descriptor(**opts)
         gb_obj = ffi_new("GrB_Vector*")
-        check_status_carg(
-            lib.GxB_Vector_deserialize(
-                gb_obj, dtype._carg, data_obj, data.nbytes, NULL if desc is None else desc._carg
-            ),
-            "Vector",
-            gb_obj[0],
-        )
-        rv = gb.Vector._from_obj(gb_obj, dtype, -1, name=name)
-        rv._size = rv.size
+        stand_in = _serialized_udt_stand_in(dtype, data_obj, data.nbytes, "Vector")
+        try:
+            check_status_carg(
+                lib.GxB_Vector_deserialize(
+                    gb_obj,
+                    dtype._carg if stand_in is None else stand_in[0],
+                    data_obj,
+                    data.nbytes,
+                    NULL if desc is None else desc._carg,
+                ),
+                "Vector",
+                gb_obj[0],
+            )
+            rv = gb.Vector._from_obj(gb_obj, dtype, -1, name=name)
+            rv._size = rv.size
+            if stand_in is not None:
+                # Move the arrays (no copy) to a Vector of ``dtype``
+                info = rv.ss.unpack(raw=True)
+                retyped = gb.Vector(dtype, rv._size, name=rv.name)
+                retyped.ss.pack_any(take_ownership=True, **info)
+                rv = retyped
+        finally:
+            if stand_in is not None:
+                # The stand-in's Vector (empty now, or NULL if deserialize failed) goes first
+                lib.GrB_Vector_free(gb_obj)
+                lib.GrB_Type_free(stand_in)
         return rv
 
 

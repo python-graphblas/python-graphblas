@@ -74,6 +74,38 @@ def _resolve_serialized_dtype(data_obj, data_nbytes, obj_kind):
     return _string_to_dtype(ffi.string(dtype_char).decode())
 
 
+def _serialized_udt_stand_in(dtype, data_obj, data_nbytes, obj_kind):
+    """Return a stand-in GrB_Type to deserialize a UDT into, or None if ``dtype`` itself will do.
+
+    SuiteSparse deserializes a UDT only into a type of the C name the blob records: the
+    writer's ``jit_c_name``, such as ``_gbudt_2`` or ``gbudt_Pt``. Another process may give
+    the same layout another name, by registering other UDTs first or by ``register_new``,
+    and then SuiteSparse refuses ``dtype`` with an empty DomainMismatch. So when the names
+    differ, this makes a type of ``dtype``'s size under the blob's name; the caller
+    deserializes into it, moves the arrays to an object of ``dtype``, and frees it with
+    ``GrB_Type_free``.
+    """
+    if not dtype._is_udt:
+        return None
+    blob_name = ffi.new(f"char[{lib.GxB_MAX_NAME_LEN}]")
+    info = lib.GxB_deserialize_type_name(blob_name, data_obj, data_nbytes)
+    if info != lib.GrB_SUCCESS:  # pragma: no cover (safety: _resolve_serialized_dtype read it)
+        raise _error_code_lookup[info](f"{obj_kind} deserialize failed to get the dtype name")
+    own_name = ffi.new(f"char[{lib.GxB_MAX_NAME_LEN}]")
+    info = lib.GrB_Type_get_String(dtype._carg, own_name, lib.GxB_JIT_C_NAME)
+    if info != lib.GrB_SUCCESS:  # pragma: no cover (safety)
+        raise _error_code_lookup[info](
+            f"{obj_kind} deserialize failed to get the C name of {dtype}"
+        )
+    if ffi.string(blob_name) == ffi.string(own_name):
+        return None
+    stand_in = ffi.new("GrB_Type*")
+    info = lib.GxB_Type_new(stand_in, dtype.np_type.itemsize, blob_name, ffi.NULL)
+    if info != lib.GrB_SUCCESS:  # pragma: no cover (safety)
+        raise _error_code_lookup[info](f"{obj_kind} deserialize failed to make a type")
+    return stand_in
+
+
 def _jit_c_source(name, funcname, jit_c_definition, types=()):
     """Return the C name and definition to give SuiteSparse for an op registered from C.
 
