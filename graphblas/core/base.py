@@ -1,4 +1,3 @@
-import _thread
 import os
 import threading
 from contextvars import ContextVar
@@ -44,23 +43,32 @@ def _is_recording():
 # runs, an object with deferred work is finished under a lock before GraphBLAS reads it; the
 # threads that come later find nothing to do. One thread pays only the thread count.
 #
-# The count is ``_thread._count()``, the threads Python started other than the main one
-# (with ``threading`` or ``_thread``), which counts a ``threading.Thread`` before its
-# ``start()`` returns; and ``len(threading._active) > 1``, which also counts a thread
-# started outside Python once it has used ``threading``. Together they take about 23 ns;
-# ``threading.active_count()`` takes the module's lock and 70 ns, on every GraphBLAS call.
-_thread_count = getattr(_thread, "_count", None)
+# ``threading._active`` holds the running threads that ``threading`` knows, and
+# ``threading._limbo`` those started whose bootstrap has not yet moved them there (it adds a
+# thread to ``_active``, then removes it from ``_limbo``, so read ``_limbo`` first). A thread
+# counts from ``Thread.start()`` on, and a forked child, whose ``threading`` empties both in
+# place, counts only its own. Reading them takes about 23 ns; ``threading.active_count()``
+# takes the module's lock and 70 ns, on every GraphBLAS call. (``_thread._count()`` would
+# also count threads from ``_thread.start_new_thread``, but in a forked child it keeps the
+# parent's threads.)
+_limbo = getattr(threading, "_limbo", None)
 _threads = getattr(threading, "_active", None)
-if _thread_count is None or _threads is None:  # pragma: no cover (safety: CPython has both)
+if _limbo is None or _threads is None:  # pragma: no cover (safety: CPython has both)
 
-    def _thread_count():
-        return threading.active_count() - 1
+    class _ActiveCount:
+        __slots__ = ()
 
-    _threads = ()
+        def __len__(self):
+            return threading.active_count()
+
+    _limbo = ()
+    _threads = _ActiveCount()
 # The locks, one per stripe of handles (a Matrix, its transpose, its masks and views share a
 # handle), so a thread waits out only a wait on an object of its stripe: threads that work
-# on objects of their own do not serialize. ``hash`` of a cffi pointer spreads over them.
-_PENDING_STRIPES = 64
+# on objects of their own do not serialize. ``hash`` of a cffi pointer is its address rotated
+# right by 4 bits, and SuiteSparse allocates objects at regular strides, so with a power of
+# two the objects made together would share a few stripes; a prime count spreads them.
+_PENDING_STRIPES = 61
 _pending_locks = tuple(threading.Lock() for _ in range(_PENDING_STRIPES))
 
 
@@ -130,7 +138,7 @@ def _pending_finisher(get_int32, wait):
 def _finish_pending(objs):
     """Finish the deferred work of each object in ``objs`` that GraphBLAS is about to read.
 
-    Call it only while more than one thread runs: ``_thread_count() or len(_threads) > 1``.
+    Call it only while more than one thread runs: ``len(_limbo) + len(_threads) > 1``.
     Objects of other types (operators, descriptors, C scalars, arrays) are skipped.
     """
     for obj in objs:
@@ -158,7 +166,7 @@ _DIMENSIONS = frozenset({"GrB_Matrix_nrows", "GrB_Matrix_ncols", "GrB_Vector_siz
 
 
 def call(cfunc_name, args):
-    if (_thread_count() or len(_threads) > 1) and cfunc_name not in _DIMENSIONS:
+    if len(_limbo) + len(_threads) > 1 and cfunc_name not in _DIMENSIONS:
         _finish_pending(args if cfunc_name in _READS_FIRST_ARG else args[1:])
     call_args = [getattr(x, "_carg", x) if x is not None else NULL for x in args]
     cfunc = libget(cfunc_name)

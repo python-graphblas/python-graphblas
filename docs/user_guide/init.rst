@@ -57,9 +57,9 @@ be corrupted. So while more than one thread runs, python-graphblas does that wor
 lock, before GraphBLAS reads the object; with one thread, nothing changes. ``wait()`` does the
 work ahead of time.
 
-The threads counted are the ones Python started, with ``threading`` or ``_thread``. If threads
-started outside Python, by a C extension for example, call python-graphblas, call ``wait()`` on an
-object before they read it.
+The threads counted are the ones Python's ``threading`` module knows. If other threads, such as
+ones from ``_thread.start_new_thread`` or a C extension, call python-graphblas, call ``wait()`` on
+an object before they read it.
 
 While several threads run, each read of a Matrix or Vector first asks SuiteSparse whether it has
 deferred work, which takes a fraction of a microsecond, and then does all of it: unsorted indices

@@ -28,7 +28,7 @@ has_will_wait = suitesparse and hasattr(lib, "GxB_WILL_WAIT")
 
 def threads_running():
     """Whether the guard counts more than one thread (``base.call``)."""
-    return bool(base._thread_count() or len(base._threads) > 1)
+    return len(base._limbo) + len(base._threads) > 1
 
 
 @contextlib.contextmanager
@@ -250,7 +250,7 @@ def test_dimensions_skip_the_guard(finishers):
 
 
 def test_a_wait_holds_only_its_stripe():
-    """A wait on one object does not hold up a read of another object (M1 of the review).
+    """A wait on one object does not hold up a read of another object.
 
     One thread holds the lock of an object's stripe, as while it finishes that object; a read
     of an object in another stripe, with no deferred work, does not wait for it.
@@ -300,8 +300,12 @@ def test_reinit_frees_held_locks():
     """``_reinit_pending_locks``, which a forked child runs, frees a lock left held."""
     lock = base._pending_locks[0]
     lock.acquire()  # as the parent's thread, which the child does not have, held it
-    base._reinit_pending_locks()
-    assert not lock.locked()
+    try:
+        base._reinit_pending_locks()
+        assert not lock.locked()
+    finally:
+        if lock.locked():  # pragma: no cover (safety: keep later tests from waiting on it)
+            lock.release()
 
 
 _FORK_SCRIPT = """
@@ -311,7 +315,7 @@ import graphblas as gb
 
 gb.init(sys.argv[1], blocking=False)
 from graphblas import Matrix
-from graphblas.core import base
+from graphblas.core import base, ffi, lib
 
 held, stop = threading.Event(), threading.Event()
 
@@ -331,11 +335,19 @@ if pid == 0:
     A = Matrix.from_coo(list(range(20)), list(range(20)), 1.0)
     for i in range(0, 20, 3):
         del A[i, i]
+    # The parent's threads are not here: with one thread, a read leaves the deleted entries
+    one_thread = len(base._limbo) + len(base._threads) == 1
+    field = getattr(lib, "GxB_WILL_WAIT", None) if gb.backend == "suitesparse" else None
+    if field is not None:
+        A.nvals
+        val = ffi.new("int32_t*")
+        lib.GrB_Matrix_get_INT32(A._carg, val, field)
+        one_thread = one_thread and val[0] == 1
     out = []
     reader = threading.Thread(target=lambda: out.append(A.reduce_scalar().new().value))
     reader.start()
     reader.join(timeout=30)
-    os._exit(0 if out == [13.0] else 3)
+    os._exit(4 if not one_thread else 0 if out == [13.0] else 3)
 _, status = os.waitpid(pid, 0)
 stop.set()
 print("child exit", os.waitstatus_to_exitcode(status))
@@ -347,7 +359,8 @@ def test_fork_while_a_thread_holds_a_lock():
     """A child forked while another thread holds a stripe lock can still read with threads.
 
     The child gets the locks as they were, held by a thread it does not have; without
-    ``os.register_at_fork`` its first threaded read of an object would wait forever.
+    ``os.register_at_fork`` its first threaded read of an object would wait forever. The
+    child also counts only its own threads, so until it starts one, reads leave deferred work.
     """
     package_root = pathlib.Path(gb.__file__).resolve().parents[1]
     pythonpath = os.pathsep.join(filter(None, [str(package_root), os.environ.get("PYTHONPATH")]))

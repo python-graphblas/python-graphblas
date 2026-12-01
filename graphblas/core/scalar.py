@@ -11,7 +11,7 @@ from .base import (
     BaseType,
     _finish_pending,
     _is_recording,
-    _thread_count,
+    _limbo,
     _threads,
     call,
 )
@@ -1082,7 +1082,7 @@ class ScalarIndexExpr(AmbiguousAssignOrExtract):
         ):
             indices = self.resolved_indexes.indices
             result = Scalar(parent.dtype, is_cscalar=False, name=name)  # pragma: is_grbscalar
-            if _thread_count() or len(_threads) > 1:
+            if len(_limbo) + len(_threads) > 1:
                 _finish_pending((parent,))
             if len(indices) == 1:
                 err_code = lib.GrB_Vector_extractElement_Scalar(

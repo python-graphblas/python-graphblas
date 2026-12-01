@@ -9,7 +9,7 @@ from ... import binary, monoid
 from ...dtypes import _INDEX, INT64, UINT64, lookup_dtype
 from ...exceptions import InvalidValue, _error_code_lookup, check_status, check_status_carg
 from .. import NULL, ffi, lib
-from ..base import _finish_pending, _thread_count, _threads, call
+from ..base import _finish_pending, _limbo, _threads, call
 from ..operator import get_typed_op
 from ..utils import (
     _CArray,
@@ -108,7 +108,7 @@ class ss:
 
     @property
     def nbytes(self):
-        if _thread_count() or len(_threads) > 1:
+        if len(_limbo) + len(_threads) > 1:
             _finish_pending((self._parent,))
         size = ffi_new("size_t*")
         check_status(lib.GxB_Vector_memoryUsage(size, self._parent._carg), self._parent)
@@ -116,7 +116,7 @@ class ss:
 
     @property
     def is_iso(self):
-        if _thread_count() or len(_threads) > 1:
+        if len(_limbo) + len(_threads) > 1:
             _finish_pending((self._parent,))
         is_iso = ffi_new("bool*")
         check_status(lib.GxB_Vector_iso(is_iso, self._parent._carg), self._parent)
@@ -140,7 +140,7 @@ class ss:
 
     @property
     def format(self):
-        if _thread_count() or len(_threads) > 1:
+        if len(_limbo) + len(_threads) > 1:
             _finish_pending((self._parent,))
         parent = self._parent
         sparsity_ptr = ffi_new("int32_t*")
@@ -248,7 +248,7 @@ class ss:
         return rv
 
     def _concat(self, tiles, m, opts):
-        if _thread_count() or len(_threads) > 1:
+        if len(_limbo) + len(_threads) > 1:
             _finish_pending(tiles)
         ctiles = ffi_new("GrB_Matrix[]", m)
         for i, tile in enumerate(tiles):
@@ -310,7 +310,7 @@ class ss:
         info = lib.GxB_Iterator_new(it_ptr)
         it = it_ptr[0]
         success = lib.GrB_SUCCESS
-        if _thread_count() or len(_threads) > 1:
+        if len(_limbo) + len(_threads) > 1:
             _finish_pending((self._parent,))
         info = lib.GxB_Vector_Iterator_attach(it, self._parent._carg, NULL)
         if info != success:  # pragma: no cover (safety)
@@ -1683,7 +1683,7 @@ class ss:
         else:
             p = None
         desc = get_descriptor(**opts)
-        if _thread_count() or len(_threads) > 1:
+        if len(_limbo) + len(_threads) > 1:
             _finish_pending((parent,))
         check_status(
             lib.GxB_Vector_sort(
@@ -1755,7 +1755,7 @@ class ss:
                 status = lib.GrB_Vector_set_String(parent._carg, dtype_char, lib.GrB_NAME)
                 check_status_carg(status, "Vector", parent._carg)
 
-        if _thread_count() or len(_threads) > 1:
+        if len(_limbo) + len(_threads) > 1:
             _finish_pending((parent,))
         check_status(
             lib.GxB_Vector_serialize(

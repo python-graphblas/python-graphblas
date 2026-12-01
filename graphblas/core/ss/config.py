@@ -3,7 +3,7 @@ from collections.abc import MutableMapping
 from ...dtypes import lookup_dtype
 from ...exceptions import _error_code_lookup, check_status
 from .. import NULL, ffi, lib
-from ..base import _finish_pending, _thread_count, _threads
+from ..base import _finish_pending, _limbo, _threads
 from ..utils import maybe_integral, values_to_numpy_buffer
 
 
@@ -118,7 +118,7 @@ class BaseConfig(MutableMapping):
         elif self._parent is None:
             info = get_function(key_obj, val_ptr)
         else:
-            if _thread_count() or len(_threads) > 1:
+            if len(_limbo) + len(_threads) > 1:
                 # A Matrix or Vector: its header changes while another thread finishes it
                 _finish_pending((self._parent,))
             info = get_function(self._parent._carg, key_obj, val_ptr)
