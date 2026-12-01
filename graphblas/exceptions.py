@@ -89,6 +89,13 @@ class JitError(GraphblasException):
     """SuiteSparse:GraphBLAS error using JIT."""
 
 
+class OutputIsReadonly(GraphblasException):
+    """SuiteSparse:GraphBLAS cannot write to an output whose data it does not own.
+
+    For example, a Matrix or Vector loaded with ``GxB_IS_READONLY``.
+    """
+
+
 # Our errors
 class UdfParseError(GraphblasException):
     """Numba could not compile a user-defined function for the operand types.
@@ -142,6 +149,8 @@ GrB_NO_VALUE = _lib.GrB_NO_VALUE
 _error_code_lookup[_lib.GxB_EXHAUSTED] = StopIteration
 if hasattr(_lib, "GxB_JIT_ERROR"):  # Added in 9.4
     _error_code_lookup[_lib.GxB_JIT_ERROR] = JitError
+if hasattr(_lib, "GxB_OUTPUT_IS_READONLY"):  # Added in 10.0
+    _error_code_lookup[_lib.GxB_OUTPUT_IS_READONLY] = OutputIsReadonly
 
 
 def check_status(response_code, args):

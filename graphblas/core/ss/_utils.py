@@ -4,7 +4,7 @@ import re
 
 from suitesparse_graphblas.utils import unclaim_buffer
 
-from ...exceptions import _error_code_lookup
+from ...exceptions import OutputIsReadonly, _error_code_lookup
 from .. import _has_numba, ffi, lib
 from ..dtypes import _string_to_dtype
 
@@ -21,6 +21,25 @@ def _unclaim_taken(*arrays_and_pointers):
     for array, ptr in arrays_and_pointers:
         if ptr[0] == ffi.NULL:
             unclaim_buffer(array)
+
+
+def _check_owns_arrays(obj):
+    """Raise OutputIsReadonly if the Matrix or Vector ``obj`` reads arrays it does not own.
+
+    Such an object was loaded with ``GxB_IS_READONLY``, as by
+    ``gb.io.from_scipy_sparse(A, copy=False)``. SuiteSparse refuses to unpack it, but
+    exports it (through 10.5 at least), handing over the arrays as if GraphBLAS owned
+    them: NumPy would then free memory that another object holds.
+    """
+    if not hasattr(lib, "GxB_IS_READONLY"):  # SuiteSparse 9 has no read-only arrays
+        return
+    val = ffi.new("int32_t*")
+    get = lib.GrB_Matrix_get_INT32 if obj.ndim == 2 else lib.GrB_Vector_get_INT32
+    if get(obj._carg, val, lib.GxB_IS_READONLY) == lib.GrB_SUCCESS and val[0]:
+        raise OutputIsReadonly(
+            f"{obj.name} reads arrays it does not own, so it cannot give them away: "
+            "use give_ownership=False to export a copy"
+        )
 
 
 def _pack_securely(import_, obj, format, opts, **kwargs):

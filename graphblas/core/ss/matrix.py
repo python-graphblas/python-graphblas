@@ -33,7 +33,14 @@ from ..utils import (
     values_to_numpy_buffer,
     wrapdoc,
 )
-from ._utils import _pack_securely, _resolve_serialized_dtype, _unclaim_taken, njit, prange
+from ._utils import (
+    _check_owns_arrays,
+    _pack_securely,
+    _resolve_serialized_dtype,
+    _unclaim_taken,
+    njit,
+    prange,
+)
 from .config import BaseConfig
 from .descriptor import get_descriptor
 
@@ -936,6 +943,8 @@ class ss:
             return rv
 
         if method == "export":
+            if give_ownership:
+                _check_owns_arrays(parent)
             # GraphBLAS frees the Matrix as it hands the arrays over, and sets this
             # handle to NULL, so an error after that cannot leave it dangling
             mhandle = parent.gb_obj

@@ -22,7 +22,13 @@ from ..utils import (
     values_to_numpy_buffer,
     wrapdoc,
 )
-from ._utils import _pack_securely, _resolve_serialized_dtype, _unclaim_taken, njit
+from ._utils import (
+    _check_owns_arrays,
+    _pack_securely,
+    _resolve_serialized_dtype,
+    _unclaim_taken,
+    njit,
+)
 from .config import BaseConfig
 from .descriptor import get_descriptor
 
@@ -513,6 +519,8 @@ class ss:
 
         size = parent._size
         if method == "export":
+            if give_ownership:
+                _check_owns_arrays(parent)
             # GraphBLAS frees the Vector as it hands the arrays over, and sets this
             # handle to NULL, so an error after that cannot leave it dangling
             vhandle = parent.gb_obj
