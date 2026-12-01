@@ -50,6 +50,8 @@ from .udt import (
 )
 from .utils import (
     _CArray,
+    _export_source,
+    _extract_type,
     _Pointer,
     check_element_shape,
     class_property,
@@ -700,13 +702,14 @@ class Matrix(BaseType):
             c_columns = _CArray(size=nvals, name="&columns_array")
         else:
             c_columns = None
+        extract_type, dtype = _extract_type(self, dtype)
         if values or backend != "suitesparse":
-            c_values = _CArray(size=nvals, dtype=self.dtype, name="&values_array")
+            c_values = _CArray(size=nvals, dtype=extract_type, name="&values_array")
         else:
             c_values = None
         scalar = _scalar_index("s_nvals")
         scalar.value = nvals
-        dtype_name = "UDT" if self.dtype._is_udt else self.dtype.name
+        dtype_name = "UDT" if extract_type._is_udt else extract_type.name
         call(
             f"GrB_Matrix_extractTuples_{dtype_name}",
             [c_rows, c_columns, c_values, _Pointer(scalar), self],
@@ -1686,8 +1689,9 @@ class Matrix(BaseType):
                     "fill_value must be given in `to_dense` when there are missing values"
                 )
             if backend == "suitesparse":
-                info = self.ss.export("fullr")
-                return normalize_values(self, info["values"], dtype, self.shape, info["is_iso"])
+                src, dtype, owned = _export_source(self, dtype)
+                info = src.ss.export("fullr", give_ownership=owned)
+                return normalize_values(src, info["values"], dtype, self.shape, info["is_iso"])
             values = self.to_csr(dtype, sort=True)[2]
             return values.reshape(self._nrows, self._ncols, *values.shape[1:])
 
@@ -1793,6 +1797,9 @@ class Matrix(BaseType):
         )
 
     def _to_csx(self, fmt, dtype, sort):
+        src, dtype, _ = _export_source(self, dtype)
+        if src is not self:
+            return src._to_csx(fmt, dtype, sort)
         Ap_len = _scalar_index("Ap_len")
         Ai_len = _scalar_index("Ai_len")
         Ax_len = _scalar_index("Ax_len")
@@ -1864,9 +1871,10 @@ class Matrix(BaseType):
 
         """
         if backend == "suitesparse":
-            info = self.ss.export("csr", sort=sort)
+            src, dtype, owned = _export_source(self, dtype)
+            info = src.ss.export("csr", sort=sort, give_ownership=owned)
             cols = info["col_indices"]
-            values = normalize_values(self, info["values"], dtype, (cols.size,), info["is_iso"])
+            values = normalize_values(src, info["values"], dtype, (cols.size,), info["is_iso"])
             return info["indptr"], cols, values
         return self._to_csx(_CSR_FORMAT, dtype, sort)
 
@@ -1896,9 +1904,10 @@ class Matrix(BaseType):
 
         """
         if backend == "suitesparse":
-            info = self.ss.export("csc", sort=sort)
+            src, dtype, owned = _export_source(self, dtype)
+            info = src.ss.export("csc", sort=sort, give_ownership=owned)
             rows = info["row_indices"]
-            values = normalize_values(self, info["values"], dtype, (rows.size,), info["is_iso"])
+            values = normalize_values(src, info["values"], dtype, (rows.size,), info["is_iso"])
             return info["indptr"], rows, values
         return self._to_csx(_CSC_FORMAT, dtype, sort)
 
@@ -1931,18 +1940,18 @@ class Matrix(BaseType):
 
         """
         if backend == "suitesparse":
-            info = self.ss.export("hypercsr", sort=sort)
+            src, dtype, owned = _export_source(self, dtype)
+            info = src.ss.export("hypercsr", sort=sort, give_ownership=owned)
             compressed_rows = info["rows"]
             indptr = info["indptr"]
             cols = info["col_indices"]
-            values = normalize_values(self, info["values"], dtype, (cols.size,), info["is_iso"])
+            values = normalize_values(src, info["values"], dtype, (cols.size,), info["is_iso"])
         else:
-            rows, cols, values = self.to_coo(sort=True)  # sorted by row then col
+            rows, cols, values = self.to_coo(dtype, sort=True)  # sorted by row then col
             compressed_rows, indices = np.unique(rows, return_index=True)
             indptr = np.empty(indices.size + 1, np.uint64)
             indptr[:-1] = indices
             indptr[-1] = rows.size
-            values = normalize_values(self, values, dtype)
         return compressed_rows, indptr, cols, values
 
     def to_dcsc(self, dtype=None, *, sort=True):
@@ -1974,13 +1983,14 @@ class Matrix(BaseType):
 
         """
         if backend == "suitesparse":
-            info = self.ss.export("hypercsc", sort=sort)
+            src, dtype, owned = _export_source(self, dtype)
+            info = src.ss.export("hypercsc", sort=sort, give_ownership=owned)
             compressed_cols = info["cols"]
             indptr = info["indptr"]
             rows = info["row_indices"]
-            values = normalize_values(self, info["values"], dtype, (rows.size,), info["is_iso"])
+            values = normalize_values(src, info["values"], dtype, (rows.size,), info["is_iso"])
         else:
-            rows, cols, values = self.to_coo(sort=False)
+            rows, cols, values = self.to_coo(dtype, sort=False)
             ind = np.lexsort((rows, cols))  # sort by columns, then rows
             rows = rows[ind]
             cols = cols[ind]
@@ -1989,7 +1999,6 @@ class Matrix(BaseType):
             indptr = np.empty(indices.size + 1, np.uint64)
             indptr[:-1] = indices
             indptr[-1] = cols.size
-            values = normalize_values(self, values, dtype)
         return compressed_cols, indptr, rows, values
 
     def to_dicts(self, order="rowwise"):
