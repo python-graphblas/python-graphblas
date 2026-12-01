@@ -27,7 +27,7 @@ from .base import (
     _call_op,
     _hasop,
 )
-from .binary import BinaryOp, ParameterizedBinaryOp
+from .binary import BinaryOp, ParameterizedBinaryOp, TypedBuiltinBinaryOp
 from .monoid import Monoid, ParameterizedMonoid
 
 if _supports_complex:
@@ -36,9 +36,32 @@ if _supports_complex:
 ffi_new = ffi.new
 
 
+# The positional multipliers that return an index of the output: FIRSTI and FIRSTI1 give C's
+# row, from the first operand; SECONDJ and SECONDJ1 give C's column, from the second. The
+# values are ``TypedOpBase._output_index_operands``.
+_OUTPUT_INDEX_OPERANDS = {"firsti": 1, "firsti1": 1, "secondj": 2, "secondj1": 2}
+
+
+def _output_index_operands(binaryop):
+    """``_output_index_operands`` for a Semiring with this typed multiplier."""
+    from .indexbinary import _BoundIndexBinaryOp
+
+    if isinstance(binaryop, _BoundIndexBinaryOp):
+        return 3  # an IndexBinaryOp may read ix and jy
+    if type(binaryop) is TypedBuiltinBinaryOp:
+        return _OUTPUT_INDEX_OPERANDS.get(binaryop.name, 0)
+    return 0
+
+
 class TypedBuiltinSemiring(TypedOpBase):
-    __slots__ = ()
+    __slots__ = ("_output_index_operands",)
     opclass = "Semiring"
+
+    def __init__(self, parent, name, type_, return_type, gb_obj, gb_name, dtype2=None):
+        super().__init__(parent, name, type_, return_type, gb_obj, gb_name, dtype2=dtype2)
+        # The name is "{monoid}_{multiplier}", as ``binaryop`` reads it too. No built-in
+        # monoid name has an underscore, so the multiplier follows the first one.
+        self._output_index_operands = _OUTPUT_INDEX_OPERANDS.get(name.partition("_")[2], 0)
 
     def __call__(self, left, right=None):
         if right is not None:
@@ -92,7 +115,7 @@ class TypedBuiltinSemiring(TypedOpBase):
 class TypedUserSemiring(_BinaryopJitDelegate, TypedOpBase):
     # ``jit_c_name`` and ``jit_c_source`` are the multiplier's; the monoid's are on
     # ``semi.monoid``
-    __slots__ = "monoid", "binaryop"
+    __slots__ = "monoid", "binaryop", "_output_index_operands"
     opclass = "Semiring"
     # Not ``_owns_gb_obj``, as for ``TypedUserMonoid``; ``GrB_Semiring_free`` does not
     # read the monoid or BinaryOp either
@@ -101,6 +124,7 @@ class TypedUserSemiring(_BinaryopJitDelegate, TypedOpBase):
         super().__init__(parent, name, type_, return_type, gb_obj, f"{name}_{type_}", dtype2=dtype2)
         self.monoid = monoid
         self.binaryop = binaryop
+        self._output_index_operands = _output_index_operands(binaryop)
 
     commutes_to = TypedBuiltinSemiring.commutes_to
     is_commutative = TypedBuiltinSemiring.is_commutative

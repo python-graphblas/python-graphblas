@@ -187,6 +187,12 @@ class TypedOpBase:
     # ``_BoundIndexBinaryOp``), so ``__del__`` frees it. A built-in typed op points
     # at a SuiteSparse built-in, which must never be freed.
     _owns_gb_obj = False
+    # For a Semiring whose multiplier returns an index of the output, which operands of a
+    # product supply it: 1 for the first (C's row, as FIRSTI), 2 for the second (C's
+    # column, as SECONDJ), 3 for both (an IndexBinaryOp). 0 for every other op. ``_update``
+    # reads it for every call, so it is a plain attribute (see
+    # ``_saxpy_for_hypersparse_index`` in ``core/base.py``).
+    _output_index_operands = 0
 
     def __init__(self, parent, name, type_, return_type, gb_obj, gb_name, dtype2=None):
         self.parent = parent
