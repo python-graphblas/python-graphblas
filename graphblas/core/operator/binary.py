@@ -467,6 +467,17 @@ del _name, _c_op
 _mixed_sign_ops = {}  # {(op, dtype, dtype2): typed BinaryOp or Semiring}
 
 
+def _is_mixed_sign(dtype, dtype2):
+    """Whether ``dtype`` and ``dtype2`` are INT64 and UINT64, which comparisons type exactly.
+
+    Without Numba they unify to FP64, as other pairs do. ``dtype`` and ``dtype2`` are
+    DataTypes; ``is`` keeps this cheap, since every two-type lookup of a comparison asks.
+    """
+    return _has_numba and (
+        dtype is INT64 and dtype2 is UINT64 or dtype is UINT64 and dtype2 is INT64
+    )
+
+
 def _mixed_sign_dtype(op, dtype, dtype2):
     """Compare INT64 with UINT64 exactly; return None for any other pair of types.
 
@@ -476,9 +487,7 @@ def _mixed_sign_dtype(op, dtype, dtype2):
     UINT64, and other values compare as UINT64. ``op`` is a comparison BinaryOp, or a
     Semiring with one as its multiply. Without Numba the pair compares in FP64.
     """
-    if not _has_numba or not (
-        (dtype == INT64 and dtype2 == UINT64) or (dtype == UINT64 and dtype2 == INT64)
-    ):
+    if not _is_mixed_sign(dtype, dtype2):
         return None
     key = (op, dtype, dtype2)
     if (rv := _mixed_sign_ops.get(key)) is None:

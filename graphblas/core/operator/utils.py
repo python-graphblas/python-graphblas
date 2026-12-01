@@ -302,8 +302,9 @@ def get_semiring(monoid, binaryop, name=None):
                 setattr(module, funcname, rv)
 
     if binary_type is not None:
-        if binary_type2 is not binary_type and (binary_type._is_udt or binary_type2._is_udt):
-            # A BinaryOp typed on two different UDTs gives a semiring typed on both.
+        if binary_type2 is not binary_type:
+            # A BinaryOp typed on two different types (two UDTs, or INT64 with UINT64,
+            # ``_mixed_sign_dtype``) gives a semiring typed on both
             return get_typed_op(rv, binary_type, binary_type2)
         return rv[binary_type]
     if monoid_type is not None:

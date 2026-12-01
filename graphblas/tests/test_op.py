@@ -1152,18 +1152,28 @@ def test_compare_int64_with_uint64_exactly(name, int_first):
         )
         result = infix(xs, ys)
         assert (result if name in {"eq", "ne"} else result.new().value) == expected[i]
-    # A semiring with the comparison as its multiply
-    if suitesparse:
-        A = Matrix.from_dense(x[:, None])
-        B = Matrix.from_dense(y[None, :])
-        C = A.mxm(B, getattr(semiring, f"lor_{name}")).new()
-        np.testing.assert_array_equal(C.to_dense(), _NP_COMPARISONS[name].outer(x, y))
+    # A semiring with the comparison as its multiply, and the semiring that outer and
+    # the broadcasting of a Matrix with a Vector make from the typed op (``get_semiring``)
+    outer = _NP_COMPARISONS[name].outer(x, y)
+    lor_cmp = getattr(semiring, f"lor_{name}")
+    A = Matrix.from_dense(x[:, None])
+    B = Matrix.from_dense(y[None, :])
+    np.testing.assert_array_equal(A.mxm(B, lor_cmp).new().to_dense(), outer)
+    np.testing.assert_array_equal(u.outer(v, cmp_op).new().to_dense(), outer)
+    np.testing.assert_array_equal(A.T.ewise_mult(v, cmp_op).new().to_dense(), expected[None, :])
+    np.testing.assert_array_equal(u.ewise_mult(B.T, cmp_op).new().to_dense(), expected[:, None])
+    assert get_semiring(monoid.lor, cmp_op[xtype, ytype]) is lor_cmp[xtype, ytype]
+    assert lor_cmp[xtype, ytype].commutes_to is lor_cmp.commutes_to[ytype, xtype]
     assert cmp_op[xtype, ytype].commutes_to is cmp_op.commutes_to[ytype, xtype]
     assert pickle.loads(pickle.dumps(cmp_op[xtype, ytype])) is cmp_op[xtype, ytype]
 
 
-def test_isequal_int64_with_uint64_exactly():
-    """The isequal methods and Scalar ``==`` compare INT64 with UINT64 exactly (needs Numba)."""
+def test_isequal_int64_with_uint64_exactly(monkeypatch):
+    """The isequal methods and Scalar ``==`` compare INT64 with UINT64 exactly (needs Numba).
+
+    Scalar ``==`` compares the two Python ints itself, without typing ``eq`` for the pair,
+    which would compile its cfunc (about 0.4 s the first time) for nothing.
+    """
     u = Vector.from_coo([0], [2**62 + 1])
     v = Vector.from_coo([0], [2**62], dtype=UINT64)
     A = Matrix.from_coo([0], [0], [2**62 + 1])
@@ -1172,8 +1182,22 @@ def test_isequal_int64_with_uint64_exactly():
     exact = supports_udfs
     assert u.isequal(v) is not exact
     assert A.isequal(B) is not exact
+    typed = []
+    custom_dtype = binary.eq._custom_dtype
+
+    def spy(op, dtype, dtype2):
+        typed.append((dtype, dtype2))
+        return None if custom_dtype is None else custom_dtype(op, dtype, dtype2)
+
+    monkeypatch.setattr(binary.eq, "_custom_dtype", spy)
+    uint_max = gb.Scalar.from_value(2**64 - 1, dtype=UINT64)
     assert (s == gb.Scalar.from_value(2**63, dtype=UINT64)) is not exact
     assert (s == np.uint64(2**63)) is not exact
+    assert (s != np.uint64(2**63)) is exact
+    assert (uint_max == np.int64(-1)) is False
+    assert (gb.Scalar.from_value(-1) == uint_max) is False
+    if exact:
+        assert typed == []
 
 
 @pytest.mark.slow

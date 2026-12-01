@@ -3,7 +3,7 @@ import itertools
 import numpy as np
 
 from .. import _config_bool, backend, binary, monoid
-from ..dtypes import _INDEX, FP64, _index_dtypes, lookup_dtype, unify
+from ..dtypes import _INDEX, FP64, INT64, UINT64, _index_dtypes, lookup_dtype, unify
 from ..exceptions import EmptyObject, check_status
 from . import _has_numba, _supports_udfs, automethods, ffi, lib, utils
 from .base import BaseExpression, BaseType, _is_recording, call
@@ -17,7 +17,7 @@ from .literals import (
     _literal_type,
 )
 from .operator import get_typed_op
-from .operator.binary import _isclose
+from .operator.binary import _is_mixed_sign, _isclose
 from .udt import (
     _element_bytes,
     _element_shapes_differ,
@@ -1187,13 +1187,19 @@ def _scalar_eq(scalar, other, within):
             other_dtype, value = other.dtype, other.value
         else:
             value, other_dtype = _literal_operand(scalar.dtype, other, binary.eq)
+            if other_dtype is None and isinstance(value, np.integer) and value.itemsize == 8:
+                # A numpy scalar keeps its own type: if that and the Scalar's are INT64 and
+                # UINT64, compare below without making the Scalar and the op for ewise_mult
+                own_dtype = UINT64 if value.dtype.kind == "u" else INT64
+                if _is_mixed_sign(scalar.dtype, own_dtype):
+                    other_dtype = own_dtype
         if other_dtype is not None and not other_dtype._is_udt:
             if other_dtype is not scalar.dtype:
-                typed_eq = get_typed_op(binary.eq, scalar.dtype, other_dtype)
-                if typed_eq.type2 is not typed_eq.type:
-                    # INT64 and UINT64, which ``eq`` compares exactly (``_mixed_sign_dtype``)
+                if _is_mixed_sign(scalar.dtype, other_dtype):
+                    # INT64 and UINT64, which ``eq`` compares exactly. Asked directly: typing
+                    # ``eq`` for them compiles its cfunc (``_mixed_sign_dtype``), never run here.
                     return int(scalar.value) == int(value)
-                other_dtype = typed_eq.type
+                other_dtype = get_typed_op(binary.eq, scalar.dtype, other_dtype).type
             convert = other_dtype.np_type.type
             if other_dtype.np_type in _SINGLE_PRECISION:
                 # 1e300 as FP32 is infinity, and _literal_operand has
