@@ -15,6 +15,7 @@ from .literals import _literal_operand, _literal_store_dtype, _weak_builtin_lite
 from .mask import Mask, StructuralMask, ValueMask, _check_mask
 from .operator import (
     UNKNOWN_OPCLASS,
+    _check_dup_op_for_one_value,
     _get_typed_op_from_exprs,
     find_opclass,
     get_semiring,
@@ -824,6 +825,9 @@ class Vector(BaseType):
         dup_op : BinaryOp, optional
             Function used to combine values if duplicate indices are found.
             Leaving ``dup_op=None`` will raise an error if duplicates are found.
+            With a scalar ``values``, duplicates are kept once, as they all have that value;
+            ``dup_op`` may then be None or one that gives that value back (any, first,
+            second, min, max, bor or band, or lor or land for BOOL).
         name : str, optional
             Name to give the Vector.
 
@@ -850,10 +854,7 @@ class Vector(BaseType):
         w = cls(dtype, size, name=name)
         if values.ndim == 0:
             if dup_op is not None:
-                raise ValueError(
-                    "dup_op must be None if values is a scalar so that all "
-                    "values can be identical.  Duplicate indices will be ignored."
-                )
+                _check_dup_op_for_one_value(dup_op, dtype)
             if backend == "suitesparse":
                 w.ss.build_scalar(indices, values.tolist())
             else:

@@ -141,6 +141,124 @@ def test_from_coo():
         Vector.from_coo([0], [1, 2])
 
 
+# Ops that give back a value combined with itself, for the values' type
+_SCALAR_DUP_OPS = [
+    (binary.any, "INT64"),
+    (binary.first, "INT64"),
+    (binary.second, "FP64"),
+    (binary.min, "INT64"),
+    (binary.max, "FP64"),
+    (monoid.min, "INT64"),
+    ("max", "INT64"),
+    (binary.min["INT64"], "INT64"),
+    (binary.bor, "UINT8"),
+    (binary.band, "INT16"),
+    (binary.lor, "BOOL"),
+    (binary.land, "BOOL"),
+]
+# Ops that would change it (lor and land give 1 or 0 for other types; a typed op casts)
+_SCALAR_DUP_OPS_THAT_CHANGE = [
+    (binary.plus, "INT64"),
+    (binary.times, "FP64"),
+    (binary.pair, "INT64"),
+    (binary.lor, "INT64"),
+    (binary.land, "FP64"),
+    (binary.min["INT8"], "INT64"),
+    (monoid.plus, "INT64"),
+]
+
+
+@pytest.mark.parametrize(("dup_op", "dtype"), _SCALAR_DUP_OPS)
+def test_from_coo_scalar_dup_op_that_keeps_the_value(dup_op, dtype):
+    # Every duplicate has the one value given, so an op that gives back a value combined
+    # with itself leaves the result as it is without dup_op
+    value = True if dtype == "BOOL" else 7
+    expected = Vector.from_coo([0, 1, 3], value, dtype, size=4)
+    indices = [0, 1, 1, 3, 1]
+    v = Vector.from_coo(indices, value, dtype, dup_op=dup_op)
+    assert v.isequal(expected, check_dtype=True)
+    # The same as combining one value per index with dup_op
+    w = Vector.from_coo(indices, [value] * len(indices), dtype, dup_op=dup_op)
+    assert v.isequal(w, check_dtype=True)
+    if suitesparse:
+        assert v.ss.is_iso
+
+
+@pytest.mark.parametrize(
+    ("dtype", "value", "use"),
+    [
+        ("FP64", 2.5, "None or one of any, first, second, min or max for FP64,"),
+        ("BOOL", True, "None or one of any, first, second, min, max, lor or land for BOOL,"),
+        ("INT64", 7, "None or one of any, first, second, min, max, bor or band for INT64,"),
+        pytest.param(
+            "FC64",
+            1j,
+            "None or one of any, first or second for FC64,",
+            marks=pytest.mark.skipif("not dtypes._supports_complex"),
+        ),
+    ],
+)
+def test_from_coo_scalar_dup_op_message(dtype, value, use):
+    # The message suggests only the ops that take the type
+    with pytest.raises(ValueError, match="would change the value given") as excinfo:
+        Vector.from_coo([0, 0], value, dtype, dup_op=binary.pair)
+    assert use in str(excinfo.value)
+
+
+def test_from_coo_scalar_dup_op_of_another_type():
+    # An op that does not take the type raises as it does with one value per index
+    with pytest.raises(KeyError, match="does not work with"):
+        Vector.from_coo([0, 0], 2.5, "FP64", dup_op=binary.bor)
+    with pytest.raises(KeyError, match="does not work with"):
+        Vector.from_coo([0, 0], [2.5, 2.5], "FP64", dup_op=binary.bor)
+
+
+@pytest.mark.skipif("not supports_udfs")
+def test_from_coo_scalar_dup_op_udt():
+    # Built-in ops lifted field by field to a UDT keep its value too; a user's op does not count
+    rec = dtypes.register_anonymous(np.dtype([("a", np.int64), ("b", np.float64)]))
+    value = np.zeros(1, rec.np_type)[0]
+    value["a"] = 3
+    value["b"] = 2.5
+    expected = Vector.from_coo([0, 1], value, rec, size=2)
+    for dup_op in [binary.any, binary.first, binary.second, binary.min, binary.max]:
+        v = Vector.from_coo([0, 1, 1], value, rec, dup_op=dup_op)
+        assert v.isequal(expected), dup_op
+
+    def first_like(x, y):  # pragma: no cover (numba)
+        return x
+
+    op = binary.register_anonymous(first_like, "first")
+    with pytest.raises(ValueError, match="would change the value given"):
+        Vector.from_coo([0, 1, 1], 7, dup_op=op)
+
+
+def test_from_coo_scalar_dup_op_udt_message():
+    # For a UDT, the message suggests any, first and second, the ops that take every UDT
+    # when UDFs are available; without UDFs no built-in op takes one, so it suggests None
+    from graphblas.core.operator import get_typed_op
+    from graphblas.core.operator.utils import _ops_that_keep_a_value
+
+    rec = dtypes.register_anonymous(np.dtype([("dm_a", np.int64), ("dm_b", np.float64)]))
+    for name in ["any", "first", "second"]:
+        if supports_udfs:
+            get_typed_op(getattr(binary, name), rec, kind="binary")
+        else:
+            with pytest.raises(KeyError, match="does not work with"):
+                get_typed_op(getattr(binary, name), rec, kind="binary")
+    assert _ops_that_keep_a_value(rec) == (["any", "first", "second"] if supports_udfs else [])
+    if supports_udfs:
+        value = np.zeros(1, rec.np_type)[0]
+        with pytest.raises(ValueError, match="Use None or one of any, first or second for"):
+            Vector.from_coo([0, 1, 1], value, rec, dup_op=binary.pair)
+
+
+@pytest.mark.parametrize(("dup_op", "dtype"), _SCALAR_DUP_OPS_THAT_CHANGE)
+def test_from_coo_scalar_dup_op_that_changes_the_value(dup_op, dtype):
+    with pytest.raises(ValueError, match="would change the value given"):
+        Vector.from_coo([0, 1, 1, 3], 7, dtype, dup_op=dup_op)
+
+
 @pytest.mark.parametrize("np_type", [np.int8, np.int16, np.int32, np.int64, np.uint32, np.float32])
 def test_from_coo_numpy_scalars_keep_dtype(np_type):
     # A list of NumPy scalars gives the dtype an ndarray of them gives
@@ -167,7 +285,7 @@ def test_from_coo_scalar():
         assert u.ss.is_iso
         assert u.ss.iso_value == 7
     assert u.reduce(monoid.any).new() == 7
-    with pytest.raises(ValueError, match="dup_op must be None"):
+    with pytest.raises(ValueError, match="would change the value given"):
         Vector.from_coo([0, 1, 1, 3], 7, dup_op=binary.plus)
     u[0] = 0
     if suitesparse:
