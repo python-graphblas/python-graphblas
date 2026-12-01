@@ -8,7 +8,7 @@ import pytest
 import graphblas as gb
 from graphblas.io import _binsparse
 
-from .conftest import autocompute
+from .conftest import autocompute, supports_udfs
 
 suitesparse = gb.backend == "suitesparse"
 
@@ -83,21 +83,26 @@ class _Exported:
 
 
 def test_read_what_other_libraries_send():
-    # complex[float64] as interleaved float64 (the spec) or as complex128 (SciPy's PR sends it)
-    types = {"pointers_to_1": "int32", "indices_1": "int32", "values": "complex[float64]"}
-    desc = _binsparse.descriptor("CSR", (2, 3), 2, types)
     indptr, indices = np.array([0, 1, 2], np.int32), np.array([1, 0], np.int32)
-    values = np.array([1 + 2j, 3j])
-    expected = gb.Matrix.from_coo([0, 1], [1, 0], values, nrows=2, ncols=3)
-    for vals in [values, values.view(np.float64)]:
-        M = gb.io.from_binsparse(_Exported(desc, {"pointers_to_1": indptr, "indices_1": indices,
-                                                  "values": vals}))  # fmt: skip
-        assert M.isequal(expected, check_dtype=True)
+    # (the vanilla backend has complex values only as a UDT, which needs Numba)
+    if gb.dtypes._supports_complex or supports_udfs:
+        # complex[float64] as interleaved float64 (the spec) or as complex128 (SciPy's PR
+        # sends it)
+        types = {"pointers_to_1": "int32", "indices_1": "int32", "values": "complex[float64]"}
+        desc = _binsparse.descriptor("CSR", (2, 3), 2, types)
+        values = np.array([1 + 2j, 3j])
+        expected = gb.Matrix.from_coo([0, 1], [1, 0], values, nrows=2, ncols=3)
+        for vals in [values, values.view(np.float64)]:
+            arrays = {"pointers_to_1": indptr, "indices_1": indices, "values": vals}
+            M = gb.io.from_binsparse(_Exported(desc, arrays))
+            assert M.isequal(expected, check_dtype=True)
     # A structure this side does not expand must not be read as a general matrix
+    types = {"pointers_to_1": "int32", "indices_1": "int32", "values": "float64"}
+    desc = _binsparse.descriptor("CSR", (2, 3), 2, types)
     desc["binsparse"]["structure"] = "symmetric_lower"
     with pytest.raises(TypeError, match="structure 'symmetric_lower'"):
         gb.io.from_binsparse(_Exported(desc, {"pointers_to_1": indptr, "indices_1": indices,
-                                              "values": values}))  # fmt: skip
+                                              "values": np.array([1.0, 2.0])}))  # fmt: skip
 
 
 @pytest.mark.skipif(not suitesparse, reason="SuiteSparse formats")
