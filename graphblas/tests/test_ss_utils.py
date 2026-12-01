@@ -853,3 +853,126 @@ def test_indexbinaryop_needs_suitesparse_9_4(monkeypatch):
     )
     with pytest.raises(RuntimeError, match=match):
         gb.indexbinary.ss.register_new("plus_theta", cdef, "FP64", "FP64", "FP64", "FP64")
+
+
+@pytest.mark.parametrize(
+    ("bundled", "environ", "layer", "priority", "changed"),
+    [
+        (["libgraphblas.10.5.2.dylib", "libomp.dylib"], {}, "default", None, True),
+        (["libiomp5.dylib"], {}, "default", None, True),
+        (None, {}, "default", None, False),  # no .dylibs folder: conda, a source build
+        (["libgraphblas.10.5.2.dylib"], {}, "default", None, False),
+        (["libomp.dylib"], {"NUMBA_THREADING_LAYER": "omp"}, "omp", None, False),
+        (
+            ["libomp.dylib"],
+            {"NUMBA_THREADING_LAYER_PRIORITY": "tbb omp workqueue"},
+            "default",
+            None,
+            False,
+        ),
+        (["libomp.dylib"], {}, "omp", None, False),  # set in numba.config by the user
+        (["libomp.dylib"], {}, "default", ["omp", "tbb", "workqueue"], True),
+        (["libomp.dylib"], {}, "default", ["workqueue", "omp", "tbb"], False),
+        (["libomp.dylib"], {}, "default", ["tbb", "workqueue", "omp"], False),
+        (["libomp.dylib"], {}, "default", ["tbb", "workqueue"], False),  # no "omp" to move
+        (["libomp.dylib"], {}, "default", ["omp", "tbb"], False),  # nothing that always loads
+    ],
+)
+def test_keep_numba_off_a_second_openmp(tmp_path, bundled, environ, layer, priority, changed):
+    # A wheel's bundled libomp would abort the process beside the libomp that numba's "omp"
+    # layer loads, so that layer goes last, unless the user chose a layer or a priority
+    from types import SimpleNamespace
+
+    from graphblas.core import _keep_numba_off_a_second_openmp
+
+    if bundled is not None:
+        (tmp_path / ".dylibs").mkdir()
+        for name in bundled:
+            (tmp_path / ".dylibs" / name).touch()
+    before = priority or ["tbb", "omp", "workqueue"]
+    config = SimpleNamespace(THREADING_LAYER=layer, THREADING_LAYER_PRIORITY=list(before))
+    assert _keep_numba_off_a_second_openmp(config, environ, str(tmp_path)) is changed
+    expected = [name for name in before if name != "omp"] + ["omp"] if changed else before
+    assert config.THREADING_LAYER_PRIORITY == expected
+    assert config.THREADING_LAYER == layer
+
+
+@pytest.mark.skipif("not supports_udfs")
+def test_numba_threading_layer_priority():
+    # Where suitesparse-graphblas bundles libomp (a macOS wheel) and the environment chose no
+    # layer, numba's "omp" layer comes after "workqueue" from the moment graphblas imports numba
+    from types import SimpleNamespace
+
+    import numba
+
+    from graphblas.core import _keep_numba_off_a_second_openmp, _suitesparse_graphblas_dir
+
+    package_dir = _suitesparse_graphblas_dir()
+    dylibs = package_dir / ".dylibs"
+    bundles_libomp = dylibs.is_dir() and any(
+        p.name.startswith(("libomp", "libiomp")) for p in dylibs.iterdir()
+    )
+    chose = "NUMBA_THREADING_LAYER" in os.environ or "NUMBA_THREADING_LAYER_PRIORITY" in os.environ
+    # The check already ran, so running it again changes nothing, with or without a bundle
+    priority = list(numba.config.THREADING_LAYER_PRIORITY)
+    config = SimpleNamespace(
+        THREADING_LAYER=numba.config.THREADING_LAYER, THREADING_LAYER_PRIORITY=priority
+    )
+    assert not _keep_numba_off_a_second_openmp(config, os.environ, package_dir)
+    moved = bundles_libomp and not chose and numba.config.THREADING_LAYER == "default"
+    if moved:  # pragma: no cover (macOS wheel)
+        # CI sets NUMBA_THREADING_LAYER on its macOS wheel draws, so only a local run gets here
+        assert priority.index("omp") > priority.index("workqueue")
+
+
+@pytest.mark.skipif("not supports_udfs")
+def test_numba_threading_layer_priority_at_init(tmp_path):
+    # gb.init() imports graphblas.core, which imports numba and moves "omp" last right there,
+    # before Matrix, Vector or Scalar load. A folder with .dylibs/libomp.dylib stands in for
+    # the macOS wheel, so this runs on every platform, in an environment that sets no layer.
+    (tmp_path / ".dylibs").mkdir()
+    (tmp_path / ".dylibs" / "libomp.dylib").touch()
+    repo_root = Path(__file__).resolve().parents[2]
+    pythonpath = os.pathsep.join(filter(None, [str(repo_root), os.environ.get("PYTHONPATH")]))
+    env = {k: v for k, v in os.environ.items() if not k.startswith("NUMBA_THREADING_LAYER")}
+    probe = (
+        "import sys, types; "
+        "wheel = types.ModuleType('suitesparse_graphblas'); "
+        f"wheel.__file__ = {str(tmp_path / '__init__.py')!r}; "
+        "sys.modules['suitesparse_graphblas'] = wheel; "
+        "import numba; numba.config.THREADING_LAYER_PRIORITY = ['tbb', 'omp', 'workqueue']; "
+        "import graphblas.core; "
+        "assert 'graphblas.core.ss._utils' not in sys.modules; "
+        "print(*numba.config.THREADING_LAYER_PRIORITY)"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", probe],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=dict(env, PYTHONPATH=pythonpath),
+        timeout=120,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.split() == ["tbb", "workqueue", "omp"], result.stdout
+
+
+@pytest.mark.parametrize("found", ["package", "module", "blocked"])
+def test_suitesparse_graphblas_dir(monkeypatch, tmp_path, found):
+    # The folder comes from the import system when suitesparse_graphblas is not imported yet
+    # (a direct ``import graphblas.core``); a module that is not a package has no folder
+    import suitesparse_graphblas
+
+    from graphblas.core import _suitesparse_graphblas_dir
+
+    expected = Path(suitesparse_graphblas.__file__).parent
+    monkeypatch.delitem(sys.modules, "suitesparse_graphblas")
+    if found == "module":
+        (tmp_path / "suitesparse_graphblas.py").touch()
+        monkeypatch.syspath_prepend(tmp_path)
+        expected = None
+    elif found == "blocked":
+        monkeypatch.setitem(sys.modules, "suitesparse_graphblas", None)  # as if not installed
+        expected = None
+    assert _suitesparse_graphblas_dir() == expected
+    assert sys.modules.get("suitesparse_graphblas") is None  # found, not imported
