@@ -190,8 +190,9 @@ def vector_norm(x, /, *, axis=None, keepdims=False, ord=2):  # noqa: A002 (the A
         return sum_(a, axis=axis, keepdims=keepdims)
     if ord == _math.inf:
         if _math.prod(x.shape[i] for i in _axes(x, axis)) == 0:
-            # The largest magnitude over no values is 0, as numpy's max with an initial 0;
-            # the sum of no values is that 0, in the right shape and dtype
+            # The largest magnitude over no values is 0, a max with an initial 0, as numpy
+            # 2.3 and later give (2.0 to 2.2 raise). The sum of no values is that 0, in the
+            # right shape and dtype.
             return sum_(a, axis=axis, keepdims=keepdims)
         return max_(a, axis=axis, keepdims=keepdims)
     if ord == -_math.inf:

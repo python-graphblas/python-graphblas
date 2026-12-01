@@ -192,8 +192,9 @@ def test_vector_norm(order):
 
 
 def test_vector_norm_inf_of_an_empty_axis_is_zero():
-    # As numpy's: the largest magnitude over no values is 0 (max with an initial 0). The
-    # smallest has no such value, and both raise.
+    # The largest magnitude over no values is 0 (a max with an initial 0), as numpy 2.3 and
+    # later give; numpy 2.0 to 2.2 raise, so the expected value is built here, not taken from
+    # numpy. The smallest magnitude has no such value, and raises.
     for shape, axis, keepdims in [
         ((0,), None, False),
         ((0, 3), 0, False),
@@ -202,7 +203,8 @@ def test_vector_norm_inf_of_an_empty_axis_is_zero():
     ]:
         for dtype in [np.float64, np.float32, np.int64]:
             a = np.zeros(shape, dtype)
-            expected = np.linalg.vector_norm(a, ord=np.inf, axis=axis, keepdims=keepdims)
+            # (0 in the reduced shape, in the float dtype numpy's norms return)
+            expected = a.astype(np.result_type(dtype, np.float32)).sum(axis=axis, keepdims=keepdims)
             R = xp.linalg.vector_norm(xp.asarray(a), ord=xp.inf, axis=axis, keepdims=keepdims)
             assert R.dtype == expected.dtype
             assert_array_equal(R, expected)
