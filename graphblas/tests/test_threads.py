@@ -236,8 +236,9 @@ def test_dimensions_skip_the_guard(finishers):
     A = deleted_matrix()
     v = deleted_vector()
     with another_thread():
+        finishers.clear()  # threads another test left running may have used the guard
         assert (A.nrows, A.ncols, v.size) == (20, 20, 1000)
-    assert finishers == []
+        assert finishers == []
     if has_will_wait:
         assert will_wait(A)
         assert will_wait(v)
