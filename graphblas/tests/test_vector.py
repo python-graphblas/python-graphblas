@@ -2056,6 +2056,34 @@ def test_python_int_beyond_64_bit_element_compares_exactly():
     assert (Vector.from_coo([0], [2.0**63]) == 2**63 + 1).new().to_coo()[1].tolist() == [True]
 
 
+def test_select_positional_thunk_compares_exactly():
+    """Select with rowle and rowgt compares each index with the thunk given, not its INT64 cast.
+
+    Regression: rowle with -0.5 kept index 0, NaN acted as 0, and a UINT64 thunk of
+    2**64 - 1 acted as -1.
+    """
+    v = Vector.from_coo([0, 1, 2, 3], [5, 6, 7, 8])
+    for op, thunk, kept in [
+        (select.rowle, -0.5, []),
+        (select.rowgt, -0.5, [0, 1, 2, 3]),
+        (select.rowle, 1.5, [0, 1]),
+        (select.rowgt, 1.5, [2, 3]),
+        (select.rowle, np.nan, []),
+        (select.rowgt, np.nan, []),
+        (select.rowgt, Scalar.from_value(2**64 - 1, dtype=dtypes.UINT64), []),
+        (select.rowle, 2**64, [0, 1, 2, 3]),
+        (indexunary.rowle, np.float32(-0.5), []),
+    ]:
+        assert v.select(op, thunk).new().to_coo()[0].tolist() == kept, (op, thunk)
+    assert v.apply(indexunary.rowgt, -0.5).new().to_coo()[1].tolist() == [True] * 4
+    # A lazy Scalar expression compares as the Scalar it computes, not as its INT64 cast
+    minus_half = Scalar.from_value(-0.25) + Scalar.from_value(-0.25)
+    assert v.select(select.rowle, minus_half).new().nvals == 0
+    nan_sum = Vector.from_coo([0], [np.nan]).reduce(monoid.plus)
+    assert v.select(select.rowgt, nan_sum).new().nvals == 0
+    assert v.select(select.rowle, Vector.from_coo([0], [-0.5])[0]).new().nvals == 0
+
+
 def test_select_value_thunk_of_another_type():
     """Select with a value op compares exactly when the thunk's type differs from the values'.
 
