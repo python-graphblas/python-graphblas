@@ -1073,6 +1073,22 @@ class Vector(BaseType):
             rv(**opts) << select.valuene(rv, missing_value)
         return rv
 
+    def __binsparse_descriptor__(self):
+        """The binsparse descriptor of this Vector, as a dict (a prototype of the Array API's
+        sparse interchange, data-apis/array-api#912). See ``graphblas.io.from_binsparse``.
+        """
+        from ..io._binsparse import vector_descriptor
+
+        return vector_descriptor(self)
+
+    def __binsparse__(self, *, descriptor=None):
+        """The arrays this Vector's binsparse descriptor names (copies)."""
+        from ..io._binsparse import vector_binsparse
+
+        if descriptor is not None and descriptor != self.__binsparse_descriptor__():
+            raise TypeError("binsparse: converting to another format is not supported yet")
+        return vector_binsparse(self)[1]
+
     def to_dense(self, fill_value=None, dtype=None, **opts):
         """Convert Vector to NumPy array of the same shape with missing values filled.
 

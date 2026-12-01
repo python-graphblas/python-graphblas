@@ -61,6 +61,10 @@ _RAISES_MATERIALIZE = (
     "raises to require explicit materialization of the lazy transposed view "
     "(np.asarray / bool); mirrors Matrix-expression behavior"
 )
+_BINSPARSE_PROTOTYPE = (
+    "the binsparse interchange prototype (data-apis/array-api#912) is on Vector and "
+    "Matrix only until its API is settled"
+)
 
 # The public names of each type that do not auto-compute, with the reason. A new
 # public method almost always belongs in the automethods name sets instead.
@@ -91,6 +95,8 @@ OPT_OUT = {
         "ndim": _METADATA,
         "shape": _METADATA,
         "size": _METADATA,
+        "__binsparse__": _BINSPARSE_PROTOTYPE,
+        "__binsparse_descriptor__": _BINSPARSE_PROTOTYPE,
     },
     "Matrix": {
         "build": _MUTATES,
@@ -113,6 +119,8 @@ OPT_OUT = {
         "ndim": _METADATA,
         "nrows": _METADATA,
         "shape": _METADATA,
+        "__binsparse__": _BINSPARSE_PROTOTYPE,
+        "__binsparse_descriptor__": _BINSPARSE_PROTOTYPE,
     },
     "TransposedMatrix": {
         "dup": _MATERIALIZES,

@@ -1686,6 +1686,21 @@ class Matrix(BaseType):
             rv(**opts) << select.valuene(rv, missing_value)
         return rv
 
+    def __binsparse_descriptor__(self):
+        """The binsparse descriptor of this Matrix, as a dict (a prototype of the Array API's
+        sparse interchange, data-apis/array-api#912). See ``graphblas.io.from_binsparse``.
+        """
+        from ..io._binsparse import matrix_descriptor
+
+        return matrix_descriptor(self)
+
+    def __binsparse__(self, *, descriptor=None):
+        """The arrays this Matrix's binsparse descriptor names (copies)."""
+        from ..io._binsparse import matrix_binsparse, requested_format
+
+        fmt = None if descriptor is None else requested_format(descriptor, 2)
+        return matrix_binsparse(self, fmt=fmt)[1]
+
     def to_dense(self, fill_value=None, dtype=None, **opts):
         """Convert Matrix to NumPy array of the same shape with missing values filled.
 

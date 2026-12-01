@@ -229,6 +229,54 @@ class Array:
             )
         return self._T().to_scipy_sparse(format)
 
+    def __binsparse_descriptor__(self):
+        """The binsparse descriptor of the stored entries and the fill, as a dict (a prototype
+        of the Array API's sparse interchange, data-apis/array-api#912). O(1) for 1-d and 2-d.
+        """
+        return self._binsparse(arrays=False)
+
+    def __binsparse__(self, *, descriptor=None):
+        """The arrays the binsparse descriptor names (copies), or those of the predefined
+        format ``descriptor`` asks for (for 2-d: CSR, CSC, DCSR, DCSC, DMATR, DMATC).
+        """
+        if descriptor is None or descriptor == self.__binsparse_descriptor__():
+            return self._binsparse()[1]
+        from ..io import _binsparse
+
+        fmt = _binsparse.requested_format(descriptor, self.ndim)
+        if self.ndim != 2:
+            raise TypeError(f"binsparse: cannot write a {self.ndim}-d array as {fmt!r}")
+        fill = None if _utils.same_value(self._fill, 0) else self._fill
+        return _binsparse.matrix_binsparse(self._T().to_matrix((0,), copy=False), fill, fmt)[1]
+
+    def _binsparse(self, arrays=True):
+        """``(descriptor, arrays)``, or the descriptor alone for ``arrays=False``."""
+        from ..core.tensor_layout import Layout
+        from ..io import _binsparse
+
+        if self.ndim == 0:
+            raise TypeError("binsparse: a 0-d array has no sparse format")
+        T = self._T()
+        fill = None if _utils.same_value(self._fill, 0) else self._fill
+        if self.ndim == 1:
+            v = T.to_vector()
+            if not arrays:
+                return _binsparse.vector_descriptor(v, fill)
+            return _binsparse.vector_binsparse(v, fill)
+        if self.ndim == 2 and T._layout in {Layout((0,), (1,)), Layout((1,), (0,))}:
+            M = T._M
+            out = _binsparse.matrix_binsparse(M, fill) if arrays else (
+                _binsparse.matrix_descriptor(M, fill), None)  # fmt: skip
+            if T._layout == Layout((1,), (0,)):
+                # (stored by column: the stored Matrix is the transpose, by row)
+                b = out[0]["binsparse"]
+                b["format"] = {"CSR": "CSC", "DCSR": "DCSC", "DMATR": "DMATC"}[b["format"]]
+                b["shape"] = b["shape"][::-1]
+            return out if arrays else out[0]
+        coords, values = T.to_coo()
+        out = _binsparse.coo_binsparse(self.shape, coords, values, self.dtype, fill)
+        return out if arrays else out[0]
+
     def __repr__(self):
         fill = self._fill.item()
         if self.ndim == 0:

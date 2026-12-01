@@ -2495,6 +2495,8 @@ def test_expr_is_like_vector(v):
         "update",
     }
     ignore = {"__sizeof__", "_ewise_add", "_ewise_mult", "_ewise_union", "_inner", "_vxm"}
+    # (the binsparse prototype is on collections only, not on expressions)
+    ignore |= {"__binsparse__", "__binsparse_descriptor__"}
     assert attrs - expr_attrs - ignore == expected, (
         "If you see this message, you probably added a method to Vector.  You may need to "
         "add an entry to `vector` or `matrix_vector` set in `graphblas.core.automethods` "
@@ -2544,6 +2546,8 @@ def test_index_expr_is_like_vector(v):
         "resize",
     }
     ignore = {"__sizeof__", "_ewise_add", "_ewise_mult", "_ewise_union", "_inner", "_vxm"}
+    # (the binsparse prototype is on collections only, not on expressions)
+    ignore |= {"__binsparse__", "__binsparse_descriptor__"}
     assert attrs - expr_attrs - ignore == expected, (
         "If you see this message, you probably added a method to Vector.  You may need to "
         "add an entry to `vector` or `matrix_vector` set in `graphblas.core.automethods` "
