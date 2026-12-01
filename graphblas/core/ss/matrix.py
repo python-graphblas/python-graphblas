@@ -4042,6 +4042,10 @@ class ss:
     def selectk(self, how, k, order="rowwise", *, name=None):
         """Select (up to) k elements from each row (default) or column.
 
+        For the k largest or smallest values in each row, use ``compactify`` with
+        ``how="largest"`` or ``how="smallest"``, as the user guide recipe "Keep the k
+        largest values in each row" shows.
+
         Parameters
         ----------
         how : str
@@ -4107,7 +4111,11 @@ class ss:
     ):
         """Shift all values to the left (or up) so all values in a row (or column) are contiguous.
 
-        This returns a new Matrix.
+        This returns a new Matrix. With ``how="largest"`` and ``k``, it is a per-row top-k:
+        the k largest values in each row, largest first, or with ``asindex=True`` their
+        columns. Ties are broken arbitrarily. The user guide recipe "Keep the k largest
+        values in each row" breaks them by column with ``Matrix.ss.sort`` instead, and
+        keeps the values in place.
 
         Parameters
         ----------

@@ -1477,7 +1477,8 @@ class ss:
                Chosen values may not be ordered randomly
             - "first": choose the first k elements
             - "last": choose the last k elements
-            - "largest": choose the k largest elements.  If tied, any may be chosen.
+            - "largest": choose the k largest elements (a top-k).  If tied, any may be
+              chosen; to break ties by index, see ``Vector.ss.sort``.
             - "smallest": choose the k smallest elements.  If tied, any may be chosen.
         k : int
             The number of elements to choose
@@ -1520,7 +1521,8 @@ class ss:
     def compactify(self, how="first", size=None, *, reverse=False, asindex=False, name=None):
         """Shift all values to the beginning so all values are contiguous.
 
-        This returns a new Vector.
+        This returns a new Vector. With ``how="largest"`` and ``size=k``, it is a top-k: the
+        k largest values, largest first, or with ``asindex=True`` their indices.
 
         Parameters
         ----------
