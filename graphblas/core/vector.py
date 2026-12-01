@@ -7,7 +7,16 @@ from .. import backend, binary, monoid, select, semiring, unary
 from ..dtypes import _INDEX, FP64, INT64, UINT64, lookup_dtype, unify
 from ..exceptions import DimensionMismatch, GrB_NO_VALUE, NoValue, check_status, check_status_carg
 from . import _supports_udfs, automethods, ffi, lib, utils
-from .base import BaseExpression, BaseType, _is_recording, call
+from .base import (
+    _FINISHERS,
+    BaseExpression,
+    BaseType,
+    _finish_pending,
+    _is_recording,
+    _pending_finisher,
+    _threads,
+    call,
+)
 from .descriptor import lookup as descriptor_lookup
 from .dtypes import _raise_dtype_or_arraylike, _supports_complex
 from .expr import _ALL_INDICES, AmbiguousAssignOrExtract, IndexerResolver, InfixExprBase, Updater
@@ -397,6 +406,8 @@ class Vector(BaseType):
             if idx < 0:
                 idx += size
             if 0 <= idx < size:
+                if len(_threads) > 1:
+                    _finish_pending((self,))
                 dtype = self.dtype
                 res = ffi_new(f"{dtype.c_type}*")
                 err_code = utils.libget(f"GrB_Vector_extractElement_{dtype.name}")(
@@ -540,6 +551,8 @@ class Vector(BaseType):
     @property
     def _nvals(self):
         """Like nvals, but doesn't record calls."""
+        if len(_threads) > 1:
+            _finish_pending((self,))
         n = ffi_new("GrB_Index*")
         check_status(lib.GrB_Vector_nvals(n, self.gb_obj[0]), self)
         return n[0]
@@ -737,11 +750,15 @@ class Vector(BaseType):
             "complete" establishes a "happens-before" relation useful with multi-threading.
             See GraphBLAS documentation for more details.
 
-        In `non-blocking mode <../user_guide/init.html#graphblas-modes>`__,
-        the computations may be delayed and not yet safe to use by multiple threads.
-        Use wait to force completion of the Vector.
+        SuiteSparse:GraphBLAS defers some work: in `non-blocking mode
+        <../user_guide/init.html#graphblas-modes>`__, entries set one at a time are inserted
+        later and the indices of a result may be left unsorted, and in either mode, deleted
+        entries are removed later. The next operation that reads the Vector does that work in
+        place; wait does it now.
 
-        Has no effect in `blocking mode <../user_guide/init.html#graphblas-modes>`__.
+        While more than one thread runs, python-graphblas does that work before any read, so
+        threads may share the Vector without calling wait first; see `threads
+        <../user_guide/init.html#threads>`__.
 
         """
         how = how.lower()
@@ -781,6 +798,8 @@ class Vector(BaseType):
                 idx += size
             if idx < 0 or idx >= size:
                 raise IndexError(f"Index out of range: index={index}, size={size}")
+            if len(_threads) > 1:
+                _finish_pending((self,))
             dtype = self.dtype
             res = ffi_new(f"{dtype.c_type}*")
             err_code = utils.libget(f"GrB_Vector_extractElement_{dtype.name}")(
@@ -2475,6 +2494,8 @@ class VectorIndexExpr(AmbiguousAssignOrExtract):
 utils._output_types[Vector] = Vector
 utils._output_types[VectorIndexExpr] = Vector
 utils._output_types[VectorExpression] = Vector
+# What GraphBLAS reads when handed one: see ``base._finish_pending``
+_FINISHERS[Vector] = _pending_finisher(lib.GrB_Vector_get_INT32, lib.GrB_Vector_wait)
 
 # Import matrix to import infix to import infixmethods, which has side effects
 from . import matrix  # noqa: E402, F401 isort:skip

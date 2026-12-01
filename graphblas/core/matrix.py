@@ -15,7 +15,16 @@ from ..exceptions import (
     check_status_carg,
 )
 from . import _supports_udfs, automethods, ffi, lib, utils
-from .base import BaseExpression, BaseType, _is_recording, call
+from .base import (
+    _FINISHERS,
+    BaseExpression,
+    BaseType,
+    _finish_pending,
+    _is_recording,
+    _pending_finisher,
+    _threads,
+    call,
+)
 from .descriptor import lookup as descriptor_lookup
 from .dtypes import _raise_dtype_or_arraylike
 from .expr import _ALL_INDICES, AmbiguousAssignOrExtract, IndexerResolver, InfixExprBase, Updater
@@ -461,6 +470,8 @@ class Matrix(BaseType):
                     if self._is_transposed:
                         rowidx, colidx = colidx, rowidx
                     dtype = self.dtype
+                    if len(_threads) > 1:
+                        _finish_pending((self,))
                     res = ffi_new(f"{dtype.c_type}*")
                     err_code = utils.libget(f"GrB_Matrix_extractElement_{dtype.name}")(
                         res, self.gb_obj[0], rowidx, colidx
@@ -624,6 +635,8 @@ class Matrix(BaseType):
     @property
     def _nvals(self):
         """Like nvals, but doesn't record calls."""
+        if len(_threads) > 1:
+            _finish_pending((self,))
         n = ffi_new("GrB_Index*")
         check_status(lib.GrB_Matrix_nvals(n, self.gb_obj[0]), self)
         return n[0]
@@ -911,14 +924,17 @@ class Matrix(BaseType):
             "complete" establishes a "happens-before" relation useful with multi-threading.
             See GraphBLAS documentation for more details.
 
-        In `non-blocking mode <../user_guide/init.html#graphblas-modes>`__,
-        the computations may be delayed and not yet safe to use by multiple threads.
-        Use wait to force completion of the Matrix.
+        SuiteSparse:GraphBLAS defers some work: in `non-blocking mode
+        <../user_guide/init.html#graphblas-modes>`__, entries set one at a time are inserted
+        later and the indices of a result may be left unsorted, and in either mode, deleted
+        entries are removed later. The next operation that reads the Matrix does that work in
+        place; wait does it now. "materialize" may also build the hyper_hash of a hypersparse
+        Matrix with more than 1024 non-empty rows or columns, such as one from ``from_coo``
+        or an import; see ``Matrix.ss.unpack_hyperhash``.
 
-        In `blocking mode <../user_guide/init.html#graphblas-modes>`__, computations are
-        already complete. With SuiteSparse:GraphBLAS, "materialize" may still build the
-        hyper_hash of a hypersparse Matrix with more than 1024 non-empty rows or columns,
-        such as one from ``from_coo`` or an import; see ``Matrix.ss.unpack_hyperhash``.
+        While more than one thread runs, python-graphblas does that work before any read, so
+        threads may share the Matrix without calling wait first; see `threads
+        <../user_guide/init.html#threads>`__.
 
         """
         how = how.lower()
@@ -972,6 +988,8 @@ class Matrix(BaseType):
                 # untransposed parent, so extract the mirrored element.
                 rowidx, colidx = colidx, rowidx
             dtype = self.dtype
+            if len(_threads) > 1:
+                _finish_pending((self,))
             res = ffi_new(f"{dtype.c_type}*")
             err_code = utils.libget(f"GrB_Matrix_extractElement_{dtype.name}")(
                 res, self.gb_obj[0], rowidx, colidx
@@ -4207,6 +4225,9 @@ utils._output_types[Matrix] = Matrix
 utils._output_types[MatrixIndexExpr] = Matrix
 utils._output_types[MatrixExpression] = Matrix
 utils._output_types[TransposedMatrix] = TransposedMatrix
+# What GraphBLAS reads when handed one: see ``base._finish_pending``
+_FINISHERS[Matrix] = _pending_finisher(lib.GrB_Matrix_get_INT32, lib.GrB_Matrix_wait)
+_FINISHERS[TransposedMatrix] = lambda T: _FINISHERS[Matrix](T._matrix)
 
 # Import infix to import infixmethods, which has side effects
 from . import infix  # noqa: E402, F401 isort:skip

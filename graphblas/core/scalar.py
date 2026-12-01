@@ -6,7 +6,7 @@ from .. import _config_bool, backend, binary, monoid
 from ..dtypes import _INDEX, FP64, _index_dtypes, lookup_dtype, unify
 from ..exceptions import EmptyObject, check_status
 from . import _has_numba, _supports_udfs, automethods, ffi, lib, utils
-from .base import BaseExpression, BaseType, _is_recording, call
+from .base import BaseExpression, BaseType, _finish_pending, _is_recording, _threads, call
 from .expr import AmbiguousAssignOrExtract
 from .literals import (
     _SINGLE_PRECISION,
@@ -1074,6 +1074,8 @@ class ScalarIndexExpr(AmbiguousAssignOrExtract):
         ):
             indices = self.resolved_indexes.indices
             result = Scalar(parent.dtype, is_cscalar=False, name=name)  # pragma: is_grbscalar
+            if len(_threads) > 1:
+                _finish_pending((parent,))
             if len(indices) == 1:
                 err_code = lib.GrB_Vector_extractElement_Scalar(
                     result.gb_obj[0], parent.gb_obj[0], indices[0].index._carg

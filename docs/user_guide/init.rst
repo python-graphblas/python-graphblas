@@ -40,6 +40,30 @@ removing a single element at a time. In nonblocking mode, this is much more effi
 element additions are queued up and the object container is fully computed at the last possible
 moment.
 
+.. _threads:
+
+Threads
+-------
+
+Several threads may read the same Matrix or Vector at once, each computing into objects of its
+own. A thread that changes an object while other threads use it must be kept apart from them,
+for example with a lock.
+
+SuiteSparse:GraphBLAS defers some work on an object. In nonblocking mode, entries set one at a
+time are inserted later and the indices of a result may be left unsorted; in either mode, deleted
+entries are removed later. The next operation that reads the object does that work in place. If
+several threads read the object at once, each would do it at the same time, and the object would
+be corrupted. So while more than one thread runs, python-graphblas does that work once, under a
+lock, before GraphBLAS reads the object; with one thread, nothing changes. ``wait()`` does the
+work ahead of time.
+
+The threads counted are the ones Python's ``threading`` module knows. If threads started outside
+it, by a C extension for example, call python-graphblas, call ``wait()`` on an object before they
+read it. While several threads run, each read of a Matrix or Vector first asks SuiteSparse whether
+it has deferred work, which takes a fraction of a microsecond, and an object whose indices were
+left unsorted is sorted before it is read. Jupyter and IPython run threads of their own, so there
+this is always the case.
+
 Default Initialization
 ----------------------
 
