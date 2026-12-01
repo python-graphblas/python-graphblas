@@ -124,3 +124,33 @@ def test_array_round_trips_keep_the_fill():
         gb.io.from_binsparse(x)
     with pytest.raises(BufferError):
         xp.sparse.from_binsparse(x, copy=False)
+
+
+def test_requested_format_on_either_backend():
+    """A Matrix writes the format a consumer asks for, or raises TypeError if it cannot.
+
+    Without SuiteSparse's exports (suitesparse-vanilla) it writes CSR only: the arrays
+    must be the ones the asked-for descriptor names.
+    """
+    M = gb.Matrix.from_coo([0, 1, 1], [2, 0, 1], [1.0, 2.0, 3.0], nrows=2, ncols=3)
+    index_types = {"pointers_to_1": "uint64", "indices_1": "uint64"}
+    csr = _binsparse.descriptor("CSR", (2, 3), 3, {**index_types, "values": "float64"})
+    assert gb.io.from_binsparse(M, descriptor=csr).isequal(M, check_dtype=True)
+    coo_types = {"indices_0": "uint64", "indices_1": "uint64", "values": "float64"}
+    coo = _binsparse.descriptor("COO", (2, 3), 3, coo_types)
+    if suitesparse:
+        assert gb.io.from_binsparse(M, descriptor=coo).isequal(M, check_dtype=True)
+    else:
+        with pytest.raises(
+            TypeError, match="cannot write format 'COO' with the suitesparse-vanilla"
+        ):
+            M.__binsparse__(descriptor=coo)
+    int32 = _binsparse.descriptor(
+        "CSR", (2, 3), 3, {"pointers_to_1": "int32", "indices_1": "int32", "values": "float64"}
+    )
+    with pytest.raises(TypeError, match="writes uint64 indices, not int32 for pointers_to_1"):
+        M.__binsparse__(descriptor=int32)
+    if suitesparse:
+        dense = _binsparse.descriptor("DMATR", (2, 3), 3, {"values": "float64"})
+        with pytest.raises(TypeError, match="a dense format needs every position stored"):
+            M.__binsparse__(descriptor=dense)

@@ -146,6 +146,9 @@ def _matrix_parts(A, fmt=None):
         if fmt == "fullr":
             return "DMATR", {}, values.ravel(order="C"), iso
         return "DMATC", {}, values.ravel(order="F"), iso
+    if fmt not in {None, "CSR"}:
+        # Without SuiteSparse's exports, this side writes CSR only
+        raise TypeError(f"binsparse: cannot write format {fmt!r} with the {backend} backend")
     indptr, cols, values = A.to_csr(sort=True)
     return "CSR", {"pointers_to_1": indptr, "indices_1": cols}, values, False
 
