@@ -6,11 +6,14 @@ import numpy as np
 import pytest
 
 import graphblas as gb
+from graphblas.core.tensor import _has_container
 from graphblas.io import _binsparse
 
 from .conftest import autocompute, supports_udfs
 
 suitesparse = gb.backend == "suitesparse"
+# graphblas.array_api makes Arrays with the suitesparse backend and SuiteSparse 10 or later
+arrays = suitesparse and _has_container()
 
 
 def _consistent(obj):
@@ -105,7 +108,7 @@ def test_read_what_other_libraries_send():
                                               "values": np.array([1.0, 2.0])}))  # fmt: skip
 
 
-@pytest.mark.skipif(not suitesparse, reason="SuiteSparse formats")
+@pytest.mark.skipif(not arrays, reason="graphblas.array_api needs SuiteSparse 10")
 def test_array_round_trips_keep_the_fill():
     xp = pytest.importorskip("graphblas.array_api")
     rng = np.random.default_rng(1)
@@ -269,7 +272,7 @@ def test_read_arrays_that_are_not_numpy():
         assert gb.io.from_binsparse(_Exported(desc, arrays)).isequal(expected, check_dtype=True)
 
 
-@pytest.mark.skipif(not suitesparse, reason="SuiteSparse formats")
+@pytest.mark.skipif(not arrays, reason="graphblas.array_api needs SuiteSparse 10")
 def test_array_stored_by_column():
     """An Array stored by column (a transpose) writes CSC, DCSC or DMATC in its own shape."""
     xp = pytest.importorskip("graphblas.array_api")
@@ -286,7 +289,7 @@ def test_array_stored_by_column():
         assert xp.all(y == x)
 
 
-@pytest.mark.skipif(not suitesparse, reason="SuiteSparse formats")
+@pytest.mark.skipif(not arrays, reason="graphblas.array_api needs SuiteSparse 10")
 def test_array_writes_a_requested_format():
     xp = pytest.importorskip("graphblas.array_api")
     a = np.array([[1.0, 1.0, 5.0], [2.0, 1.0, 3.0]])
@@ -307,16 +310,15 @@ def test_array_writes_a_requested_format():
 
 
 def test_sparse_from_binsparse_refuses_0d():
+    # (it raises before making an Array, so on any backend)
     xp = pytest.importorskip("graphblas.array_api")
-    if not suitesparse:
-        pytest.skip("Tensor requires the suitesparse backend")
     desc = _binsparse.descriptor({"custom": {"level": {**_COO_LEVEL, "rank": 0}}}, (), 1,
                                  {"values": "float64"})  # fmt: skip
     with pytest.raises(TypeError, match="a 0-d array has no sparse format"):
         xp.sparse.from_binsparse(_Exported(desc, {"values": np.array([1.0])}))
 
 
-@pytest.mark.skipif(not suitesparse, reason="SuiteSparse formats")
+@pytest.mark.skipif(not arrays, reason="graphblas.array_api needs SuiteSparse 10")
 def test_asarray_of_binsparse():
     """Asarray reads an object with __binsparse__ with its fill, and checks or casts."""
     xp = pytest.importorskip("graphblas.array_api")
