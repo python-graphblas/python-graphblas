@@ -5541,6 +5541,9 @@ def test_udt_needs_numba_matches_what_numba_does(monkeypatch):
     text_rec = reg([("dn_x", np.int64), ("dn_y", "U4")], "_DnTextRec")
     half_rec = reg([("dn_h", np.float16)], "_DnHalf")
     text = reg("U13", "_DnText")
+    # (shapes no other test registers: an anonymous UDT takes the last name given)
+    pair = reg((np.int32, (2, 3)), "_DnPair")
+    complex_pair = reg((np.complex128, (3, 1)), "_DnComplexPair")
     rows = [
         (binary.eq, (text, text), "numba"),
         (unary.ainv, (rec,), "numba"),
@@ -5549,6 +5552,8 @@ def test_udt_needs_numba_matches_what_numba_does(monkeypatch):
         (binary.first, (rec, rec), "numba"),
         (binary.first, (rec, other_rec), "numba"),
         (binary.plus, (rec, INT64), "numba"),
+        (binary.plus, (pair, pair), "numba"),  # arrays: their elements are typed
+        (binary.max, (complex_pair, complex_pair), "binary.max does not work with (_DnComplexP"),
         (monoid.any, (rec,), "numba"),
         (monoid.max, (complex_rec,), "binary.max does not work with (_DnComplex, _DnComplex): "),
         (monoid.max, (date_rec,), "monoid.max does not work with _DnDate: field 'dn_y'"),
@@ -5566,13 +5571,14 @@ def test_udt_needs_numba_matches_what_numba_does(monkeypatch):
         (binary.lt, (rec,), None),
         (select.valuegt, (rec,), None),
         (unary.ainv, (text,), None),  # a lifted op needs a record or an array
+        (monoid.plus, (date_rec,), None),  # no zero date for an identity; Numba fails first
     ]
     if supports_udfs:
         for gb_op, op_types, expected in rows:
             if expected == "numba":
                 get_typed_op(gb_op, *op_types)
             elif expected is None:
-                with pytest.raises((KeyError, DomainMismatch)):
+                with pytest.raises((KeyError, DomainMismatch, UdfParseError)):
                     get_typed_op(gb_op, *op_types)
             else:
                 with pytest.raises(KeyError, match=re.escape(expected)):
@@ -5591,6 +5597,17 @@ def test_udt_needs_numba_matches_what_numba_does(monkeypatch):
             with pytest.raises(KeyError, match=re.escape(expected)):
                 _udt_needs_numba_error(gb_op, *op_types)
     assert _udt_needs_numba_error(binary.plus, INT64, INT64) is None  # no UDT
+
+
+def test_agg_on_a_udt_its_monoid_does_not_lift_to(monkeypatch):
+    """An aggregator whose monoid does not lift to a UDT, even with Numba, does not say to
+    install Numba: ``_udt_needs_numba`` raises the monoid's own error there.
+    """
+    half = dtypes.register_anonymous(np.dtype([("ah_h", np.float16)]), "_AggHalf")
+    monkeypatch.setattr(gb.core.udt, "_has_numba", False)
+    with pytest.raises(KeyError, match="sum does not work with _AggHalf") as info:
+        agg.sum[half]
+    assert "numba" not in str(info.value)
 
 
 @pytest.mark.skipif("not supports_udfs")
@@ -5642,11 +5659,10 @@ def test_numba_cannot_type_matches_registration():
         for np_type in cannot:
             with pytest.raises(ValueError, match="Numba, which python-graphblas uses for UDTs"):
                 dtypes.register_anonymous(np_type)
-    try:
-        import ml_dtypes
-    except ImportError:  # optional
-        return
-    assert _numba_cannot_type(np.dtype(ml_dtypes.bfloat16))  # not a numpy type
+    # A scalar type that is not numpy's own, as ml_dtypes' bfloat16 is; numpy's test type
+    # rational is one
+    rational = pytest.importorskip("numpy._core._rational_tests").rational
+    assert _numba_cannot_type(np.dtype(rational))
 
 
 @pytest.mark.skipif("supports_udfs")
