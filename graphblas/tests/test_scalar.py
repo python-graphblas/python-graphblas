@@ -459,6 +459,30 @@ def test_scalar_to_numpy(s):
         assert a.shape == b.shape
 
 
+@pytest.mark.parametrize("dtype", ["BOOL", "INT8", "FP32", "FP64", "FC64"])
+@pytest.mark.parametrize("is_cscalar", [False, True])
+def test_empty_scalar_to_numpy_raises(dtype, is_cscalar):
+    """An empty Scalar has no value for a numpy array, except as ``None`` in an object array.
+
+    ``np.array(None, dtype)`` would make NaN of a float and False of a bool, which a stored
+    NaN or False also gives, so ``np.asarray`` and numpy functions raise as ``float(s)`` does.
+    """
+    if dtype == "FC64" and not dtypes._supports_complex:
+        pytest.skip("no complex types on this backend")
+    s = Scalar(dtype, is_cscalar=is_cscalar)
+    with pytest.raises(TypeError, match="empty Scalar"):
+        np.asarray(s)
+    with pytest.raises(TypeError, match="empty Scalar"):
+        np.asarray(s, dtype=float)
+    with pytest.raises(TypeError, match="empty Scalar"):
+        np.add(s, 1)
+    assert np.asarray(s, dtype=object).item() is None
+    assert not s  # documented: an empty Scalar is falsy
+    s.value = 0
+    assert np.asarray(s).item() == 0
+    assert np.asarray(s).dtype == s.dtype.np_type
+
+
 def test_uint64_top_half_from_value():
     """An int from 2**63 to 2**64 - 1 goes into a UINT64 GrB_Scalar, Vector or Matrix.
 
