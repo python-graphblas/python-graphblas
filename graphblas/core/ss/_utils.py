@@ -1,10 +1,13 @@
 import hashlib
 import itertools
+import math
 import re
+from ast import literal_eval
 
+import numpy as np
 from suitesparse_graphblas.utils import unclaim_buffer
 
-from ...exceptions import _error_code_lookup
+from ...exceptions import DomainMismatch, _error_code_lookup
 from .. import _has_numba, ffi, lib
 from ..dtypes import _string_to_dtype
 
@@ -74,7 +77,7 @@ def _resolve_serialized_dtype(data_obj, data_nbytes, obj_kind):
     return _string_to_dtype(ffi.string(dtype_char).decode())
 
 
-def _serialized_udt_stand_in(dtype, data_obj, data_nbytes, obj_kind):
+def _serialized_udt_stand_in(dtype, data_obj, data_nbytes, obj_kind, *, check_layout):
     """Return a stand-in GrB_Type to deserialize a UDT into, or None if ``dtype`` itself will do.
 
     SuiteSparse deserializes a UDT only into a type of the C name the blob records: the
@@ -84,6 +87,11 @@ def _serialized_udt_stand_in(dtype, data_obj, data_nbytes, obj_kind):
     differ, this makes a type of ``dtype``'s size under the blob's name; the caller
     deserializes into it, moves the arrays to an object of ``dtype``, and frees it with
     ``GrB_Type_free``.
+
+    With ``check_layout`` (a ``dtype`` the caller gave, not one read from the blob), the
+    blob's layout must be ``dtype``'s (:func:`_check_serialized_layout`), whether or not the
+    C names match: SuiteSparse checks only the name and the size, and would read the bytes
+    of another layout of the same size as ``dtype``'s fields.
     """
     if not dtype._is_udt:
         return None
@@ -97,13 +105,88 @@ def _serialized_udt_stand_in(dtype, data_obj, data_nbytes, obj_kind):
         raise _error_code_lookup[info](
             f"{obj_kind} deserialize failed to get the C name of {dtype}"
         )
-    if ffi.string(blob_name) == ffi.string(own_name):
+    same_name = ffi.string(blob_name) == ffi.string(own_name)
+    if check_layout:
+        # A blob of the same C name whose layout cannot be read is taken, as before; one of
+        # another name is not, since only its layout says the stand-in may hold it
+        _check_serialized_layout(dtype, data_obj, data_nbytes, obj_kind, required=not same_name)
+    if same_name:
         return None
     stand_in = ffi.new("GrB_Type*")
     info = lib.GxB_Type_new(stand_in, dtype.np_type.itemsize, blob_name, ffi.NULL)
     if info != lib.GrB_SUCCESS:  # pragma: no cover (safety)
         raise _error_code_lookup[info](f"{obj_kind} deserialize failed to make a type")
     return stand_in
+
+
+def _check_serialized_layout(dtype, data_obj, data_nbytes, obj_kind, *, required):
+    """Raise DomainMismatch unless the blob's UDT has ``dtype``'s layout.
+
+    The layout is each leaf's dtype and byte offset (:func:`_leaf_layout`); field names do
+    not matter, so a record read as one of renamed fields keeps its values. The blob's layout
+    is the numpy dtype ``serialize`` stores in its ``GrB_NAME``. A blob that records none this
+    can read raises only if ``required``.
+    """
+    np_type = _serialized_np_type(data_obj, data_nbytes)
+    if np_type is None:
+        if required:
+            raise DomainMismatch(
+                f"{obj_kind} deserialize: the data records no UDT layout to check against "
+                f"{dtype} ({dtype.np_type}); its type may be a built-in one"
+            )
+        return
+    if _leaf_layout(np_type) != _leaf_layout(dtype.np_type):
+        raise DomainMismatch(
+            f"{obj_kind} deserialize: the data holds elements of {np_type}, a layout that "
+            f"differs from {dtype} ({dtype.np_type}); give a dtype of the same layout, or none"
+        )
+
+
+def _serialized_np_type(data_obj, data_nbytes):
+    """Return the numpy dtype a blob's ``GrB_NAME`` records, or None if it records none.
+
+    It is what :func:`_resolve_serialized_dtype` reads, without registering a UDT.
+    """
+    size = ffi.new("size_t*")
+    if lib.GxB_Serialized_get_SIZE(data_obj, size, lib.GrB_NAME, data_nbytes) != lib.GrB_SUCCESS:
+        return None  # pragma: no cover (safety)
+    name = ffi.new(f"char[{size[0]}]")
+    info = lib.GxB_Serialized_get_String(data_obj, name, lib.GrB_NAME, data_nbytes)
+    if info != lib.GrB_SUCCESS:  # pragma: no cover (safety)
+        return None
+    s = ffi.string(name).decode()
+    try:
+        return np.dtype(literal_eval(s))
+    except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError):
+        pass
+    if s.isidentifier():
+        # A type numpy knows by name, such as ml_dtypes' bfloat16, whose ``str`` is "<V2"
+        try:
+            return np.dtype(s)
+        except TypeError:
+            pass
+    return None
+
+
+def _leaf_layout(np_type, offset=0):
+    """Return ``[(offset, dtype)]`` of each scalar leaf of ``np_type``, ignoring field names.
+
+    Records and subarrays are flattened, so ``int64[2]`` and a record of two int64 fields
+    have the same layout, and a record and its fields swapped do not.
+    """
+    if np_type.names is not None:
+        leaves = []
+        for name in np_type.names:
+            sub, sub_offset = np_type.fields[name][:2]
+            leaves += _leaf_layout(sub, offset + sub_offset)
+        return leaves
+    if np_type.subdtype is not None:
+        base, shape = np_type.subdtype
+        leaves = []
+        for k in range(math.prod(shape)):
+            leaves += _leaf_layout(base, offset + k * base.itemsize)
+        return leaves
+    return [(offset, np_type)]
 
 
 def _jit_c_source(name, funcname, jit_c_definition, types=()):

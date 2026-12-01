@@ -13,7 +13,7 @@ import graphblas as gb
 from graphblas import Matrix, Vector, backend
 from graphblas.core import _supports_udfs as supports_udfs
 from graphblas.core.utils import _distinct_buffers, values_to_numpy_buffer
-from graphblas.exceptions import InvalidValue
+from graphblas.exceptions import DomainMismatch, InvalidValue
 
 if backend != "suitesparse":
     pytest.skip("gb.ss and A.ss only available with suitesparse backend", allow_module_level=True)
@@ -859,8 +859,8 @@ def test_deserialize_udt_into_a_type_of_another_c_name():
     """A UDT object deserializes into a dtype whose C name differs from the blob's.
 
     SuiteSparse takes a UDT only into a type of the C name the blob records. Here the dtype is
-    another layout of the same size, as an explicit ``dtype=`` can give, so the C names differ
-    in this one process; the values come back as the bytes of the new layout.
+    the same layout with other field names, as an explicit ``dtype=`` can give, so the C names
+    differ in this one process; the values come back field by field.
     """
     writer_type = gb.dtypes.register_anonymous(
         np.dtype([("dsx_a", np.int64), ("dsx_b", np.float64)]), "_DeserializeWriterType"
@@ -887,6 +887,45 @@ def test_deserialize_udt_into_a_type_of_another_c_name():
     C << B.T
     assert w2.to_coo()[1].tolist() == [(7, 2.5)]
     assert C.to_coo()[2].tolist() == [(8, -1.5)]
+
+
+def test_deserialize_udt_as_another_layout_raises():
+    """An explicit ``dtype=`` of another layout of the same size raises DomainMismatch.
+
+    SuiteSparse checks only a UDT's C name and size, so it would read the bytes of a record
+    of int64 and float64 as the fields of, say, the record swapped: silent wrong values. The
+    layout the blob records must match the dtype's, leaf by leaf, apart from field names.
+    """
+    writer_type = gb.dtypes.register_anonymous(
+        np.dtype([("dsy_a", np.int64), ("dsy_b", np.float64)]), "_DeserializeLayoutWriter"
+    )
+    v = Vector(writer_type, 4)
+    v[1] = (7, 2.5)
+    A = Matrix(writer_type, 2, 3)
+    A[1, 2] = (8, -1.5)
+    v_blob = v.ss.serialize()
+    A_blob = A.ss.serialize()
+    for np_type in [
+        np.dtype([("dsy_b", np.float64), ("dsy_a", np.int64)]),
+        np.dtype((np.int64, 2)),
+        np.dtype((np.float64, 2)),
+        np.dtype("S16"),
+    ]:
+        other = gb.dtypes.register_anonymous(np_type)
+        with pytest.raises(DomainMismatch, match="a layout that differs"):
+            Vector.ss.deserialize(v_blob, dtype=other)
+        with pytest.raises(DomainMismatch, match="a layout that differs"):
+            Matrix.ss.deserialize(A_blob, dtype=other)
+    # The same leaves under other field names, and the writer's own type, still work
+    renamed = gb.dtypes.register_anonymous(
+        np.dtype([("dsy_c", np.int64), ("dsy_d", np.float64)]), "_DeserializeLayoutRenamed"
+    )
+    for dtype in [renamed, writer_type, None]:
+        assert Vector.ss.deserialize(v_blob, dtype=dtype).to_coo()[1].tolist() == [(7, 2.5)]
+        assert Matrix.ss.deserialize(A_blob, dtype=dtype).to_coo()[2].tolist() == [(8, -1.5)]
+    # A built-in object records no UDT layout, and a UDT does not hold it
+    with pytest.raises(DomainMismatch, match="no UDT layout"):
+        Vector.ss.deserialize(Vector.from_coo([1], [5]).ss.serialize(), dtype=renamed)
 
 
 _SERIALIZE_UDTS_SCRIPT = """
@@ -916,6 +955,23 @@ if mode == "write":
         for kind, obj in [("Vector", v), ("Matrix", A)]:
             with open(os.path.join(folder, f"{key}.{kind}"), "wb") as f:
                 f.write(obj.ss.serialize().tobytes())
+elif mode == "read-other-layout":
+    # Another layout of each size: "named" under the writer's C name gbudt_Pt, the others
+    # under other C names. Each must raise, not read the bytes as these fields.
+    OTHER = {
+        "record": gb.dtypes.register_anonymous(np.dtype([("y", np.float64), ("x", np.int64)])),
+        "named": gb.dtypes.register_new("Pt", np.dtype([("v", np.uint16), ("u", np.int16)])),
+        "array": gb.dtypes.register_anonymous(np.dtype((np.float32, (3,)))),
+    }
+    for name in sorted(os.listdir(folder)):
+        key, kind = name.split(".")
+        data = np.fromfile(os.path.join(folder, name), np.uint8)
+        try:
+            getattr(gb, kind).ss.deserialize(data, dtype=OTHER[key])
+        except gb.exceptions.DomainMismatch:
+            print(name, "refused")
+        else:
+            print(name, "READ")
 else:
     if mode == "read-after-other":
         gb.dtypes.register_anonymous(np.dtype([("z", np.int32), ("w", np.int32)]))
@@ -937,7 +993,9 @@ def test_deserialize_udt_in_another_process(tmp_path):
     The writer registers its UDTs after another, and one with ``register_new``, so their C
     names differ from the ones the reader gives the same layouts, which SuiteSparse used to
     refuse with an empty DomainMismatch. The reader also runs after registering a UDT of its
-    own.
+    own. A reader that gives each blob another layout of the same size, under the writer's
+    C name (``register_new("Pt", ...)``) or another, gets DomainMismatch, not the bytes read
+    as its fields.
     """
     package_root = Path(gb.__file__).resolve().parents[1]
     blocker = tmp_path / "blocker" / "numba"
@@ -972,3 +1030,9 @@ def test_deserialize_udt_in_another_process(tmp_path):
                     for key in ["array", "named", "record"]
                     for kind in ["Matrix", "Vector"]
                 ], (write_numba, read_numba, mode)
+            lines = run(["read-other-layout", str(folder)], with_numba=read_numba)
+            assert lines == [
+                f"{key}.{kind} refused"
+                for key in ["array", "named", "record"]
+                for kind in ["Matrix", "Vector"]
+            ], (write_numba, read_numba)

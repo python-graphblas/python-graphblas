@@ -4389,13 +4389,15 @@ class ss:
         else:
             data = np.frombuffer(data, np.uint8)
         data_obj = ffi.from_buffer("void*", data)
-        if dtype is None:
-            dtype = _resolve_serialized_dtype(data_obj, data.nbytes, "Matrix")
-        else:
+        if check_layout := dtype is not None:
             dtype = lookup_dtype(dtype)
+        else:
+            dtype = _resolve_serialized_dtype(data_obj, data.nbytes, "Matrix")
         desc = get_descriptor(**opts)
         gb_obj = ffi_new("GrB_Matrix*")
-        stand_in = _serialized_udt_stand_in(dtype, data_obj, data.nbytes, "Matrix")
+        stand_in = _serialized_udt_stand_in(
+            dtype, data_obj, data.nbytes, "Matrix", check_layout=check_layout
+        )
         try:
             check_status_carg(
                 lib.GxB_Matrix_deserialize(
