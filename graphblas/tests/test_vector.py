@@ -2076,6 +2076,12 @@ def test_select_positional_thunk_compares_exactly():
     ]:
         assert v.select(op, thunk).new().to_coo()[0].tolist() == kept, (op, thunk)
     assert v.apply(indexunary.rowgt, -0.5).new().to_coo()[1].tolist() == [True] * 4
+    # A lazy Scalar expression compares as the Scalar it computes, not as its INT64 cast
+    minus_half = Scalar.from_value(-0.25) + Scalar.from_value(-0.25)
+    assert v.select(select.rowle, minus_half).new().nvals == 0
+    nan_sum = Vector.from_coo([0], [np.nan]).reduce(monoid.plus)
+    assert v.select(select.rowgt, nan_sum).new().nvals == 0
+    assert v.select(select.rowle, Vector.from_coo([0], [-0.5])[0]).new().nvals == 0
 
 
 def test_select_value_thunk_of_another_type():

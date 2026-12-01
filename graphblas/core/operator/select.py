@@ -1,8 +1,12 @@
 import inspect
+import math
 
-from ... import select
+import numpy as np
+
+from ... import indexunary, select
 from ...dtypes import BOOL, UINT64
 from .. import _has_numba
+from ..utils import output_type
 from .base import OpBase, ParameterizedUdf, TypedOpBase, _call_op
 from .indexunary import IndexUnaryOp, TypedBuiltinIndexUnaryOp
 
@@ -15,6 +19,9 @@ _POSITIONAL_OPS = {"tril", "triu", "diag", "offdiag", "rowle", "rowgt", "colle",
 # An index and a difference of two indices lie within +-2**60 (SuiteSparse:GraphBLAS's
 # largest dimension), so a bound clamped to +-2**62 keeps the same elements.
 _POSITIONAL_LIMIT = 2**62
+# ``Scalar``, imported on the first call of ``_positional_thunk``: the scalar module imports
+# this package, so it cannot be imported here
+_Scalar = None
 
 
 def _positional_thunk(op, thunk):
@@ -28,25 +35,26 @@ def _positional_thunk(op, thunk):
 
     The int returned keeps the elements that the comparison the op names keeps:
     ``j - i >= 0.5`` (``triu``) is ``j - i >= 1``, ``i <= -0.5`` (``rowle``) is
-    ``i <= -1``, a fraction is on no diagonal, and nothing equals NaN. A thunk that is
-    already such an int, or that is not a real number, is returned unchanged, and so is
-    the thunk of any other op.
+    ``i <= -1``, a fraction is on no diagonal, and nothing equals NaN. A lazy Scalar
+    expression, such as ``s + t`` or ``A.reduce_scalar()``, is computed first and then
+    compares as its Scalar does. A thunk that is already such an int, or that is not a
+    real number, is returned unchanged, and so is the thunk of any other op.
     """
+    global _Scalar
     parent = getattr(op, "parent", op)
     name = getattr(parent, "name", None)
     limit = _POSITIONAL_LIMIT
     if name not in _POSITIONAL_OPS or type(thunk) is int and -limit <= thunk <= limit:
         return thunk  # an int thunk is the common case, and exact
-    from ... import indexunary
-
     if parent is not getattr(select, name) and parent is not getattr(indexunary, name):
         return thunk  # pragma: no cover (a user's op of the same name)
-    import math
+    if _Scalar is None:
+        from ..scalar import Scalar as _Scalar
 
-    import numpy as np
-
-    from ..scalar import Scalar
-
+    Scalar = _Scalar
+    if type(thunk) is not Scalar and output_type(thunk) is Scalar:
+        # Left lazy, GraphBLAS would cast the value the expression computes to INT64
+        thunk = thunk.new(name="s_thunk")
     value = thunk
     if type(thunk) is Scalar:
         np_type = thunk.dtype.np_type

@@ -1505,6 +1505,16 @@ def test_select_positional_thunk_compares_exactly():
         ]:
             result = A.select(getattr(select, name), s).new()
             assert_array_equal(result.to_dense(0) != 0, expected, err_msg=f"{name} {s!r}")
+    # A lazy Scalar expression compares as the Scalar it computes, not as its INT64 cast:
+    # a NaN from reduce_scalar keeps no row, and 0.25 + 0.25 is triu's 0.5
+    nan_sum = Matrix.from_dense(np.array([[np.nan]])).reduce_scalar(monoid.plus)
+    assert A.select(select.rowle, nan_sum).new().nvals == 0
+    assert A.apply(indexunary.rowle, nan_sum).new().reduce_scalar(monoid.lor).new().value is False
+    half = Scalar.from_value(0.25) + Scalar.from_value(0.25)
+    assert A.select(select.triu, half).new().isequal(A.select(select.triu, 1).new())
+    assert A.apply(indexunary.triu, half).new().isequal(A.apply(indexunary.triu, 1).new())
+    v = Vector.from_coo([0], [0.5])
+    assert A.select(select.triu, v[0]).new().isequal(A.select(select.triu, 1).new())
     # A transposed Matrix compares its own positions: rows 1 to 4 of A.T
     assert A.T.select(select.rowgt, 0.5).new().isequal(A.T.select(select.rowgt, 0).new())
     # Thunks that are exact already pass through, and an empty Scalar still raises
