@@ -8,6 +8,8 @@ import pytest
 
 import graphblas as gb
 
+from .conftest import skip_on_emscripten
+
 try:
     import setuptools
 except ImportError:  # pragma: no cover (import)
@@ -97,6 +99,7 @@ print(f"parsed: {gb._config_bool('autocompute')} {gb._config_bool('mapnumpy')}")
 """
 
 
+@skip_on_emscripten("no subprocesses")
 def test_bool_config_from_environment():
     """``GRAPHBLAS_AUTOCOMPUTE=false`` and ``GRAPHBLAS_MAPNUMPY=off`` turn the options off."""
     repo_root = pathlib.Path(__file__).resolve().parents[2]
