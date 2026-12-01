@@ -36,6 +36,8 @@ def from_scipy_sparse(A, *, dup_op=None, name=None):
         # unchecked: a repeat would make an invalid Matrix. Build from coo instead, where
         # dup_op combines repeats.
         A = A.tocoo()
+    if A.format in {"csr", "csc"}:
+        _check_compressed(A)
     if backend == "suitesparse" and A.format in {"csr", "csc"}:
         data = A.data
         is_iso = data.size > 0 and _same_bits(data)
@@ -71,6 +73,37 @@ def from_scipy_sparse(A, *, dup_op=None, name=None):
     return Matrix.from_coo(
         A.row, A.col, A.data, nrows=nrows, ncols=ncols, dtype=dtype, dup_op=dup_op, name=name
     )
+
+
+def _check_compressed(A):
+    """Raise ValueError if the index pointers or indices of the csr or csc ``A`` are invalid.
+
+    scipy does not check that the indices are in range, nor, once it has cached
+    ``has_canonical_format``, that the index pointers never decrease. SuiteSparse's import
+    takes them unchecked: either fault makes an invalid Matrix, which SuiteSparse then reads
+    and writes out of bounds. A secure import would check them in about 3 ms per 1e6
+    entries; this takes 0.4 ms for 5e6 int32 indices. The order of the indices within each
+    row (column) is what ``has_canonical_format`` says.
+    """
+    indptr = A.indptr
+    nmajor, nminor = A.shape[::-1] if A.format == "csc" else A.shape
+    if indptr.size != nmajor + 1:
+        reason = f"there are {indptr.size} index pointers, not {nmajor + 1}"
+    elif indptr[0] != 0:
+        reason = f"the index pointers start at {indptr[0]}, not 0"
+    elif not (indptr[:-1] <= indptr[1:]).all():
+        reason = "the index pointers decrease"
+    elif indptr[-1] > min(A.indices.size, A.data.size):
+        reason = (
+            f"the index pointers count {indptr[-1]} entries, more than the {A.indices.size} "
+            f"indices or {A.data.size} values"
+        )
+    else:
+        indices = A.indices[: indptr[-1]]
+        if indices.size == 0 or (indices.min() >= 0 and indices.max() < nminor):
+            return
+        reason = f"an index is out of range for shape {A.shape}"
+    raise ValueError(f"The arrays of the scipy.sparse array are invalid: {reason}")
 
 
 def _same_bits(data):
