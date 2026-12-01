@@ -9,6 +9,7 @@ from ..dtypes import _INDEX, FP64, INT64, lookup_dtype, unify
 from ..exceptions import (
     DimensionMismatch,
     GrB_NO_VALUE,
+    IndexOutOfBound,
     InvalidValue,
     NoValue,
     check_status,
@@ -54,6 +55,7 @@ from .utils import (
     check_element_shape,
     class_property,
     get_order,
+    index_or_none,
     ints_to_numpy_buffer,
     maybe_integral,
     normalize_values,
@@ -1215,6 +1217,7 @@ class Matrix(BaseType):
                         is_iso=True,
                         dtype=dtype,
                         name=name,
+                        secure_import=True,
                     )
                 return cls.ss.import_csc(
                     nrows=nrows,
@@ -1225,6 +1228,7 @@ class Matrix(BaseType):
                     is_iso=True,
                     dtype=dtype,
                     name=name,
+                    secure_import=True,
                 )
             values = np.broadcast_to(values, (indices.size, *dtype.np_type.shape))
         check_element_shape(values, dtype, 1)
@@ -1422,6 +1426,7 @@ class Matrix(BaseType):
                 ncols=ncols,
                 dtype=dtype,
                 name=name,
+                secure_import=True,
             )
         indptr = ints_to_numpy_buffer(indptr, np.int64, name="indptr")  # Ensure int, not uint
         if indptr.size == 0:
@@ -1512,6 +1517,7 @@ class Matrix(BaseType):
                 ncols=ncols,
                 dtype=dtype,
                 name=name,
+                secure_import=True,
             )
         indptr = ints_to_numpy_buffer(indptr, np.int64, name="indptr")  # Ensure int, not uint
         if indptr.size == 0:
@@ -1777,10 +1783,23 @@ class Matrix(BaseType):
         else:
             dicts = nested_dicts.values()
             compressed_rows = np.fromiter(nested_dicts.keys(), np.uint64)
+            if (compressed_rows[1:] < compressed_rows[:-1]).any():
+                # The keys are the hyperlist, which must be sorted
+                perm = np.argsort(compressed_rows)
+                compressed_rows = compressed_rows[perm]
+                dicts = list(dicts)
+                dicts = [dicts[i] for i in perm]
             methodname = "from_dcsr" if order == "rowwise" else "from_dcsc"
             args = (compressed_rows,)
         indptr = np.cumsum(np.fromiter(itertools.chain([0], map(len, dicts)), np.uint64))
         col_indices = np.fromiter(itertools.chain.from_iterable(dicts), np.uint64)
+        # A key out of range would make an invalid Matrix: raise as from_coo does, naming it
+        dims = [(index_or_none(nrows), "nrows"), (index_or_none(ncols), "ncols")]
+        outer, inner = dims[:: 1 if order == "rowwise" else -1]
+        checks = [(args[0], outer), (col_indices, inner)] if args else [(col_indices, inner)]
+        for keys, (num, dim) in checks:
+            if num is not None and keys.size > 0 and (key := int(keys.max())) >= num:
+                raise IndexOutOfBound(f"key {key} is out of range for {dim}={num}")
         iter_values = itertools.chain.from_iterable(v.values() for v in dicts)
         if dtype is None:
             values, dtype = values_to_numpy_buffer(list(iter_values), subarray_after=1)
