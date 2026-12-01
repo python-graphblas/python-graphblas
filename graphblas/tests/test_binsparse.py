@@ -154,3 +154,182 @@ def test_requested_format_on_either_backend():
         dense = _binsparse.descriptor("DMATR", (2, 3), 3, {"values": "float64"})
         with pytest.raises(TypeError, match="a dense format needs every position stored"):
             M.__binsparse__(descriptor=dense)
+
+
+def test_round_trips_on_either_backend():
+    # Without SuiteSparse's formats, a Matrix writes CSR and a Vector CVEC
+    M = gb.Matrix.from_coo([0, 1, 1], [2, 0, 1], [1.0, 2.0, 3.0], nrows=2, ncols=3)
+    v = gb.Vector.from_coo([1, 4], [5, 6], size=6)
+    if not suitesparse:
+        assert M.__binsparse_descriptor__()["binsparse"]["format"] == "CSR"
+        assert v.__binsparse_descriptor__()["binsparse"]["format"] == "CVEC"
+    for x in [M, v]:
+        _consistent(x)
+        assert gb.io.from_binsparse(x).isequal(x, check_dtype=True)
+    # A Vector writes only its own format
+    assert v.__binsparse__(descriptor=v.__binsparse_descriptor__()).keys() == {
+        "indices_0",
+        "values",
+    }
+    dvec = _binsparse.descriptor("DVEC", (6,), 6, {"values": "int64"})
+    with pytest.raises(TypeError, match="converting to another format is not supported yet"):
+        v.__binsparse__(descriptor=dvec)
+
+
+@pytest.mark.skipif(not suitesparse, reason="SuiteSparse formats")
+def test_dense_vector_round_trips():
+    v = gb.Vector.from_dense(np.arange(4.0))
+    assert v.__binsparse_descriptor__()["binsparse"]["format"] == "DVEC"
+    _consistent(v)
+    assert gb.io.from_binsparse(v).isequal(v, check_dtype=True)
+
+
+def test_read_csc():
+    # A CSC from another library, as SuiteSparse imports it or as from_csc reads it
+    indptr, indices = np.array([0, 1, 1, 2], np.int64), np.array([1, 0], np.int64)
+    types = {"pointers_to_1": "int64", "indices_1": "int64", "values": "float64"}
+    desc = _binsparse.descriptor("CSC", (2, 3), 2, types)
+    arrays = {"pointers_to_1": indptr, "indices_1": indices, "values": np.array([1.0, 2.0])}
+    expected = gb.Matrix.from_coo([1, 0], [0, 2], [1.0, 2.0], nrows=2, ncols=3)
+    assert gb.io.from_binsparse(_Exported(desc, arrays)).isequal(expected, check_dtype=True)
+
+
+_COO_LEVEL = {"level_desc": "sparse", "rank": 1, "level": {"level_desc": "element"}}
+
+
+def test_read_refuses_what_it_cannot_read():
+    types = {"indices_0": "uint64", "values": "float64"}
+    arrays = {"indices_0": np.array([0, 2], np.uint64), "values": np.array([1.0, 2.0])}
+    expected = gb.Vector.from_coo([0, 2], [1.0, 2.0], size=3)
+
+    def read(arrays=arrays, **binsparse):
+        desc = _binsparse.descriptor("CVEC", (3,), 2, types)
+        desc["binsparse"].update(binsparse)
+        return gb.io.from_binsparse(_Exported(desc, arrays))
+
+    assert read().isequal(expected, check_dtype=True)
+    assert read(format={"custom": {"level": _COO_LEVEL}}).isequal(expected, check_dtype=True)
+    with pytest.raises(TypeError, match="unsupported version '0.2'"):
+        read(version="0.2")
+    with pytest.raises(TypeError, match="unsupported data type 'float16'"):
+        read(data_types={**types, "values": "float16"})
+    with pytest.raises(ValueError, match="differ from data_types"):
+        read(arrays={"values": arrays["values"]})
+    with pytest.raises(TypeError, match="unsupported format 'ELL'"):
+        read(format="ELL")
+    with pytest.raises(TypeError, match="one sparse root level"):
+        read(format={"custom": {"level": {**_COO_LEVEL, "level_desc": "dense"}}})
+    with pytest.raises(TypeError, match="must cover every dimension"):
+        read(format={"custom": {"level": {**_COO_LEVEL, "rank": 2}}})
+    # Three dimensions are an Array, not a Matrix or Vector
+    types3 = dict.fromkeys(["indices_0", "indices_1", "indices_2"], "uint64")
+    types3["values"] = "float64"
+    desc3 = _binsparse.descriptor({"custom": {"level": {**_COO_LEVEL, "rank": 3}}}, (2, 2, 2), 1,
+                                  types3)  # fmt: skip
+    arrays3 = {k: np.array([1], np.uint64) for k in types3} | {"values": np.array([1.0])}
+    with pytest.raises(TypeError, match="1 or 2 dimensions, not 3"):
+        gb.io.from_binsparse(_Exported(desc3, arrays3))
+
+
+def test_read_a_transposed_coo():
+    # A custom format's "transpose" says which axis of the array each stored axis is
+    rows, cols = np.array([0, 1, 1], np.uint64), np.array([2, 0, 1], np.uint64)
+    values = np.array([1.0, 2.0, 3.0])
+    expected = gb.Matrix.from_coo(rows, cols, values, nrows=2, ncols=3)
+    fmt = {"custom": {"transpose": [1, 0], "level": {**_COO_LEVEL, "rank": 2}}}
+    types = {"indices_0": "uint64", "indices_1": "uint64", "values": "float64"}
+    desc = _binsparse.descriptor(fmt, (2, 3), 3, types)
+    arrays = {"indices_0": cols, "indices_1": rows, "values": values}
+    assert gb.io.from_binsparse(_Exported(desc, arrays)).isequal(expected, check_dtype=True)
+
+
+class _DLPack:
+    """An array that numpy reads only through DLPack, as one from another library."""
+
+    def __init__(self, a):
+        self._a = a
+
+    def __dlpack__(self, **kwargs):
+        return self._a.__dlpack__(**kwargs)
+
+    def __dlpack_device__(self):
+        return self._a.__dlpack_device__()
+
+
+def test_read_arrays_that_are_not_numpy():
+    # The arrays come through DLPack, or as anything numpy.asarray takes
+    types = {"indices_0": "uint64", "values": "float64"}
+    desc = _binsparse.descriptor("CVEC", (3,), 2, types)
+    expected = gb.Vector.from_coo([0, 2], [1.0, 2.0], size=3)
+    for wrap in [_DLPack, list]:
+        arrays = {
+            "indices_0": wrap(np.array([0, 2], np.uint64)),
+            "values": wrap(np.array([1.0, 2.0])),
+        }
+        assert gb.io.from_binsparse(_Exported(desc, arrays)).isequal(expected, check_dtype=True)
+
+
+@pytest.mark.skipif(not suitesparse, reason="SuiteSparse formats")
+def test_array_stored_by_column():
+    """An Array stored by column (a transpose) writes CSC, DCSC or DMATC in its own shape."""
+    xp = pytest.importorskip("graphblas.array_api")
+    a = np.array([[0, 1.0, 0], [2.0, 0, 3.0]])
+    H = gb.Matrix.from_coo([0, 10**9], [3, 10**10], [1.0, 2.0], nrows=2**40, ncols=2**40)
+    F = gb.Matrix.from_dense(np.arange(6.0).reshape(2, 3))
+    for x, fmt in [(xp.asarray(a).T, "CSC"), (xp.asarray(H).T, "DCSC"), (xp.asarray(F).T, "DMATC")]:
+        b = x.__binsparse_descriptor__()["binsparse"]
+        assert b["format"] == fmt
+        assert b["shape"] == list(x.shape)
+        _consistent(x)
+        y = xp.sparse.from_binsparse(x)
+        assert y.shape == x.shape
+        assert xp.all(y == x)
+
+
+@pytest.mark.skipif(not suitesparse, reason="SuiteSparse formats")
+def test_array_writes_a_requested_format():
+    xp = pytest.importorskip("graphblas.array_api")
+    a = np.array([[1.0, 1.0, 5.0], [2.0, 1.0, 3.0]])
+    x = xp.asarray(a, fill_value=1.0)
+    names = {"pointers_to_1": "uint64", "indices_1": "uint64", "values": "float64"}
+    want = _binsparse.descriptor("CSC", (2, 3), 3, names, fill_type="float64")
+    assert sorted(x.__binsparse__(descriptor=want)) == sorted(want["binsparse"]["data_types"])
+    y = xp.sparse.from_binsparse(x, descriptor=want)
+    assert y.fill_value == 1.0
+    assert xp.all(y == x)
+    # Only a 2-d Array writes another format; 0-d has none
+    v = xp.asarray(np.array([0.0, 2.0]))
+    dvec = _binsparse.descriptor("DVEC", (2,), 2, {"values": "float64"})
+    with pytest.raises(TypeError, match="cannot write a 1-d array as 'DVEC'"):
+        v.__binsparse__(descriptor=dvec)
+    with pytest.raises(TypeError, match="a 0-d array has no sparse format"):
+        xp.asarray(5.0).__binsparse_descriptor__()
+
+
+def test_sparse_from_binsparse_refuses_0d():
+    xp = pytest.importorskip("graphblas.array_api")
+    if not suitesparse:
+        pytest.skip("Tensor requires the suitesparse backend")
+    desc = _binsparse.descriptor({"custom": {"level": {**_COO_LEVEL, "rank": 0}}}, (), 1,
+                                 {"values": "float64"})  # fmt: skip
+    with pytest.raises(TypeError, match="a 0-d array has no sparse format"):
+        xp.sparse.from_binsparse(_Exported(desc, {"values": np.array([1.0])}))
+
+
+@pytest.mark.skipif(not suitesparse, reason="SuiteSparse formats")
+def test_asarray_of_binsparse():
+    """Asarray reads an object with __binsparse__ with its fill, and checks or casts."""
+    xp = pytest.importorskip("graphblas.array_api")
+    types = {"indices_0": "uint64", "values": "float64"}
+    desc = _binsparse.descriptor("CVEC", (3,), 2, types, fill_type="float64")
+    arrays = {"indices_0": np.array([0, 2], np.uint64), "values": np.array([1.0, 2.0]),
+              "fill_value": np.array([7.0])}  # fmt: skip
+    x = xp.asarray(_Exported(desc, arrays))
+    assert x.fill_value == 7.0
+    assert np.array_equal(np.asarray(x.todense()), [1.0, 7.0, 2.0])
+    assert xp.asarray(_Exported(desc, arrays), fill_value=7.0).fill_value == 7.0
+    with pytest.raises(ValueError, match="fill_value=0 differs from the binsparse array's"):
+        xp.asarray(_Exported(desc, arrays), fill_value=0)
+    y = xp.asarray(_Exported(desc, arrays), dtype=xp.float32)
+    assert y.dtype == xp.float32
+    assert np.array_equal(np.asarray(y.todense()), np.array([1.0, 7.0, 2.0], np.float32))
