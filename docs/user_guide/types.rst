@@ -30,6 +30,16 @@ When a data type is needed in an API call, a string or numpy or numba dtype may 
 instead of the actual data type object. Additionally, the Python builtin
 ``bool``, ``int``, and ``float`` may be used. ``int`` indicates INT64 and ``float`` indicates FP64.
 
+Operands of two types
+---------------------
+
+A built-in operator given operands of two types computes in the type numpy 2 promotes
+them to (``numpy.promote_types``): an INT8 Vector plus a UINT16 Vector is INT32, and INT64
+with UINT64 is FP64. Comparisons of INT64 with UINT64 are the exception. As in numpy,
+``eq``, ``ne``, ``lt``, ``le``, ``gt`` and ``ge`` (and ``iseq`` and the other "is"
+comparisons) compare those values exactly, where FP64 would round the ones above 2**53.
+This needs Numba; without it they compare in FP64.
+
 .. _python_numbers:
 
 Python numbers in operations

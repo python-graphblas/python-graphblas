@@ -1,5 +1,7 @@
 import itertools
+import operator as pyoperator
 import os
+import pickle
 import subprocess
 import sys
 from pathlib import Path
@@ -1091,6 +1093,87 @@ def test_div_semirings():
         result = A1.T.mxm(A2, semiring.plus_floordiv).new()
         assert result[0, 0].new() == -3
         assert result.dtype == dtypes.INT64
+
+
+_NP_COMPARISONS = {
+    "eq": np.equal,
+    "ne": np.not_equal,
+    "lt": np.less,
+    "le": np.less_equal,
+    "gt": np.greater,
+    "ge": np.greater_equal,
+}
+# Values on both sides of 2**53, above which FP64 rounds
+_MIXED_INT64 = np.array([-(2**63), -1, 0, 1, 2**53, 2**53 + 1, 2**62 + 1, 2**63 - 1])
+_MIXED_UINT64 = np.array([0, 1, 2**53, 2**53 + 1, 2**62, 2**63 - 1, 2**63, 2**64 - 1], np.uint64)
+
+
+@pytest.mark.parametrize("name", list(_NP_COMPARISONS))
+@pytest.mark.parametrize("int_first", [True, False])
+def test_compare_int64_with_uint64_exactly(name, int_first):
+    """A comparison of INT64 with UINT64 is exact, as in numpy.
+
+    The two unify to FP64, which rounds values above 2**53: there ``2**63 - 1 == 2**63``
+    would be True. The "is" comparisons, such as ``iseq``, return FP64. Without Numba
+    the pair compares in FP64.
+    """
+    x = np.repeat(_MIXED_INT64, _MIXED_UINT64.size)
+    y = np.tile(_MIXED_UINT64, _MIXED_INT64.size)
+    if not int_first:
+        x, y = y, x
+    cmp_op = getattr(binary, name)
+    is_op = getattr(binary, f"is{name}")
+    xtype, ytype = dtypes.lookup_dtype(x.dtype), dtypes.lookup_dtype(y.dtype)
+    if not supports_udfs:
+        assert cmp_op[xtype, ytype] is cmp_op[FP64]
+        assert is_op[xtype, ytype] is is_op[FP64]
+        return
+    expected = _NP_COMPARISONS[name](x, y)
+    u = Vector.from_dense(x)
+    v = Vector.from_dense(y)
+    w = u.ewise_mult(v, cmp_op).new()
+    assert w.dtype == BOOL
+    np.testing.assert_array_equal(w.to_dense(), expected)
+    w = u.ewise_mult(v, is_op).new()
+    assert w.dtype == FP64
+    np.testing.assert_array_equal(w.to_dense(), expected)
+    np.testing.assert_array_equal(u.ewise_add(v, cmp_op).new().to_dense(), expected)
+    # The infix form, and with one side a Scalar bound to the op
+    infix = getattr(pyoperator, name)
+    np.testing.assert_array_equal(infix(u, v).new().to_dense(), expected)
+    for i in range(0, x.size, 7):
+        xs = gb.Scalar.from_value(x[i])
+        ys = gb.Scalar.from_value(y[i])
+        np.testing.assert_array_equal(
+            u.apply(cmp_op, right=ys).new().to_dense(), _NP_COMPARISONS[name](x, y[i])
+        )
+        np.testing.assert_array_equal(
+            v.apply(cmp_op, left=xs).new().to_dense(), _NP_COMPARISONS[name](x[i], y)
+        )
+        result = infix(xs, ys)
+        assert (result if name in {"eq", "ne"} else result.new().value) == expected[i]
+    # A semiring with the comparison as its multiply
+    if suitesparse:
+        A = Matrix.from_dense(x[:, None])
+        B = Matrix.from_dense(y[None, :])
+        C = A.mxm(B, getattr(semiring, f"lor_{name}")).new()
+        np.testing.assert_array_equal(C.to_dense(), _NP_COMPARISONS[name].outer(x, y))
+    assert cmp_op[xtype, ytype].commutes_to is cmp_op.commutes_to[ytype, xtype]
+    assert pickle.loads(pickle.dumps(cmp_op[xtype, ytype])) is cmp_op[xtype, ytype]
+
+
+def test_isequal_int64_with_uint64_exactly():
+    """The isequal methods and Scalar ``==`` compare INT64 with UINT64 exactly (needs Numba)."""
+    u = Vector.from_coo([0], [2**62 + 1])
+    v = Vector.from_coo([0], [2**62], dtype=UINT64)
+    A = Matrix.from_coo([0], [0], [2**62 + 1])
+    B = Matrix.from_coo([0], [0], [2**62], dtype=UINT64)
+    s = gb.Scalar.from_value(2**63 - 1)
+    exact = supports_udfs
+    assert u.isequal(v) is not exact
+    assert A.isequal(B) is not exact
+    assert (s == gb.Scalar.from_value(2**63, dtype=UINT64)) is not exact
+    assert (s == np.uint64(2**63)) is not exact
 
 
 @pytest.mark.slow

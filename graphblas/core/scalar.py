@@ -1189,7 +1189,11 @@ def _scalar_eq(scalar, other, within):
             value, other_dtype = _literal_operand(scalar.dtype, other, binary.eq)
         if other_dtype is not None and not other_dtype._is_udt:
             if other_dtype is not scalar.dtype:
-                other_dtype = get_typed_op(binary.eq, scalar.dtype, other_dtype).type
+                typed_eq = get_typed_op(binary.eq, scalar.dtype, other_dtype)
+                if typed_eq.type2 is not typed_eq.type:
+                    # INT64 and UINT64, which ``eq`` compares exactly (``_mixed_sign_dtype``)
+                    return int(scalar.value) == int(value)
+                other_dtype = typed_eq.type
             convert = other_dtype.np_type.type
             if other_dtype.np_type in _SINGLE_PRECISION:
                 # 1e300 as FP32 is infinity, and _literal_operand has
