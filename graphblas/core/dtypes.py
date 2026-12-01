@@ -860,6 +860,16 @@ def _string_to_dtype(s):
     if s.isidentifier():
         # A name numpy knows (``_dtype_to_string``). ``lookup_dtype`` makes no UDT of an
         # ml_dtypes type, but a serialized object of one has that UDT, so register it.
-        return register_anonymous(np.dtype(s))
+        np_type = np.dtype(s)
+        try:
+            return register_anonymous(np_type)
+        except (ValueError, TypeError):
+            raise
+        except Exception as exc:  # Numba's NumbaNotImplementedError, for bfloat16 and such
+            # A ValueError, which ``_resolve_serialized_dtype`` expects of a name it cannot use
+            raise ValueError(
+                f"Unable to make a UDT of {np_type}: Numba, which python-graphblas uses for "
+                "UDTs, cannot type it"
+            ) from exc
     np_type = np.dtype(literal_eval(s))
     return lookup_dtype(np_type)

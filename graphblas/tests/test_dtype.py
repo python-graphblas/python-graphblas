@@ -1,6 +1,10 @@
 import itertools
+import os
+import pathlib
 import pickle
 import string
+import subprocess
+import sys
 import warnings
 
 import numpy as np
@@ -1003,6 +1007,54 @@ def test_ml_dtypes_udt_serializes_without_numba():
     assert w.dtype is udt
     assert w.to_coo()[0].tolist() == [0, 2]
     assert (w.to_coo()[1].view(np.uint8) == values.view(np.uint8)).all()
+
+
+_ML_BLOB_SCRIPT = """
+import sys
+import numpy as np
+import ml_dtypes
+import graphblas as gb
+
+udt = gb.dtypes.register_anonymous(np.dtype(ml_dtypes.bfloat16), "_MlBlobBfloat16")
+v = gb.Vector(udt, 2)
+v[0] = np.array(1.5, ml_dtypes.bfloat16)
+with open(sys.argv[1], "wb") as f:
+    f.write(v.ss.serialize().tobytes())
+"""
+
+
+@pytest.mark.skipif("not ml_dtypes")
+@pytest.mark.skipif("not supports_udfs")
+def test_ml_dtypes_udt_name_with_numba_says_why(tmp_path):
+    """With Numba, the name of an ml_dtypes type gives ValueError: Numba cannot type it.
+
+    That is also the error for a Vector of such a UDT, serialized without Numba, where
+    Numba's NumbaNotImplementedError came out before. A C name numpy reads as a type Numba
+    cannot type ("c", numpy's S1) gives ValueError too, which ``_resolve_serialized_dtype``
+    catches to fall back on the blob's ``GrB_NAME``.
+    """
+    with pytest.raises(ValueError, match="UDT of bfloat16: Numba, which .* cannot type it"):
+        core.dtypes._string_to_dtype("bfloat16")
+    with pytest.raises(ValueError, match="cannot type it"):
+        core.dtypes._string_to_dtype("c")
+    if not suitesparse:
+        return
+    # A blob written in a process without Numba: hide it behind a module that fails to import
+    blocker = tmp_path / "numba"
+    blocker.mkdir()
+    (blocker / "__init__.py").write_text('raise ModuleNotFoundError("numba blocked")\n')
+    package_root = pathlib.Path(gb.__file__).resolve().parents[1]
+    paths = [str(tmp_path), str(package_root), os.environ.get("PYTHONPATH")]
+    blob = tmp_path / "bfloat16.blob"
+    subprocess.run(
+        [sys.executable, "-c", _ML_BLOB_SCRIPT, str(blob)],
+        check=True,
+        timeout=120,
+        env=dict(os.environ, PYTHONPATH=os.pathsep.join(filter(None, paths))),
+    )
+    data = np.frombuffer(blob.read_bytes(), np.uint8)
+    with pytest.raises(ValueError, match="UDT of bfloat16: Numba"):
+        gb.Vector.ss.deserialize(data)
 
 
 def test_lookup_dtype_old_alias_when_warnings_are_errors():
