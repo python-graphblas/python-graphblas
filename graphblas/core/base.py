@@ -554,11 +554,11 @@ class BaseType:
             and any(arg is self or getattr(arg, "_matrix", None) is self for arg in expr_args)
         ):
             # For C<M, replace> = C .* B, GraphBLAS gives the result the hyperlist of a
-            # hypersparse input C, then clears C for replace and reads that freed list,
-            # which leaves C invalid (SuiteSparse:GraphBLAS 9.3.1 through 10.5.3). A copy
-            # of C as the input avoids it. Remove this once every supported version
-            # checks the alias; test_ewise_mult_replace_into_its_hypersparse_input
-            # checks either way.
+            # hypersparse input C, then frees C's arrays to store the result there and
+            # copies that freed list, which leaves C invalid (SuiteSparse:GraphBLAS 9.3.1
+            # through 10.5.3; the shortcut in GB_ewise.c). A copy of C as the input avoids
+            # it. Remove this once every supported version checks the alias;
+            # test_ewise_mult_replace_into_its_hypersparse_input checks either way.
             copy = self.dup(name="")
             copy_T = copy.T
             expr_args = [
