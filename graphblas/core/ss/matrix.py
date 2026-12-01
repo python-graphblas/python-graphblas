@@ -4419,8 +4419,24 @@ def sort_values(indptr, values):  # pragma: no cover (numba)
     return rv
 
 
+def _per_entry(per_row, indptr):
+    """Repeat ``per_row[i]`` once for each entry of row ``i`` in ``indptr``."""
+    # np.repeat takes int64 counts. Every count is below 2**63, so it reads the same.
+    return np.repeat(per_row, np.diff(indptr).view(np.int64))
+
+
+def compact_values(old_indptr, new_indptr, values):
+    """Return the values that ``new_indptr`` keeps: the first ones of each row."""
+    if _has_numba:
+        return _compact_values_numba(old_indptr, new_indptr, values)
+    # Without Numba the kernel's loop runs in Python, once per value kept
+    positions = np.arange(new_indptr[-1], dtype=np.uint64)
+    positions += _per_entry(old_indptr[:-1] - new_indptr[:-1], new_indptr)
+    return values[positions]
+
+
 @njit(parallel=True)
-def compact_values(old_indptr, new_indptr, values):  # pragma: no cover (numba)
+def _compact_values_numba(old_indptr, new_indptr, values):  # pragma: no cover (numba)
     rv = np.empty(new_indptr[-1], dtype=values.dtype)
     for i in prange(new_indptr.size - 1):
         start = np.int64(new_indptr[i])
@@ -4430,8 +4446,19 @@ def compact_values(old_indptr, new_indptr, values):  # pragma: no cover (numba)
     return rv
 
 
+def reverse_values(indptr, values):
+    """Return the values with each row's values in reverse order."""
+    if _has_numba:
+        return _reverse_values_numba(indptr, values)
+    # Without Numba the kernel's loop runs in Python, once per value. Position j of a
+    # row from start to end (exclusive) takes the value at start + end - 1 - j.
+    positions = _per_entry(indptr[:-1] + indptr[1:] - np.uint64(1), indptr)
+    positions -= np.arange(indptr[-1], dtype=np.uint64)
+    return values[positions]
+
+
 @njit(parallel=True)
-def reverse_values(indptr, values):  # pragma: no cover (numba)
+def _reverse_values_numba(indptr, values):  # pragma: no cover (numba)
     rv = np.empty(indptr[-1], dtype=values.dtype)
     for i in prange(indptr.size - 1):
         offset = np.int64(indptr[i]) + np.int64(indptr[i + 1]) - 1
@@ -4440,12 +4467,31 @@ def reverse_values(indptr, values):  # pragma: no cover (numba)
     return rv
 
 
-@njit(parallel=True)
-def compact_indices(indptr, k):  # pragma: no cover (numba)
+def compact_indices(indptr, k):
     """Given indptr from hypercsr, create a new col_indices array that is compact.
 
-    That is, for each row with degree N, the column indices will be 0..N-1.
+    That is, for each row with degree N, the column indices will be 0..N-1. With ``k``,
+    each row keeps at most ``k`` entries. Return the indptr, the column indices and the
+    largest degree.
     """
+    if k is not None and k < 0:
+        raise ValueError("negative k is not allowed")
+    if _has_numba:
+        return _compact_indices_numba(indptr, k)
+    # Without Numba the kernel's loops run in Python, once per entry and once per row
+    degrees = np.diff(indptr)
+    if k is not None:
+        degrees = np.minimum(degrees, np.uint64(k))
+        indptr = np.empty_like(indptr)
+        indptr[0] = 0
+        np.cumsum(degrees, out=indptr[1:])
+    col_indices = np.arange(indptr[-1], dtype=np.uint64)
+    col_indices -= _per_entry(indptr[:-1], indptr)
+    return indptr, col_indices, int(degrees.max()) if degrees.size > 0 else 0
+
+
+@njit(parallel=True)
+def _compact_indices_numba(indptr, k):  # pragma: no cover (numba)
     if k is not None:
         indptr = create_indptr(indptr, k)
     col_indices = np.empty(indptr[-1], dtype=np.uint64)
@@ -4619,18 +4665,13 @@ def choose_last(indptr, k):  # pragma: no cover (numba)
     return choices, new_indptr
 
 
-@njit
-def issorted(arr):  # pragma: no cover (numba)
-    if arr.size > 1:
-        prev = arr[0]
-        for i in range(1, arr.size):
-            cur = arr[i]
-            if cur == prev:
-                continue
-            if cur < prev:
-                return False
-            prev = cur
-    return True
+def issorted(arr):
+    """Return whether the indices in ``arr`` never decrease."""
+    # Comparing every pair at once in numpy is about ten times as fast as a Numba loop
+    # that stops at the first pair out of order, so this has no Numba kernel. Indices
+    # given as a 2-D array are read flat, as the import reads them.
+    arr = np.asarray(arr).ravel()
+    return bool((arr[1:] >= arr[:-1]).all())
 
 
 @njit
@@ -4668,8 +4709,16 @@ def _coo_indptr(indices, size, name, size_name):
     return indptr
 
 
+def indptr_to_indices(indptr):
+    """Return the row (or column) of each entry, from the indptr of CSR (or CSC)."""
+    if _has_numba:
+        return _indptr_to_indices_numba(indptr)
+    # Without Numba the kernel's loop runs in Python, once per entry
+    return _per_entry(np.arange(indptr.size - 1, dtype=indptr.dtype), indptr)
+
+
 @njit(parallel=True)
-def indptr_to_indices(indptr):  # pragma: no cover (numba)
+def _indptr_to_indices_numba(indptr):  # pragma: no cover (numba)
     indices = np.empty(indptr[-1], dtype=indptr.dtype)
     for i in prange(indptr.size - 1):
         for j in range(indptr[i], indptr[i + 1]):

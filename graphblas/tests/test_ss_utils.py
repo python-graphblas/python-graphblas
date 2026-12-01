@@ -1,4 +1,5 @@
 import ctypes
+import itertools
 import os
 import subprocess
 import sys
@@ -12,6 +13,7 @@ from numpy.testing import assert_array_equal
 import graphblas as gb
 from graphblas import Matrix, Vector, backend
 from graphblas.core import _supports_udfs as supports_udfs
+from graphblas.core.ss import matrix as ss_matrix
 from graphblas.core.utils import _distinct_buffers, values_to_numpy_buffer
 from graphblas.exceptions import InvalidValue
 
@@ -548,6 +550,100 @@ def test_distinct_buffers():
         assert copy.flags.owndata
         assert copy.flags.f_contiguous == orig.flags.f_contiguous
         assert_array_equal(copy, orig)
+
+
+@pytest.mark.parametrize("numba_kernels", [True, False])
+def test_index_kernels(monkeypatch, numba_kernels):
+    """The index kernels of Matrix.ss give the same results with or without Numba.
+
+    Without Numba they run in numpy; numba_kernels=False takes that path even where
+    Numba is installed. Each result is checked against a loop over the rows.
+    """
+    if numba_kernels and not supports_udfs:
+        pytest.skip("needs numba")
+    monkeypatch.setattr(ss_matrix, "_has_numba", numba_kernels)
+    for indptr in [[0], [0, 0], [0, 3], [0, 0, 3, 3, 5, 5], [0, 1, 2, 3], [0, 4, 4, 9, 9, 9]]:
+        indptr = np.array(indptr, np.uint64)
+        degrees = np.diff(indptr).tolist()
+        expected = [row for row, degree in enumerate(degrees) for _ in range(degree)]
+        rv = ss_matrix.indptr_to_indices(indptr)
+        assert rv.dtype == np.uint64
+        assert_array_equal(rv, expected)
+        values = np.arange(indptr[-1], dtype=np.float64)
+        by_row = [values[start:end] for start, end in itertools.pairwise(indptr.tolist())]
+        assert_array_equal(
+            ss_matrix.reverse_values(indptr, values), [x for row in by_row for x in row[::-1]]
+        )
+        for k in [None, 0, 1, 2, 10]:
+            kept = degrees if k is None else [min(degree, k) for degree in degrees]
+            new_indptr, col_indices, N = ss_matrix.compact_indices(indptr, k)
+            assert new_indptr.dtype == col_indices.dtype == np.uint64
+            assert_array_equal(new_indptr, np.cumsum([0, *kept]))
+            assert_array_equal(col_indices, [j for degree in kept for j in range(degree)])
+            assert N == max(kept, default=0)
+            assert type(N) is int
+            assert_array_equal(
+                ss_matrix.compact_values(indptr, new_indptr, values),
+                [x for row, n in zip(by_row, kept, strict=True) for x in row[:n]],
+            )
+        with pytest.raises(ValueError, match="negative k is not allowed"):
+            ss_matrix.compact_indices(indptr, -1)
+    for arr, expected in [
+        ([], True),
+        ([5], True),
+        ([1, 1, 2, 2], True),
+        ([2, 1], False),
+        ([0, 2, 2, 1], False),
+        (np.array([[0, 1], [1, 2]], np.uint64), True),  # read flat, as the import reads it
+        (np.array([[0, 2], [1, 3]], np.uint64), False),
+    ]:
+        assert ss_matrix.issorted(arr) is expected
+        assert ss_matrix.issorted(np.array(arr, np.uint64)) is expected
+
+
+@pytest.mark.parametrize("numba_kernels", [True, False])
+def test_ss_methods_with_numpy_index_kernels(monkeypatch, numba_kernels):
+    """The ss methods that call the index kernels give the same results from either path."""
+    if numba_kernels and not supports_udfs:
+        pytest.skip("needs numba")
+    rng = np.random.default_rng(1128)
+    A = Matrix.from_coo(
+        rng.integers(0, 50, 400),
+        rng.integers(0, 40, 400),
+        rng.random(400),
+        nrows=60,
+        ncols=40,
+        dup_op="first",
+    )
+    monkeypatch.setattr(ss_matrix, "_has_numba", numba_kernels)
+    rows, cols, values = A.to_coo()  # by row, then by column
+    for fmt, key in [("coor", "rows"), ("cooc", "cols")]:
+        info = A.ss.export(fmt)
+        assert_array_equal(info[key], np.sort(rows if key == "rows" else cols))
+        info.update(format="coo", sorted_rows=True, sorted_cols=True)
+        assert Matrix.ss.import_coo(**info).isequal(A)
+    # The position of each entry in its row
+    positions = np.arange(rows.size) - np.searchsorted(rows, rows)
+    for k in [None, 0, 1, 3]:
+        keep = slice(None) if k is None else positions < k
+        expected = Matrix.from_coo(
+            rows[keep],
+            positions[keep],
+            values[keep],
+            nrows=A.nrows,
+            ncols=positions.max() + 1 if k is None else k,
+        )
+        assert A.ss.compactify("first", k).isequal(expected)
+        flipped = A.ss.compactify("last", k, reverse=True)  # the last k, left to right
+        expected = A[:, ::-1].new().ss.compactify("first", k)
+        assert flipped.isequal(expected.ss.compactify("first", k, reverse=True))
+    expected = Matrix.from_coo(rows, cols, values, nrows=A.nrows, ncols=A.ncols)
+    for i in np.unique(rows):
+        in_row = rows == i
+        expected[i, :] << Vector.from_coo(cols[in_row], np.cumsum(values[in_row]), size=A.ncols)
+    assert A.ss.scan().isclose(expected)
+    expected = A.T.new().ss.scan().T.new()
+    assert A.ss.scan(order="columnwise").isclose(expected)
 
 
 def test_ownable_copy_of_nested_subarray_values_is_made_once():
