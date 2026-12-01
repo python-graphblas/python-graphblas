@@ -32,7 +32,13 @@ import numpy as np
 
 from ..exceptions import DomainMismatch
 from . import _has_numba, _numba_missing, ffi, utils
-from .dtypes import _nats_in_leaf_units, _registry, _view_if_same_layout, lookup_dtype
+from .dtypes import (
+    _nats_in_leaf_units,
+    _numba_untyped_array_element,
+    _registry,
+    _view_if_same_layout,
+    lookup_dtype,
+)
 from .utils import output_type
 
 # The built-in ops that lift to UDTs, each with the Python operator or function
@@ -78,8 +84,11 @@ def _udt_needs_numba(op, *dtypes):
         return _udt_needs_numba(op.binaryop, *dtypes) and _udt_needs_numba(op.monoid, *dtypes)
     if op.name not in _UDT_OPS_NEEDING_NUMBA.get(op._modname, ()):
         return False
-    if any(dtype._is_udt and _has_half_leaf(dtype.np_type) for dtype in dtypes):
-        return False  # see _refuse_half
+    for dtype in dtypes:
+        if dtype._is_udt and (_has_half_leaf(dtype.np_type) or _numba_cannot_type(dtype.np_type)):
+            # Numba cannot compute on float16 (see _refuse_half), and with Numba a UDT it
+            # cannot type cannot be registered
+            return False
     infos = [_get_udt_info(dtype) for dtype in dtypes]
     is_lifted = op.name in BUILTIN_UDT_BINARY_OPS or op.name in BUILTIN_UDT_UNARY_OPS
     if is_lifted and all(info is None for info in infos):
@@ -90,6 +99,17 @@ def _udt_needs_numba(op, *dtypes):
         except KeyError:
             return False
     return True
+
+
+def _numba_cannot_type(np_type):
+    """Whether Numba cannot type ``np_type``, which ``dtypes._numba_type`` raises for.
+
+    That is an array of bool, dates, durations, text or bytes, or a type numpy does not
+    define, such as ml_dtypes' bfloat16. This does not import Numba.
+    """
+    return _numba_untyped_array_element(np_type) is not None or any(
+        leaf.type.__module__ != "numpy" for leaf in _leaf_dtypes(np_type)
+    )
 
 
 def _udt_needs_numba_error(op, *dtypes):

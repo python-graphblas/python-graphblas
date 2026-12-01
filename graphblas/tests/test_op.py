@@ -5568,6 +5568,39 @@ def test_udt_needs_numba_error_names_the_op_and_the_fix(monkeypatch):
         assert _udt_needs_numba_error(gb_op, *op_types) is None
 
 
+def test_numba_cannot_type_matches_registration():
+    """``_numba_cannot_type`` names the UDTs that, with Numba, cannot be registered.
+
+    Without Numba they register, and an op on one keeps its own error instead of saying
+    to install Numba, which would then refuse the type itself.
+    """
+    from graphblas.core.udt import _numba_cannot_type
+
+    cannot = [
+        np.dtype((np.bool_, 2)),
+        np.dtype(("U2", (3,))),
+        np.dtype([("nt_s", "S2", (2,)), ("nt_k", np.int8)]),
+        np.dtype([("nt_d", "M8[s]", (2,))]),
+    ]
+    can = [
+        np.dtype([("nt_x", np.int64), ("nt_y", np.float64)]),
+        np.dtype((np.float32, 3)),
+        np.dtype("U3"),
+        np.dtype("M8[s]"),
+    ]
+    assert [_numba_cannot_type(np_type) for np_type in cannot] == [True] * len(cannot)
+    assert [_numba_cannot_type(np_type) for np_type in can] == [False] * len(can)
+    if supports_udfs:
+        for np_type in cannot:
+            with pytest.raises(ValueError, match="Numba, which python-graphblas uses for UDTs"):
+                dtypes.register_anonymous(np_type)
+    try:
+        import ml_dtypes
+    except ImportError:  # optional
+        return
+    assert _numba_cannot_type(np.dtype(ml_dtypes.bfloat16))  # not a numpy type
+
+
 @pytest.mark.skipif("supports_udfs")
 def test_udt_ops_without_numba_say_to_install_it():
     """Without Numba, built-in ops that compute on UDTs with Numba raise KeyError saying so."""
@@ -5595,11 +5628,15 @@ def test_udt_ops_without_numba_say_to_install_it():
     ]:
         with pytest.raises(KeyError, match=re.escape(f"{name} {NEEDS_NUMBA}")):
             expr()
-    # These do not compute on UDTs with Numba either, so their errors do not mention it
+    # These do not compute on UDTs with Numba either, so their errors do not mention it.
+    # Numba cannot type an array of bool, so with Numba that UDT cannot be registered.
+    bools = Vector(dtypes.register_anonymous(np.dtype((np.bool_, 2)), "_NoNumbaBools"), size=1)
     for expr in [
         lambda: v.ewise_mult(v, binary.lt).new(),
         lambda: v.reduce(agg.hypot).new(),
         lambda: v.select(select.valuegt, 0).new(),
+        lambda: bools.ewise_mult(bools, binary.first).new(),
+        lambda: bools.apply(unary.identity).new(),
     ]:
         with pytest.raises(KeyError, match="does not work with") as info:
             expr()
