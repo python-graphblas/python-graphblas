@@ -1614,20 +1614,21 @@ def _maybe_warn_jit_skipped(jit_info, op_name, dtype_name):
         _maybe_warn_no_jit(op_name=op_name, dtype_name=dtype_name)
 
 
-def _set_jit_c_strings(gb_obj, c_name, c_defn, set_string_func):
+def _set_jit_c_strings(gb_obj, c_name, c_defn, set_string_func, *, enable_jit=True):
     """Set ``GxB_JIT_C_NAME`` and ``GxB_JIT_C_DEFINITION`` on a new op; return whether it took them.
 
     SuiteSparse takes each string only once (a second set returns
     ``GrB_ALREADY_SET``), so callers always pass a new op. When SuiteSparse
     refuses the name, no definition is set, and this returns ``False``.
 
-    Giving an op C source means this process wants a JIT compiler, so this is
-    also where SuiteSparse's default control, which compiles nothing, is
-    raised (``_enable_jit_for_udt``).
+    Giving an op on UDTs C source means this process wants a JIT compiler, so
+    this is also where SuiteSparse's default control, which compiles nothing, is
+    raised (``_enable_jit_for_udt``), unless ``enable_jit`` is False.
     """
-    from ..ss.jit_config import _enable_jit_for_udt
+    if enable_jit:
+        from ..ss.jit_config import _enable_jit_for_udt
 
-    _enable_jit_for_udt()
+        _enable_jit_for_udt()
     # SuiteSparse refuses a name of GxB_MAX_NAME_LEN (128) characters or more, then takes the
     # definition under the empty name: its kernels call no function and leave their outputs
     # uninitialized. So the definition goes only with the name, and without it the op keeps

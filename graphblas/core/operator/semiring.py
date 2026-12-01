@@ -309,25 +309,27 @@ class Semiring(OpBase):
         dtypes = (dtype, dtype2)
         if dtypes in self._udt_types:
             return self._udt_ops[dtypes]
-        binaryop = self.binaryop._compile_udt(dtype, dtype2)
+        op = self._new_typed(self.binaryop._compile_udt(dtype, dtype2), dtype, dtype2)
+        self._udt_types[dtypes] = op.return_type
+        self._udt_ops[dtypes] = op
+        return op
+
+    def _new_typed(self, binaryop, dtype, dtype2):
+        """Return the TypedUserSemiring of this Semiring's Monoid and a typed BinaryOp."""
         monoid = self.monoid[binaryop.return_type]
-        ret_type = monoid.return_type
         new_semiring = ffi_new("GrB_Semiring*")
         status = lib.GrB_Semiring_new(new_semiring, monoid.gb_obj, binaryop.gb_obj)
         check_status_carg(status, "Semiring", new_semiring[0])
-        op = TypedUserSemiring(
+        return TypedUserSemiring(
             self,
             self.name,
             dtype,
-            ret_type,
+            monoid.return_type,
             new_semiring[0],
             monoid,
             binaryop,
             dtype2=dtype2,
         )
-        self._udt_types[dtypes] = ret_type
-        self._udt_ops[dtypes] = op
-        return op
 
     @classmethod
     def register_anonymous(cls, monoid, binaryop, name=None):
