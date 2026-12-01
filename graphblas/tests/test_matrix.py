@@ -1480,6 +1480,16 @@ def test_select_positional_thunk_compares_exactly():
         "colle": lambda t: j <= t,
         "colgt": lambda t: j > t,
     }
+
+    def expect(name, t):
+        if isinstance(t, np.generic):
+            t = t.item()
+        if t != t:
+            # Nothing compares with NaN, so only offdiag (!=) keeps every element. Written
+            # out, since numpy 2.5 warns for an object array compared with NaN.
+            return np.full(A.shape, name == "offdiag")
+        return keep[name](t).astype(bool)
+
     thunks = [0.5, -0.5, 1.5, -1.5, 2.0, -0.0, np.nan, np.inf, -np.inf, 2**63, 2**64, -(2**63)]
     thunks += [
         -(2**63) - 1,
@@ -1490,15 +1500,14 @@ def test_select_positional_thunk_compares_exactly():
         np.int8(2),
     ]
     for name, thunk in itertools.product(keep, thunks):
-        expected = keep[name](thunk.item() if isinstance(thunk, np.generic) else thunk)
-        expected = expected.astype(bool)
+        expected = expect(name, thunk)
         result = A.select(getattr(select, name), thunk).new()
         assert_array_equal(result.to_dense(0) != 0, expected, err_msg=f"{name} {thunk!r}")
         result = A.apply(getattr(indexunary, name), thunk).new()
         assert_array_equal(result.to_dense(), expected, err_msg=f"apply {name} {thunk!r}")
     for name, thunk in itertools.product(keep, [2.5, -0.5, np.nan, 2**64 - 1, 2**63]):
         dtype = dtypes.UINT64 if isinstance(thunk, int) else dtypes.FP64
-        expected = keep[name](thunk).astype(bool)
+        expected = expect(name, thunk)
         for s in [
             Scalar.from_value(thunk, dtype),
             Scalar.from_value(thunk, dtype, is_cscalar=True),
