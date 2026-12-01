@@ -484,6 +484,52 @@ def test_from_scipy_sparse_keeps_signed_zeros(format):
 
 
 @pytest.mark.skipif("not ss")
+@pytest.mark.parametrize("format", ["csr", "csc"])
+def test_from_scipy_sparse_out_of_range(format):
+    """A csr or csc array with an index or index pointer out of range raises ValueError.
+
+    scipy accepts each of these arrays, and its cached ``has_canonical_format`` stays True.
+    The test fails if ``from_scipy_sparse`` returns a Matrix from one: SuiteSparse imports
+    csr and csc arrays unchecked, so that Matrix would be invalid.
+    """
+    cls = ss.csr_array if format == "csr" else ss.csc_array
+    dense = np.array([[1.0, 0, 2], [0, 3, 0], [4, 5, 0]])
+    bad = []
+    a = cls(dense)
+    a.indices[-1] = 3  # one past the last column (row)
+    bad.append(a)
+    a = cls(dense)
+    a.indices[0] = -1
+    bad.append(a)
+    a = cls(np.where(dense != 0, 7.0, 0))  # every value the same, imported as iso
+    a.indices[-1] = 3
+    bad.append(a)
+    a = cls(dense)
+    a.indptr[1] = a.indptr[2] + 1  # the index pointers decrease
+    bad.append(a)
+    a = cls(dense)
+    a.indptr = a.indptr + 1  # they do not start at 0
+    bad.append(a)
+    a = cls(dense)
+    a.indptr = a.indptr[:-1]  # one too few for the shape
+    bad.append(a)
+    a = cls(dense)
+    a.indices = a.indices[:-1]  # fewer indices and values than the index pointers count
+    a.data = a.data[:-1]
+    bad.append(a)
+    for a in bad:
+        a.has_canonical_format = True
+        with pytest.raises(ValueError, match="scipy.sparse array are invalid"):
+            gb.io.from_scipy_sparse(a)
+    # Indices and values past the count are ignored, as scipy does
+    a = cls(dense)
+    a.indices = np.append(a.indices, [5, -1]).astype(a.indices.dtype)
+    a.data = np.append(a.data, [9.0, 9.0])
+    A = gb.io.from_scipy_sparse(a)
+    np.testing.assert_array_equal(A.to_dense(fill_value=0), dense)
+
+
+@pytest.mark.skipif("not ss")
 @pytest.mark.parametrize("engine", ["auto", "scipy", "fast_matrix_market"])
 def test_matrix_market_sparse_duplicates(engine):
     if engine == "fast_matrix_market" and fmm is None:  # pragma: no cover (import)
