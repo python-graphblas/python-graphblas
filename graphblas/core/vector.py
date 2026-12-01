@@ -1,4 +1,5 @@
 import itertools
+import operator
 
 import numpy as np
 
@@ -219,7 +220,7 @@ class Vector(BaseType):
         self.name = f"v_{next(Vector._name_counter)}" if name is None else name
         self.gb_obj = gb_obj
         self.dtype = dtype
-        self._size = size
+        self._size = operator.index(size)  # As Python int
         self._parent = parent
         return self
 

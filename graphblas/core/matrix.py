@@ -1,4 +1,5 @@
 import itertools
+import operator
 from collections.abc import Sequence
 
 import numpy as np
@@ -254,8 +255,8 @@ class Matrix(BaseType):
         self.gb_obj = gb_obj
         self.dtype = dtype
         self.name = f"M_{next(Matrix._name_counter)}" if name is None else name
-        self._nrows = nrows
-        self._ncols = ncols
+        self._nrows = operator.index(nrows)  # As Python int
+        self._ncols = operator.index(ncols)
         self._parent = parent
         return self
 

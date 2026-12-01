@@ -1,7 +1,7 @@
 # This file imports pandas, so it should only be imported when formatting
 import numpy as np
 
-from .. import backend, config, monoid, unary
+from .. import _config_bool, backend, monoid, unary
 from ..dtypes import BOOL
 from ..exceptions import OutOfMemory
 from .infix import _is_literal
@@ -228,6 +228,17 @@ def _get_max_columns():
     return max_columns
 
 
+def _with_ellipsis_row(df):
+    """Return a copy of ``df`` with a last row of "...", marking entries it does not show.
+
+    pandas 3.1 deprecates setting a str into a new row of a numeric column (Pandas4Warning),
+    so the columns are made object first, as the "..." would make them anyway.
+    """
+    df = df.astype(object)
+    df.loc["..."] = ["..."] * df.shape[1]
+    return df
+
+
 def _get_chunk(length, min_length, max_length):
     if length <= max_length:
         chunk = list(range(length))
@@ -286,7 +297,7 @@ def _get_matrix_dataframe(matrix, max_rows, min_rows, max_columns, *, mask=None)
                 vals = np.ones(vals.size, dtype=np.uint8)
         df = pd.DataFrame({"row": rows, "col": cols, "val": vals})
         if num_rows < matrix._nvals:
-            df.loc["..."] = ["..."] * 3
+            df = _with_ellipsis_row(df)
         return df
     if mask is not None and not mask.structure and df.shape != matrix.shape:
         # This performs more calculation and uses more memory than I would prefer.
@@ -301,7 +312,7 @@ def _get_matrix_dataframe(matrix, max_rows, min_rows, max_columns, *, mask=None)
                 vals[:] = 0
             df = pd.DataFrame({"row": rows, "col": cols, "val": vals})
             if num_rows < nonzero._nvals:
-                df.loc["..."] = ["..."] * 3
+                df = _with_ellipsis_row(df)
             return df
     return df.where(pd.notna(df), "")
 
@@ -337,7 +348,7 @@ def _get_vector_dataframe(vector, max_rows, min_rows, max_columns, *, mask=None)
                 vals = np.ones(vals.size, dtype=np.uint8)
         df = pd.DataFrame({"index": indices, "val": vals})
         if num_rows < vector._nvals:
-            df.loc["..."] = ["..."] * 2
+            df = _with_ellipsis_row(df)
         return df
     if mask is not None and not mask.structure and df.size != vector._size:
         # This performs more calculation and uses more memory than I would prefer.
@@ -352,7 +363,7 @@ def _get_vector_dataframe(vector, max_rows, min_rows, max_columns, *, mask=None)
                 vals[:] = 0
             df = pd.DataFrame({"index": indices, "val": vals})
             if num_rows < nonzero._nvals:
-                df.loc["..."] = ["..."] * 2
+                df = _with_ellipsis_row(df)
             return df
     return df.where(pd.notna(df), "")
 
@@ -543,7 +554,7 @@ def _format_expression(expr, header):
     )
 
     computed = ""
-    if config.get("autocompute"):
+    if _config_bool("autocompute"):
         computed = get_expr_result(expr, html=True)
         if "__EXPR__" in computed:
             return computed.replace("<tt>__EXPR__</tt>", topline)
@@ -571,7 +582,7 @@ def format_matrix_expression_html(expr):
 
 
 def get_result_string(expr):
-    if config.get("autocompute"):
+    if _config_bool("autocompute"):
         arg_string = get_expr_result(expr)
         arg_string += "\n\n"
     else:
@@ -718,7 +729,7 @@ def _format_infix_expression(expr, header, expr_name):
     )
 
     computed = ""
-    if config.get("autocompute") and _computes_itself(expr):
+    if _config_bool("autocompute") and _computes_itself(expr):
         computed = get_expr_result(expr, html=True)
         if "__EXPR__" in computed:
             return computed.replace("<tt>__EXPR__</tt>", topline)
@@ -901,7 +912,7 @@ def format_index_expression_html(expr):
     )
 
     computed = ""
-    if config.get("autocompute"):
+    if _config_bool("autocompute"):
         computed = get_expr_result(expr, html=True)
         if "__EXPR__" in computed:
             return computed.replace("<tt>__EXPR__</tt>", topline)
