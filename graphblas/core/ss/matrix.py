@@ -43,12 +43,20 @@ ffi_new = ffi.new
 def _pad_one_vector(indptr, hyperlist, nvectors):
     """Pad ``indptr`` and ``hyperlist`` for a hypersparse import of a Matrix with one vector.
 
-    SuiteSparse gives a hypersparse Matrix with one row (by row) or one column (by
-    column) room for that vector even when it is empty: two index pointers and one
-    hyperlist entry. An empty one has ``nvec + 1 = 1`` index pointers and no rows (or
-    columns), as its export gives, and the import refuses the index pointers (or
-    takes the empty hyperlist and makes an invalid Matrix). Entries past ``nvec`` are
-    not read, so the padding does not change the Matrix.
+    SuiteSparse:GraphBLAS (10.5.3) needs two index pointers and one hyperlist entry to
+    import a hypersparse Matrix with one row (by row) or one column (by column), even when
+    that row or column is empty. An empty one has ``nvec + 1 = 1`` index pointer and no
+    hyperlist entries, as python-graphblas exports it. Its import raises InvalidValue for
+    the index pointers; with two index pointers and an empty hyperlist, it makes an invalid
+    Matrix (and a secure import raises InvalidObject). Entries past ``nvec`` are not read,
+    so the padding does not change the Matrix.
+    The padded arrays are copies: with ``take_ownership=True``, GraphBLAS takes the copies,
+    and the caller's arrays stay as they were.
+
+    SuiteSparse's import requires the two index pointers on purpose, as it always stores one
+    hyperlist entry for such a Matrix; that it does not check for that entry too is a gap in
+    its checks. Keep the padding unless a later SuiteSparse accepts ``nvec + 1`` index
+    pointers and ``nvec`` hyperlist entries for one vector.
     """
     if nvectors == 1:
         if indptr.size == 1:
