@@ -19,6 +19,9 @@ Python library for GraphBLAS: high-performance sparse linear algebra for scalabl
 For algorithms, see
 [`graphblas-algorithms`](https://github.com/python-graphblas/graphblas-algorithms).
 
+python-graphblas and all of its dependencies are permissively licensed, including SuiteSparse:GraphBLAS
+(Apache 2.0, not GPL like some other SuiteSparse packages).
+
 - **Documentation:** [https://python-graphblas.readthedocs.io/](https://python-graphblas.readthedocs.io/)
   - **FAQ:** [https://python-graphblas.readthedocs.io/en/stable/getting_started/faq.html](https://python-graphblas.readthedocs.io/en/stable/getting_started/faq.html)
   - **GraphBLAS C API:** [https://graphblas.org/docs/GraphBLAS_API_C_v2.0.0.pdf](https://graphblas.org/docs/GraphBLAS_API_C_v2.0.0.pdf)
