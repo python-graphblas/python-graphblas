@@ -21,6 +21,7 @@ from .base import (
     BaseType,
     _finish_pending,
     _is_recording,
+    _limbo,
     _pending_finisher,
     _threads,
     call,
@@ -470,7 +471,7 @@ class Matrix(BaseType):
                     if self._is_transposed:
                         rowidx, colidx = colidx, rowidx
                     dtype = self.dtype
-                    if len(_threads) > 1:
+                    if len(_limbo) + len(_threads) > 1:
                         _finish_pending((self,))
                     res = ffi_new(f"{dtype.c_type}*")
                     err_code = utils.libget(f"GrB_Matrix_extractElement_{dtype.name}")(
@@ -635,7 +636,7 @@ class Matrix(BaseType):
     @property
     def _nvals(self):
         """Like nvals, but doesn't record calls."""
-        if len(_threads) > 1:
+        if len(_limbo) + len(_threads) > 1:
             _finish_pending((self,))
         n = ffi_new("GrB_Index*")
         check_status(lib.GrB_Matrix_nvals(n, self.gb_obj[0]), self)
@@ -988,7 +989,7 @@ class Matrix(BaseType):
                 # untransposed parent, so extract the mirrored element.
                 rowidx, colidx = colidx, rowidx
             dtype = self.dtype
-            if len(_threads) > 1:
+            if len(_limbo) + len(_threads) > 1:
                 _finish_pending((self,))
             res = ffi_new(f"{dtype.c_type}*")
             err_code = utils.libget(f"GrB_Matrix_extractElement_{dtype.name}")(

@@ -13,6 +13,7 @@ from .base import (
     BaseType,
     _finish_pending,
     _is_recording,
+    _limbo,
     _pending_finisher,
     _threads,
     call,
@@ -406,7 +407,7 @@ class Vector(BaseType):
             if idx < 0:
                 idx += size
             if 0 <= idx < size:
-                if len(_threads) > 1:
+                if len(_limbo) + len(_threads) > 1:
                     _finish_pending((self,))
                 dtype = self.dtype
                 res = ffi_new(f"{dtype.c_type}*")
@@ -551,7 +552,7 @@ class Vector(BaseType):
     @property
     def _nvals(self):
         """Like nvals, but doesn't record calls."""
-        if len(_threads) > 1:
+        if len(_limbo) + len(_threads) > 1:
             _finish_pending((self,))
         n = ffi_new("GrB_Index*")
         check_status(lib.GrB_Vector_nvals(n, self.gb_obj[0]), self)
@@ -798,7 +799,7 @@ class Vector(BaseType):
                 idx += size
             if idx < 0 or idx >= size:
                 raise IndexError(f"Index out of range: index={index}, size={size}")
-            if len(_threads) > 1:
+            if len(_limbo) + len(_threads) > 1:
                 _finish_pending((self,))
             dtype = self.dtype
             res = ffi_new(f"{dtype.c_type}*")

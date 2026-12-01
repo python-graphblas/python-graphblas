@@ -42,11 +42,14 @@ def _is_recording():
 # runs, an object with deferred work is finished under one lock before GraphBLAS reads it;
 # the threads that come later find nothing to do. One thread pays only the thread count.
 #
-# ``threading._active`` holds the running threads that ``threading`` knows, including one
-# started but not yet scheduled once ``Thread.start()`` has returned. Its ``len`` takes 11 ns;
-# ``threading.active_count()`` takes the module's lock and 70 ns, on every GraphBLAS call.
+# ``threading._active`` holds the running threads that ``threading`` knows, and
+# ``threading._limbo`` those started whose bootstrap has not yet moved them there (it adds a
+# thread to ``_active``, then removes it from ``_limbo``, so read ``_limbo`` first). Reading
+# them takes 23 ns; ``threading.active_count()`` takes the module's lock and 70 ns, on every
+# GraphBLAS call. A thread counts from ``Thread.start()`` on.
+_limbo = getattr(threading, "_limbo", None)
 _threads = getattr(threading, "_active", None)
-if _threads is None:  # pragma: no cover (safety: CPython has had it since 2.0)
+if _limbo is None or _threads is None:  # pragma: no cover (safety: CPython has both)
 
     class _ActiveCount:
         __slots__ = ()
@@ -54,6 +57,7 @@ if _threads is None:  # pragma: no cover (safety: CPython has had it since 2.0)
         def __len__(self):
             return threading.active_count()
 
+    _limbo = ()
     _threads = _ActiveCount()
 _pending_lock = threading.Lock()
 # What GraphBLAS reads when handed an object of a type, as ``finish(obj)``: a Matrix or a
@@ -110,8 +114,8 @@ def _pending_finisher(get_int32, wait):
 def _finish_pending(objs):
     """Finish the deferred work of each object in ``objs`` that GraphBLAS is about to read.
 
-    Call it only while more than one thread runs (``len(_threads) > 1``). Objects of other
-    types (operators, descriptors, C scalars, arrays) are skipped.
+    Call it only while more than one thread runs: ``len(_limbo) + len(_threads) > 1``.
+    Objects of other types (operators, descriptors, C scalars, arrays) are skipped.
     """
     for obj in objs:
         if (finish := _FINISHERS.get(type(obj))) is not None:
@@ -135,7 +139,7 @@ _READS_FIRST_ARG = frozenset({"GrB_Matrix_wait", "GrB_Vector_wait"})
 
 
 def call(cfunc_name, args):
-    if len(_threads) > 1:
+    if len(_limbo) + len(_threads) > 1:
         _finish_pending(args if cfunc_name in _READS_FIRST_ARG else args[1:])
     call_args = [getattr(x, "_carg", x) if x is not None else NULL for x in args]
     cfunc = libget(cfunc_name)

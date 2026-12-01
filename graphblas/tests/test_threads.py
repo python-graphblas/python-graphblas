@@ -84,7 +84,7 @@ def finishers(monkeypatch):
 @pytest.mark.skipif("not has_will_wait")
 def test_one_thread_leaves_deferred_work():
     """With one thread, a read that can skip the deferred work leaves it (zombies) in place."""
-    if len(base._threads) > 1:
+    if (len(base._limbo) + len(base._threads)) > 1:
         pytest.skip("another thread is running")
     A = deleted_matrix()
     v = deleted_vector()
@@ -195,7 +195,7 @@ def test_every_read_hands_the_object_to_the_guard(finishers):
     w = v.dup()
     cases = [(A, name, read) for name, read in _matrix_reads(A, other).items()]
     cases += [(v, name, read) for name, read in _vector_reads(v, w).items()]
-    if len(base._threads) == 1:
+    if (len(base._limbo) + len(base._threads)) == 1:
         for _obj, _name, read in cases:
             read()
         assert finishers == []
