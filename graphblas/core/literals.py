@@ -272,12 +272,44 @@ def _check_stored_number(dtype, value):
 
 
 def _check_stored_numbers(dtype, values):
-    """Run :func:`_check_stored_number` on each item of list or tuple ``values``, nested or not."""
-    for value in values:
-        if type(value) is list or type(value) is tuple:
-            _check_stored_numbers(dtype, value)
+    """Run :func:`_check_stored_number` on each item of list or tuple ``values``, nested or not.
+
+    A long list of plain Python numbers is checked whole first, which costs a few passes in C
+    instead of a Python call for each item: the range of a list of ints by its ``min`` and
+    ``max``, and of floats in float64 (NaN, and values within the truncation bounds). That
+    check only accepts. Anything it does not accept, an error or an item of another type such
+    as a numpy scalar, goes through the per-item check, so the error is the same.
+    """
+    np_type = dtype.np_type
+    bounds = _INTEGER_BOUNDS.get(np_type)
+    if bounds is None and np_type.kind != "f":
+        return  # BOOL and complex types take every Python number
+    types = set(map(type, values))
+    if list in types or tuple in types:
+        for value in values:
+            if type(value) is list or type(value) is tuple:
+                _check_stored_numbers(dtype, value)
+            else:
+                _check_stored_number(dtype, value)
+        return
+    if bounds is None:
+        if complex not in types:
+            return  # only a complex number fails to store as a float
+    elif types <= {int, bool}:
+        if not values or bounds[0] <= min(values) and max(values) <= bounds[1]:
+            return
+    elif types <= {int, float, bool}:
+        try:
+            array = np.array(values, np.float64)
+        except OverflowError:  # an int too large for a float, which the loop below rejects
+            pass
         else:
-            _check_stored_number(dtype, value)
+            # Strictly inside (min - 1, max + 1), which float64 holds exactly or rounds
+            # inward, so each value truncates into the type's range. NaN fails both tests.
+            if float(bounds[0] - 1) < array.min() and array.max() < float(bounds[1] + 1):
+                return
+    for value in values:
+        _check_stored_number(dtype, value)
 
 
 # {integer numpy dtype: (min, max)}, for ``_check_stored_number``, which runs for each stored
