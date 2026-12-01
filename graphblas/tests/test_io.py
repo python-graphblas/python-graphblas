@@ -904,9 +904,9 @@ def test_from_scipy_sparse_copy_false_threads():
         try:
             for _ in range(200):
                 if not A.mxv(x).new().isequal(expected):
-                    errors.append("wrong mxv")
+                    errors.append("wrong mxv")  # pragma: no cover (fails the test)
                 if A.nvals != a.nnz:
-                    errors.append("wrong nvals")
+                    errors.append("wrong nvals")  # pragma: no cover (fails the test)
         except Exception as exc:  # pragma: no cover (fails the test)
             errors.append(repr(exc))
 
