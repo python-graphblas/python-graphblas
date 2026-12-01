@@ -220,14 +220,60 @@ def _gives_another_type(op, dtype):
 def _literal_store_dtype(dtype, value):
     """Return the dtype to make literal ``value`` a Scalar of, to store it as ``dtype``.
 
-    For a UDT, that is ``dtype``. A Python int on its own is INT64, so one out
-    of INT64's range (the top half of UINT64) is made ``dtype``:
-    ``uint64_vec[0] = 2**64 - 1`` works, and a type that cannot hold it raises.
-    ``None`` lets ``Scalar.from_value`` choose.
+    For a UDT, that is ``dtype``. A Python number must convert into a built-in
+    ``dtype`` as numpy converts it (:func:`_check_stored_number`). A Python int
+    on its own is INT64, so one out of INT64's range (the top half of UINT64)
+    is made ``dtype``: ``uint64_vec[0] = 2**64 - 1`` works. ``None`` lets
+    ``Scalar.from_value`` choose.
     """
-    if dtype._is_udt or type(value) is int and not -(2**63) <= value < 2**63:
+    if dtype._is_udt:
+        return dtype
+    _check_stored_number(dtype, value)
+    if type(value) is int and not -(2**63) <= value < 2**63:
         return dtype
     return None
+
+
+def _check_stored_number(dtype, value):
+    """Raise unless Python number ``value`` converts into built-in ``dtype`` as in numpy.
+
+    A Python number stored into an object of a built-in type, as in ``v[i] = x``
+    or ``s.value = x``, converts as the constructors (``from_coo``) and a UDT's
+    fields convert it, which is how numpy 2 converts it: an int out of an integer
+    type's range raises ``OverflowError``, a float for an integer type truncates
+    and must then be in range (NaN raises ``ValueError``), and a complex number
+    for an integer or float type raises ``TypeError``. GraphBLAS's cast would
+    wrap, saturate or drop the imaginary part. A numpy scalar and a Scalar have
+    types of their own, which GraphBLAS casts, as ``dup`` does. A C scalar
+    (``is_cscalar=True``) takes its value through cffi, which raises for these
+    too, and also for any float stored into an integer type.
+    """
+    value_type = type(value)
+    if value_type is int or value_type is float:
+        bounds = _INTEGER_BOUNDS.get(dtype.np_type)
+        if bounds is None:
+            return
+        number = value
+        if value_type is float:
+            if math.isnan(value):
+                raise ValueError(f"cannot convert float NaN to integer type {dtype.np_type}")
+            number = math.trunc(value)  # raises OverflowError for an infinity
+        if not bounds[0] <= number <= bounds[1]:
+            kind = "integer" if value_type is int else "float"
+            raise OverflowError(f"Python {kind} {value!r} out of bounds for {dtype.np_type}")
+    elif value_type is complex and dtype.np_type.kind in "iuf":
+        raise TypeError(
+            f"Cannot store complex number {value!r} as {dtype.np_type}; store its real part, "
+            "value.real, to drop the imaginary part"
+        )
+
+
+# {integer numpy dtype: (min, max)}, for ``_check_stored_number``, which runs for each stored
+# element, where ``np.iinfo`` takes about half as long as the store itself
+_INTEGER_BOUNDS = {
+    np.dtype(t): (int(np.iinfo(t).min), int(np.iinfo(t).max))
+    for t in [np.int8, np.int16, np.int32, np.int64, np.uint8, np.uint16, np.uint32, np.uint64]
+}
 
 
 def _literal_type(dtype, value, *, exact=False):

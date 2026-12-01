@@ -19,7 +19,12 @@ from .base import BaseExpression, BaseType, _is_recording, call
 from .descriptor import lookup as descriptor_lookup
 from .dtypes import _raise_dtype_or_arraylike
 from .expr import _ALL_INDICES, AmbiguousAssignOrExtract, IndexerResolver, InfixExprBase, Updater
-from .literals import _literal_operand, _literal_store_dtype, _weak_builtin_literal_dtype
+from .literals import (
+    _check_stored_number,
+    _literal_operand,
+    _literal_store_dtype,
+    _weak_builtin_literal_dtype,
+)
 from .mask import Mask, StructuralMask, ValueMask, _check_mask
 from .operator import (
     UNKNOWN_OPCLASS,
@@ -416,6 +421,7 @@ class Matrix(BaseType):
                     colidx += ncols
                 if colidx < 0 or colidx >= ncols:
                     raise IndexError(f"Index out of range: index={col}, size={ncols}")
+                _check_stored_number(self.dtype, expr)
                 vdtype = lookup_dtype(type(expr), expr)
                 cvalue = ffi_new(f"{vdtype.c_type}*")
                 cvalue[0] = expr  # cffi coercion, identical to the Scalar.value setter
