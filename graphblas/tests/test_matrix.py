@@ -1459,6 +1459,62 @@ def test_select_row_and_column_compare_indices_with_the_bound_given():
     assert select.column(A.T >= np.float32(nan)).new().nvals == 0
 
 
+def test_select_positional_thunk_compares_exactly():
+    """Positional selects and applies compare positions with the thunk given, exactly.
+
+    These are tril, triu, diag, offdiag, rowle, rowgt, colle and colgt, whose thunk
+    GraphBLAS casts to INT64 by C's rules. Regression: triu with 0.5 kept the main
+    diagonal, rowle with -0.5 kept row 0, NaN acted as 0, a UINT64 thunk of 2**64 - 1
+    acted as -1, tril with -2**63 kept everything, and 2**64 raised OverflowError.
+    """
+    A = Matrix.from_dense(np.arange(1, 21).reshape(4, 5))
+    # Object arrays compare as Python numbers do: exactly, even with 2**64
+    i, j = (x.astype(object) for x in np.indices(A.shape))
+    keep = {
+        "tril": lambda t: j - i <= t,
+        "triu": lambda t: j - i >= t,
+        "diag": lambda t: j - i == t,
+        "offdiag": lambda t: j - i != t,
+        "rowle": lambda t: i <= t,
+        "rowgt": lambda t: i > t,
+        "colle": lambda t: j <= t,
+        "colgt": lambda t: j > t,
+    }
+    thunks = [0.5, -0.5, 1.5, -1.5, 2.0, -0.0, np.nan, np.inf, -np.inf, 2**63, 2**64, -(2**63)]
+    thunks += [
+        -(2**63) - 1,
+        1e300,
+        np.float32(1.5),
+        np.uint64(2**64 - 1),
+        np.int64(-(2**63)),
+        np.int8(2),
+    ]
+    for name, thunk in itertools.product(keep, thunks):
+        expected = keep[name](thunk.item() if isinstance(thunk, np.generic) else thunk)
+        expected = expected.astype(bool)
+        result = A.select(getattr(select, name), thunk).new()
+        assert_array_equal(result.to_dense(0) != 0, expected, err_msg=f"{name} {thunk!r}")
+        result = A.apply(getattr(indexunary, name), thunk).new()
+        assert_array_equal(result.to_dense(), expected, err_msg=f"apply {name} {thunk!r}")
+    for name, thunk in itertools.product(keep, [2.5, -0.5, np.nan, 2**64 - 1, 2**63]):
+        dtype = dtypes.UINT64 if isinstance(thunk, int) else dtypes.FP64
+        expected = keep[name](thunk).astype(bool)
+        for s in [
+            Scalar.from_value(thunk, dtype),
+            Scalar.from_value(thunk, dtype, is_cscalar=True),
+        ]:
+            result = A.select(getattr(select, name), s).new()
+            assert_array_equal(result.to_dense(0) != 0, expected, err_msg=f"{name} {s!r}")
+    # A transposed Matrix compares its own positions: rows 1 to 4 of A.T
+    assert A.T.select(select.rowgt, 0.5).new().isequal(A.T.select(select.rowgt, 0).new())
+    # Thunks that are exact already pass through, and an empty Scalar still raises
+    assert A.select(select.tril, True).new().isequal(A.select(select.tril, 1).new())
+    thunk = Scalar.from_value(-1, dtypes.INT8)
+    assert A.select(select.triu, thunk).new().isequal(A.select(select.triu, -1).new())
+    with pytest.raises(EmptyObject):
+        A.select(select.tril, Scalar(dtypes.FP64)).new()
+
+
 @autocompute
 def test_select_bools_and_masks(A):
     A3 = Matrix.from_coo([0, 3, 3, 6], [3, 0, 2, 4], [3, 3, 3, 3], nrows=7, ncols=7)

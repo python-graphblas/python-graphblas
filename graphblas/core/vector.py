@@ -21,7 +21,7 @@ from .operator import (
     get_typed_op,
     op_from_string,
 )
-from .operator.select import _value_select_in_own_type
+from .operator.select import _positional_thunk, _value_select_in_own_type
 from .scalar import (
     _COMPLETE,
     _MATERIALIZE,
@@ -1536,6 +1536,7 @@ class Vector(BaseType):
             # Provide default value for index unary
             if right is None:
                 right = False  # most basic form of 0 when unifying dtypes
+            right = _positional_thunk(op, right)
             if left is not None:
                 raise TypeError("Do not pass `left` when applying IndexUnaryOp")
 
@@ -1708,6 +1709,7 @@ class Vector(BaseType):
 
         if thunk is None:
             thunk = False  # most basic form of 0 when unifying dtypes
+        thunk = _positional_thunk(op, thunk)
         given = thunk
         if type(thunk) is not Scalar:
             # With a UDT, the thunk becomes an element of it, so it must fit, as in apply.
