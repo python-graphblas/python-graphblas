@@ -228,7 +228,10 @@ def _literal_store_dtype(dtype, value):
     """
     if dtype._is_udt:
         return dtype
-    _check_stored_number(dtype, value)
+    if type(value) is list or type(value) is tuple:
+        _check_stored_numbers(dtype, value)  # values for several elements, as in v[I] = [...]
+    else:
+        _check_stored_number(dtype, value)
     if type(value) is int and not -(2**63) <= value < 2**63:
         return dtype
     return None
@@ -266,6 +269,15 @@ def _check_stored_number(dtype, value):
             f"Cannot store complex number {value!r} as {dtype.np_type}; store its real part, "
             "value.real, to drop the imaginary part"
         )
+
+
+def _check_stored_numbers(dtype, values):
+    """Run :func:`_check_stored_number` on each item of list or tuple ``values``, nested or not."""
+    for value in values:
+        if type(value) is list or type(value) is tuple:
+            _check_stored_numbers(dtype, value)
+        else:
+            _check_stored_number(dtype, value)
 
 
 # {integer numpy dtype: (min, max)}, for ``_check_stored_number``, which runs for each stored

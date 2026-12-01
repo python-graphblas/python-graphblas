@@ -344,6 +344,11 @@ def _store_forms(dtype):
         w[[0, 1]] = x
         return w[1].new().value
 
+    def vector_list_values(x):
+        w = Vector(dtype, size=2)
+        w[[0, 1]] = [x, x]
+        return w[1].new().value
+
     def vector_slice(x):
         w = Vector(dtype, size=2)
         w[:] = x
@@ -370,6 +375,16 @@ def _store_forms(dtype):
         A[0, :] = x
         return A[0, 1].new().value
 
+    def matrix_list_values(x):
+        A = Matrix(dtype, nrows=2, ncols=2)
+        A[[0, 1], [0, 1]] = [[1, x], (x, 1)]
+        return A[0, 1].new().value
+
+    def matrix_row_list_values(x):
+        A = Matrix(dtype, nrows=2, ncols=2)
+        A[0, [0, 1]] = [x, x]
+        return A[0, 1].new().value
+
     # A C scalar converts with cffi, which also refuses a float for an integer type
     # (test_scalar.test_set_value), so these are GrB_Scalars
     def scalar_value(x):
@@ -388,11 +403,14 @@ def _store_forms(dtype):
     return [
         vector_element,
         vector_list,
+        vector_list_values,
         vector_slice,
         vector_extract_update,
         vector_update,
         matrix_element,
         matrix_row,
+        matrix_list_values,
+        matrix_row_list_values,
         scalar_value,
         scalar_update,
         scalar_from_value,
@@ -446,6 +464,9 @@ def test_store_python_number_that_fits():
     w[0] = np.int64(300)
     assert w[0].new().value == 44
     w[0] = Scalar.from_value(300)
+    assert w[0].new().value == 44
+    w = Vector("INT8", size=2)
+    w[[0, 1]] = [np.int64(300), 1]
     assert w[0].new().value == 44
 
 
