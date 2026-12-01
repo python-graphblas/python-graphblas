@@ -940,6 +940,38 @@ def test_ml_dtypes_registered_as_udt_without_numba():
     assert (v.to_coo()[1].view(np.uint8) == values.view(np.uint8)).all()
 
 
+@pytest.mark.skipif("not ml_dtypes")
+def test_ml_dtypes_udt_string_names_the_type():
+    """A UDT of an ml_dtypes type is stored and serialized by the type's name.
+
+    Its numpy ``str`` is a void type ("<V1" for float8_e3m4), which would read back as V1.
+    """
+    np_type = np.dtype(ml_dtypes.float8_e3m4)
+    assert np_type.str == "<V1"
+    assert core.dtypes._dtype_to_string(np_type) == "float8_e3m4"
+
+
+@pytest.mark.skipif("not ml_dtypes")
+@pytest.mark.skipif("supports_udfs")
+@pytest.mark.skipif("not suitesparse")
+def test_ml_dtypes_udt_serializes_without_numba():
+    """A Vector of an ml_dtypes UDT deserializes with that UDT, as pickle keeps it.
+
+    This test registers a type no other test looks up, since a UDT stays registered.
+    """
+    typ = ml_dtypes.float8_e3m4
+    udt = dtypes.register_anonymous(np.dtype(typ), "_MlFloat8e3m4")
+    assert core.dtypes._string_to_dtype(core.dtypes._dtype_to_string(udt)) is udt
+    values = np.array([1.5, -2], typ)
+    v = gb.Vector(udt, 3)
+    v[0] = values[0]
+    v[2] = values[1]
+    w = gb.Vector.ss.deserialize(v.ss.serialize())
+    assert w.dtype is udt
+    assert w.to_coo()[0].tolist() == [0, 2]
+    assert (w.to_coo()[1].view(np.uint8) == values.view(np.uint8)).all()
+
+
 def test_lookup_dtype_old_alias_when_warnings_are_errors():
     """A numpy alias that warns, such as "a4", gets lookup_dtype's ValueError under -W error.
 

@@ -793,6 +793,14 @@ def _dtype_to_string(dtype):
         pass
     if np.dtype(np_type.str) == np_type:
         return repr(np_type.str)
+    # A type numpy knows by a name of its own, such as ml_dtypes' bfloat16, whose ``str``
+    # is "<V2": ``_string_to_dtype`` looks the name up
+    if np_type.names is None and np_type.subdtype is None:
+        try:
+            if np.dtype(s) == np_type:
+                return s
+        except Exception:
+            pass
     # Some nested dtypes (e.g. ``align=True`` outer + ``packed`` inner) don't
     # round-trip via ``str(np_type)`` because numpy's reconstruction enforces
     # the outer's alignment on the inner. Fall back to an explicit per-field
@@ -846,5 +854,9 @@ def _string_to_dtype(s):
         return lookup_dtype(s)
     except Exception:
         pass
+    if s.isidentifier():
+        # A name numpy knows (``_dtype_to_string``). ``lookup_dtype`` makes no UDT of an
+        # ml_dtypes type, but a serialized object of one has that UDT, so register it.
+        return register_anonymous(np.dtype(s))
     np_type = np.dtype(literal_eval(s))
     return lookup_dtype(np_type)
