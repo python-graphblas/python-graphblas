@@ -4695,7 +4695,9 @@ def test_ss_sort(A):
     C, P = A.ss.sort(binary.gt, order="col")
     assert P.isequal(expected_P)
     assert C.isequal(expected_C)
-    C, P = A.ss.sort(monoid.lxnor)  # Weird, but user-defined monoids may not commute, so okay
+    # lxnor is no strict ordering, and a larger sort with it crashes or hangs
+    with pytest.raises(ValueError, match="strict ordering"):
+        A.ss.sort(monoid.lxnor)
 
 
 @autocompute
@@ -5530,3 +5532,42 @@ def test_transpose_hint():
         v.transpose
     # .T still works
     assert A.T.shape == (3, 3)
+
+
+@pytest.mark.skipif("not suitesparse")
+@pytest.mark.parametrize(
+    "op",
+    [binary.le, binary.ge, binary.eq, binary.ne, binary.lxor, monoid.lor],
+)
+def test_ss_sort_needs_a_strict_ordering(op):
+    # SuiteSparse 10.5.3 crashes or hangs when op is true for equal values (le, ge, eq, and
+    # lor for BOOL), and gives an arbitrary order when op is true both ways for unequal values
+    # (ne, lxor), so ss.sort refuses such a built-in op
+    dtype = "BOOL" if op.name in {"lxor", "lor"} else "INT64"
+    x = Matrix.from_coo([0, 0], [0, 1], [3, 3], dtype, nrows=1, ncols=2)
+    with pytest.raises(ValueError, match="strict ordering"):
+        x.ss.sort(op)
+    if supports_udfs and dtype == "INT64":  # numpy's name for le, a UDF without mapnumpy
+        with pytest.raises(ValueError, match="strict ordering"):
+            x.ss.sort(binary.numpy.less_equal)
+
+
+@pytest.mark.skipif("not suitesparse")
+def test_ss_sort_strict_orderings():
+    # lt and gt (also by their numpy names, or typed for another type) sort, as do islt and
+    # isgt on BOOL values, and so does an op of the user's own
+    x = Matrix.from_coo([0, 0], [0, 1], [3, 1], "INT64", nrows=1, ncols=2)
+    for op in [binary.lt, binary.lt["FP64"]]:
+        assert x.ss.sort(op)[0].isequal(x.ss.sort()[0])
+    if supports_udfs:  # numpy's names, which are UDFs without mapnumpy
+        assert x.ss.sort(binary.numpy.less)[0].isequal(x.ss.sort()[0])
+        assert x.ss.sort(binary.numpy.greater)[0].isequal(x.ss.sort(binary.gt)[0])
+
+        def less(a, b):  # pragma: no cover (numba)
+            return a < b
+
+        op = binary.register_anonymous(less, "less_for_sort")
+        assert x.ss.sort(op)[0].isequal(x.ss.sort()[0])
+    b = Matrix.from_coo([0, 0, 0], [0, 1, 2], [True, False, True], nrows=1, ncols=3)
+    assert b.ss.sort(binary.islt)[0].isequal(b.ss.sort(binary.lt)[0])
+    assert b.ss.sort(binary.isgt)[0].isequal(b.ss.sort(binary.gt)[0])

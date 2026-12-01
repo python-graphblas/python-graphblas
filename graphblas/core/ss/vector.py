@@ -1634,7 +1634,9 @@ class ss:
         op : :class:`~graphblas.core.operator.BinaryOp`, optional
             Binary operator with a bool return type used to sort the values.
             For example, ``binary.lt`` (the default) sorts the smallest elements first.
-            Ties are broken according to indices (smaller first).
+            Ties are broken according to indices (smaller first). It must be a strict
+            ordering (false for equal values): of the built-in ops, ``binary.lt`` or
+            ``binary.gt``.
         values : bool, default=True
             Whether to return values; will return ``None`` for values if ``False``.
         permutation : bool, default=True
@@ -1662,6 +1664,9 @@ class ss:
             op = op.binaryop
         else:
             parent._expect_op(op, "BinaryOp", within="sort", argname="op")
+        from .matrix import _check_sort_op
+
+        _check_sort_op(op)
         if values:
             w = Vector(parent.dtype, parent._size, name="values")
         elif not permutation:
