@@ -554,6 +554,17 @@ def lookup_dtype(key, value=None):
     # np.dtype(x) accepts some weird values; we may want to guard against some
     if key is None:
         raise TypeError("Bad dtype: None.  A valid dtype must be provided.")
+    if (np_type := _ml_dtypes_np_type(key)) is not None:
+        if np_type in _registry:  # a UDT the user registered (``register_anonymous``)
+            return _registry[np_type]
+        if (storage := _ml_dtypes_storage_type(np_type)) is not None:
+            # Not registered as a UDT, as other numpy dtypes are: no operator or cast would
+            # take it, and Numba cannot type it. Values of it convert to ``storage`` instead.
+            raise ValueError(
+                f"Unknown dtype: GraphBLAS has no {np_type} type. Values of it are stored "
+                f"as {storage}, which represents each exactly, and to_dense(dtype={np_type}) "
+                f"or to_coo(dtype={np_type}) converts them back"
+            )
     try:
         # Auto-register!
         return register_anonymous(key)
@@ -586,6 +597,44 @@ def _raise_dtype_or_arraylike(cls_name, dtype, exc):
             f"{cls_name}.from_dense(...)."
         ) from exc
     raise exc
+
+
+def _ml_dtypes_np_type(dtype):
+    """``np.dtype(dtype)`` if it is one of ml_dtypes' types, such as bfloat16, else ``None``.
+
+    This does not import ml_dtypes: a user who has one of its types has imported it.
+    ``dtype`` may also be a type that names one, as ``jax.numpy.bfloat16`` does.
+    """
+    # Skip a list, tuple or dict, which describes a record or an array: numpy warns about
+    # some old forms of those, and register_anonymous converts the spec too, so it would
+    # warn twice
+    if dtype is None or type(dtype) is DataType or isinstance(dtype, (list, tuple, dict)):
+        return None
+    try:
+        np_type = np.dtype(dtype)
+    except (TypeError, ValueError):
+        return None
+    return np_type if np_type.type.__module__ == "ml_dtypes" else None
+
+
+def _ml_dtypes_storage_type(np_type):
+    """The built-in type that stores values of ``np_type``, if ml_dtypes defines it, else ``None``.
+
+    GraphBLAS has no type for bfloat16, float8_e4m3fn, int4 and ml_dtypes' other
+    types, so their values are stored in the smallest built-in type numpy casts
+    them to safely, which represents each exactly: FP32 for the floats, INT8 or
+    UINT8 for the integers, and FC32 for complex32.
+    """
+    if not isinstance(np_type, np.dtype) or np_type.type.__module__ != "ml_dtypes":
+        return None
+    # Smallest first, and an unsigned type before a signed one of its size
+    candidates = [UINT8, INT8, UINT16, INT16, UINT32, INT32, UINT64, INT64, FP32, FP64]
+    if _supports_complex:
+        candidates.extend([FC32, FC64])
+    for dtype in candidates:
+        if np.can_cast(np_type, dtype.np_type, "safe"):
+            return dtype
+    return None  # pragma: no cover (safety: ml_dtypes casts each of its types to one)
 
 
 def unify(type1, type2, *, is_left_scalar=False, is_right_scalar=False):
