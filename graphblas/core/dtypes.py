@@ -638,7 +638,7 @@ def _ml_dtypes_storage_type(np_type):
             return dtype
     # Only without complex types (suitesparse-vanilla), for complex32 and bcomplex32, whose
     # values then get "Unknown dtype" as before
-    return None  # pragma: no cover (vanilla)
+    return None
 
 
 def unify(type1, type2, *, is_left_scalar=False, is_right_scalar=False):
@@ -800,7 +800,7 @@ def _dtype_to_string(dtype):
     # is "<V2": ``_string_to_dtype`` looks the name up
     if np_type.names is None and np_type.subdtype is None:
         try:
-            if np.dtype(s) == np_type:
+            if np.dtype(s) == np_type:  # pragma: no branch (safety)
                 return s
         except Exception:
             pass

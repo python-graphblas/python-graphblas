@@ -732,6 +732,34 @@ def test_ml_dtypes_storage_types():
 
 
 @pytest.mark.skipif("not ml_dtypes")
+@pytest.mark.skipif("not supports_udfs")
+def test_ml_dtypes_complex_without_complex_types(monkeypatch):
+    """Without complex types, complex32 and bcomplex32 are unknown dtypes, as numpy's are.
+
+    That is the suitesparse-vanilla backend, imitated here on either one. They have no
+    built-in type to be stored in, and with Numba they cannot be UDTs either.
+    """
+    monkeypatch.setattr(core.dtypes, "_supports_complex", False)
+    for typ in [ml_dtypes.complex32, ml_dtypes.bcomplex32]:
+        assert core.dtypes._ml_dtypes_storage_type(np.dtype(typ)) is None
+        with pytest.raises(ValueError, match="Unknown dtype") as exc_info:
+            lookup_dtype(typ)
+        assert "stored as" not in str(exc_info.value)
+
+
+def test_dtype_to_string_of_a_dtype_numpy_cannot_name():
+    """A dtype numpy reads back neither by its ``str`` nor by its name still gets a string.
+
+    It is the layout fallback, as before ml_dtypes' names were looked up. numpy's own test
+    dtype ``rational`` is one: its ``str`` is "<V8", and "rational" is no name numpy knows.
+    """
+    rational = pytest.importorskip("numpy._core._rational_tests").rational
+    np_type = np.dtype(rational)
+    expected = repr(core.dtypes._dtype_to_explicit_dict(np_type))
+    assert core.dtypes._dtype_to_string(np_type) == expected
+
+
+@pytest.mark.skipif("not ml_dtypes")
 def test_ml_dtypes_every_value_round_trips():
     """A Vector stores every value of each ml_dtypes type exactly and returns it unchanged.
 
