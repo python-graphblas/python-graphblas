@@ -4622,6 +4622,41 @@ def test_to_dense_from_dense():
         Matrix.from_dense(1)
 
 
+@pytest.mark.parametrize("src", ["FP32", "FP64", "FC32", "FC64"])
+def test_export_with_dtype_casts_as_dup(src):
+    """Exports given a dtype cast the values as ``dup(dtype)`` does.
+
+    From a float to an integer, GraphBLAS makes NaN 0 and saturates a value out of range,
+    where numpy's own cast is platform-dependent (300.0 to INT8 is 44 on arm64) and warns.
+    A complex number casts by its real part, without numpy's ComplexWarning.
+    """
+    builtins = ["BOOL", "INT8", "INT16", "INT32", "INT64", "UINT8", "UINT16", "UINT32"]
+    builtins += ["UINT64", "FP32", "FP64"]
+    if dtypes._supports_complex:
+        builtins += ["FC32", "FC64"]
+    elif src.startswith("FC"):
+        pytest.skip("no complex types on this backend")
+    special = [np.nan, np.inf, -np.inf, 2.0**64, 2.0**63, -(2.0**63), 2.0**63 - 1024]
+    near_ends = [2.0**31, 4294967295.5, -(2.0**31) - 0.5, 300.0, 255.9, 127.5, -128.5]
+    values = np.array([*special, *near_ends, 1.7, -1.0, -0.5, 0.0])
+    with np.errstate(over="ignore"):
+        values = values.astype(dtypes.lookup_dtype(src).np_type)
+    if values.dtype.kind == "c":
+        values += np.resize([1j, -2j, 0j], values.size)
+    A = Matrix.from_dense(values[None, :], dtype=src)
+    v = Vector.from_dense(values, dtype=src)
+    for dtype in builtins:
+        expected = A.dup(dtype).to_dense()[0]
+        assert_array_equal(A.to_dense(dtype=dtype)[0], expected)
+        assert_array_equal(A.to_coo(dtype=dtype)[2], expected)
+        assert_array_equal(A.to_csc(dtype=dtype)[2], expected)
+        assert_array_equal(A.to_edgelist(dtype=dtype)[1], expected)
+        assert_array_equal(v.to_coo(dtype=dtype)[1], expected)
+        assert_array_equal(v.to_dense(dtype=dtype), expected)
+    # 300.0, which numpy casts to INT8 as 44 on arm64
+    assert A.to_dense(dtype="INT8")[0, len(special) + 3] == 127
+
+
 @pytest.mark.skipif("not suitesparse")
 def test_ss_sort(A):
     A[3, 0] = 9
