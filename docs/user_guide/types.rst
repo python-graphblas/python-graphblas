@@ -62,7 +62,8 @@ Types from ml_dtypes
 `ml_dtypes <https://github.com/jax-ml/ml_dtypes>`_ adds bfloat16, float8, int4 and other
 small types to numpy. GraphBLAS has none of them, so python-graphblas stores values of
 these types in the smallest built-in type that represents each exactly: FP32 for the
-floating point types, INT8 or UINT8 for the integer types, and FC32 for complex32. This
+floating point types, INT8 or UINT8 for the integer types, and FC32 for complex32 and
+bcomplex32. This
 applies wherever values come in: an array or list for ``from_dense``, ``from_coo`` or
 ``ss.import_*``, and a scalar for ``Scalar.from_value`` or as an operand. To get the
 values back in an ml_dtypes type, pass it as ``dtype=`` to ``to_dense``, ``to_coo`` or the
@@ -80,7 +81,8 @@ other ``to_*`` methods, which convert as numpy's ``astype`` does:
     B.to_dense(fill_value=0, dtype=ml_dtypes.bfloat16)  # a bfloat16 array
 
 An ml_dtypes type is not a GraphBLAS type, so ``Vector(ml_dtypes.bfloat16, 3)`` and
-``.new(dtype=ml_dtypes.bfloat16)`` raise ``ValueError``. ml_dtypes is optional, and
+``.new(dtype=ml_dtypes.bfloat16)`` raise ``ValueError``. Only the ml_dtypes types themselves
+convert, not a record or array dtype made from one. ml_dtypes is optional, and
 python-graphblas does not import it.
 
 User-defined Types

@@ -225,7 +225,8 @@ def values_to_numpy_buffer(
         else:
             # https://numpy.org/doc/stable/release/2.0.0-notes.html#new-copy-keyword-meaning-for-array-and-asarray-constructors
             array = np.array(array, copy=copy or None, order=order)
-            if _ml_dtypes_storage_type(array.dtype) is not None:  # a list of bfloat16, say
+            # A list of bfloat16, say; an array of them was converted above
+            if not is_input_np and _ml_dtypes_storage_type(array.dtype) is not None:
                 return values_to_numpy_buffer(
                     array, ownable=ownable, order=order, subarray_after=subarray_after
                 )

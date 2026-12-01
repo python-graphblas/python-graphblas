@@ -703,7 +703,7 @@ def test_ml_dtypes_storage_types():
         "float": dtypes.FP32,
         "int": dtypes.INT8,
         "uint": dtypes.UINT8,
-        # The backend without complex types has nowhere to store complex32
+        # The backend without complex types has nowhere to store complex32 or bcomplex32
         "complex": dtypes.FC32 if dtypes._supports_complex else None,
     }
     typs = _ml_dtypes_types()
@@ -749,7 +749,7 @@ def _check_every_value_round_trips(typ):
     np_type = np.dtype(typ)
     storage = core.dtypes._ml_dtypes_storage_type(np_type)
     if storage is None:
-        return  # complex32 where there are no complex types
+        return  # complex32 or bcomplex32 where there are no complex types
     if np_type.itemsize < 4:
         raw = np.arange(256**np_type.itemsize, dtype=f"u{np_type.itemsize}")
     else:
@@ -938,3 +938,15 @@ def test_ml_dtypes_registered_as_udt_without_numba():
     v[0] = values[0]
     v[1] = values[1]
     assert (v.to_coo()[1].view(np.uint8) == values.view(np.uint8)).all()
+
+
+def test_lookup_dtype_old_alias_when_warnings_are_errors():
+    """A numpy alias that warns, such as "a4", gets lookup_dtype's ValueError under -W error.
+
+    The check for an ml_dtypes type calls ``np.dtype`` first, and must not let the
+    DeprecationWarning out in place of that error.
+    """
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        with pytest.raises(ValueError, match="Unknown dtype"):
+            lookup_dtype("a4")

@@ -612,7 +612,9 @@ def _ml_dtypes_np_type(dtype):
         return None
     try:
         np_type = np.dtype(dtype)
-    except (TypeError, ValueError):
+    except Exception:
+        # Not a dtype (TypeError or ValueError), or an old numpy alias such as "a4" whose
+        # DeprecationWarning is an error: lookup_dtype then raises as it does for others
         return None
     return np_type if np_type.type.__module__ == "ml_dtypes" else None
 
@@ -623,7 +625,7 @@ def _ml_dtypes_storage_type(np_type):
     GraphBLAS has no type for bfloat16, float8_e4m3fn, int4 and ml_dtypes' other
     types, so their values are stored in the smallest built-in type numpy casts
     them to safely, which represents each exactly: FP32 for the floats, INT8 or
-    UINT8 for the integers, and FC32 for complex32.
+    UINT8 for the integers, and FC32 for complex32 and bcomplex32.
     """
     if not isinstance(np_type, np.dtype) or np_type.type.__module__ != "ml_dtypes":
         return None
@@ -634,7 +636,9 @@ def _ml_dtypes_storage_type(np_type):
     for dtype in candidates:
         if np.can_cast(np_type, dtype.np_type, "safe"):
             return dtype
-    return None  # pragma: no cover (safety: ml_dtypes casts each of its types to one)
+    # Only without complex types (suitesparse-vanilla), for complex32 and bcomplex32, whose
+    # values then get "Unknown dtype" as before
+    return None  # pragma: no cover (vanilla)
 
 
 def unify(type1, type2, *, is_left_scalar=False, is_right_scalar=False):
