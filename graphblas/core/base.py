@@ -521,19 +521,21 @@ class BaseType:
             output_replace=replace,
             **opts,
         )
-        if (
-            expr.method_name == "apply"
-            and (mask is not None or accum is not None)
-            and any(arg is self for arg in expr.args)
-        ):
-            # A masked or accumulated apply into its own input pairs values with the wrong
-            # indices (or, with an accumulator, fails with GxB_OUTPUT_IS_READONLY) when that
-            # input's indices are unsorted, as an import with the default sorted flags leaves
-            # them (SuiteSparse:GraphBLAS 9.3.1 through 10.5.3). Waiting sorts them; it changes
-            # no values. An unsorted input that is not the output needs nothing. Remove this
-            # once every supported SuiteSparse:GraphBLAS gets the aliased apply right;
-            # test_apply_into_its_jumbled_input checks either way.
-            self.wait()
+        if expr.method_name == "apply" and (mask is not None or accum is not None):
+            # GraphBLAS gives the result of an apply the pattern of its input, so with a
+            # mask or an accumulator an input whose indices are unsorted, as mxm results
+            # and imports with the default sorted flags leave them, goes wrong
+            # (SuiteSparse:GraphBLAS 9.3.1 through 10.5.3): the values pair with the wrong
+            # indices when the input is also the output or the mask, and an accumulator into
+            # a sparse output fails with GxB_OUTPUT_IS_READONLY. Waiting sorts the indices
+            # and changes no values. A transposed input is copied, so it needs nothing.
+            # Remove this once every supported SuiteSparse:GraphBLAS gets these right; the
+            # tests test_apply_into_its_jumbled_input and
+            # test_apply_of_a_jumbled_input_into_another_output check either way.
+            for arg in expr.args:
+                # Scalar arguments (ndim 0, or a C scalar's pointer) have no indices
+                if getattr(arg, "ndim", 0) and not getattr(arg, "_is_transposed", False):
+                    arg.wait()
         if self._is_scalar:
             if expr._scalar_as_vector:
                 fake_self = self._as_vector()

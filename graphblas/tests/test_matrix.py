@@ -1328,18 +1328,38 @@ def test_apply_into_its_jumbled_input(apply_kind, update):
 
 
 @pytest.mark.parametrize("apply_kind", list(_ALIASED_APPLIES))
-def test_apply_of_a_jumbled_input_into_another_output(apply_kind):
-    # Only an apply into its own input needed the wait: a jumbled input that is not the
-    # output gives the right values under a mask and an accumulator as it is
+@pytest.mark.parametrize("update", ["S", "accum", "S accum", "input S", "input V", "input S accum"])
+@pytest.mark.parametrize("sparsity", ["sparse", "bitmap"])
+def test_apply_of_a_jumbled_input_into_another_output(apply_kind, update, sparsity):
+    # D(mask, accum) << C.apply(op), with D another Matrix, gives op of each entry's own value
+    # when C's indices are unsorted. SuiteSparse 10.5.3 paired values with the wrong indices
+    # when the mask was C itself ("input"), and raised -7003 for an accumulator into a sparse
+    # D (a bitmap D takes another path and was right).
     apply = _ALIASED_APPLIES[apply_kind]
-    mask = Matrix.from_coo([0, 0, 0], [0, 1, 2], [True, True, False], nrows=2, ncols=5).S
+    accum = binary.plus if "accum" in update else None
     sorted_C = Matrix.from_coo([0, 0, 0], [2, 0, 4], [-4, 1, 1], nrows=2, ncols=5)
-    expected = Matrix.from_coo([0, 1], [0, 3], [7, 7], nrows=2, ncols=5)
-    expected(mask, binary.plus) << apply(sorted_C)
-    for name, C in _jumbled_matrices():
-        D = Matrix.from_coo([0, 1], [0, 3], [7, 7], nrows=2, ncols=5)
-        D(mask, binary.plus) << apply(C)
-        assert D.isequal(expected), name
+
+    def mask_of(C):
+        if update.startswith("input"):
+            return C.V if update == "input V" else C.S
+        if update.startswith("S"):
+            return Matrix.from_coo([0, 0, 0], [0, 1, 2], [True, True, False], nrows=2, ncols=5).S
+        return None
+
+    def new_D(entries):
+        D = Matrix.from_coo(*entries, 7, nrows=2, ncols=5)
+        if suitesparse:
+            D.ss.config["sparsity_control"] = sparsity
+        return D
+
+    # Each of these patterns of D went wrong for some updates
+    for entries in [([0, 0, 1], [0, 2, 3]), ([1], [3])]:
+        expected = new_D(entries)
+        expected(mask=mask_of(sorted_C), accum=accum) << apply(sorted_C)
+        for name, C in _jumbled_matrices():
+            D = new_D(entries)
+            D(mask=mask_of(C), accum=accum) << apply(C)
+            assert D.isequal(expected), (name, entries)
 
 
 def test_apply_binary(A):
