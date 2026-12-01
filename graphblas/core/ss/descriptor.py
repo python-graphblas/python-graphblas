@@ -127,7 +127,11 @@ def get_descriptor(**opts):
         If not set, use nthreads from global config ``gb.ss.config["nthreads"]``
     chunk : double
     axb_method : str, {"gustavson", "dot", "hash", "saxpy", "default"}
-        A hint for which matrix multiply method to use
+        A hint for which matrix multiply method to use. When the semiring's multiplier
+        returns an index of the output (``firsti``, ``firsti1``, ``secondj``, ``secondj1``,
+        or an IndexBinaryOp) and the operand that supplies it is hypersparse, "saxpy" is
+        used instead of "dot" or "default", since SuiteSparse's dot product gives wrong
+        indices there.
     sort : bool, default False
         A hint for whether methods may return a "jumbled" matrix
     secure_import : bool, default False

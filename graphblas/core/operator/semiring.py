@@ -59,7 +59,8 @@ class TypedBuiltinSemiring(TypedOpBase):
 
     def __init__(self, parent, name, type_, return_type, gb_obj, gb_name, dtype2=None):
         super().__init__(parent, name, type_, return_type, gb_obj, gb_name, dtype2=dtype2)
-        # The name is "{monoid}_{multiplier}", as for ``binaryop``
+        # The name is "{monoid}_{multiplier}", as ``binaryop`` reads it too. No built-in
+        # monoid name has an underscore, so the multiplier follows the first one.
         self._output_index_operands = _OUTPUT_INDEX_OPERANDS.get(name.partition("_")[2], 0)
 
     def __call__(self, left, right=None):
