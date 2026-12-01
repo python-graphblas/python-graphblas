@@ -1,3 +1,5 @@
+import _thread
+import os
 import threading
 from contextvars import ContextVar
 
@@ -39,27 +41,37 @@ def _is_recording():
 # entries set but not yet inserted ("pending tuples"). The next call that reads the object
 # finishes that work in place. Two threads reading the same object at once would both finish
 # it, and the object ends up invalid, or the process crashes. So while more than one thread
-# runs, an object with deferred work is finished under one lock before GraphBLAS reads it;
-# the threads that come later find nothing to do. One thread pays only the thread count.
+# runs, an object with deferred work is finished under a lock before GraphBLAS reads it; the
+# threads that come later find nothing to do. One thread pays only the thread count.
 #
-# ``threading._active`` holds the running threads that ``threading`` knows, and
-# ``threading._limbo`` those started whose bootstrap has not yet moved them there (it adds a
-# thread to ``_active``, then removes it from ``_limbo``, so read ``_limbo`` first). Reading
-# them takes 23 ns; ``threading.active_count()`` takes the module's lock and 70 ns, on every
-# GraphBLAS call. A thread counts from ``Thread.start()`` on.
-_limbo = getattr(threading, "_limbo", None)
+# The count is ``_thread._count()``, the threads Python started other than the main one
+# (with ``threading`` or ``_thread``), which counts a ``threading.Thread`` before its
+# ``start()`` returns; and ``len(threading._active) > 1``, which also counts a thread
+# started outside Python once it has used ``threading``. Together they take about 23 ns;
+# ``threading.active_count()`` takes the module's lock and 70 ns, on every GraphBLAS call.
+_thread_count = getattr(_thread, "_count", None)
 _threads = getattr(threading, "_active", None)
-if _limbo is None or _threads is None:  # pragma: no cover (safety: CPython has both)
+if _thread_count is None or _threads is None:  # pragma: no cover (safety: CPython has both)
 
-    class _ActiveCount:
-        __slots__ = ()
+    def _thread_count():
+        return threading.active_count() - 1
 
-        def __len__(self):
-            return threading.active_count()
+    _threads = ()
+# The locks, one per stripe of handles (a Matrix, its transpose, its masks and views share a
+# handle), so a thread waits out only a wait on an object of its stripe: threads that work
+# on objects of their own do not serialize. ``hash`` of a cffi pointer spreads over them.
+_PENDING_STRIPES = 64
+_pending_locks = tuple(threading.Lock() for _ in range(_PENDING_STRIPES))
 
-    _limbo = ()
-    _threads = _ActiveCount()
-_pending_lock = threading.Lock()
+
+def _reinit_pending_locks():
+    """In a forked child, free the locks a thread of the parent held at the fork."""
+    for lock in _pending_locks:
+        lock._at_fork_reinit()
+
+
+if hasattr(os, "register_at_fork"):  # pragma: no branch (not on Windows)
+    os.register_at_fork(after_in_child=_reinit_pending_locks)
 # What GraphBLAS reads when handed an object of a type, as ``finish(obj)``: a Matrix or a
 # Vector (``_pending_finisher``, registered by matrix.py and vector.py), or what a
 # TransposedMatrix or a mask reads. GrB_Scalar has no deferred work.
@@ -77,34 +89,38 @@ def _pending_finisher(get_int32, wait):
     """
     field = getattr(lib, "GxB_WILL_WAIT", None) if backend == "suitesparse" else None
     materialize = lib.GrB_MATERIALIZE
+    locks = _pending_locks
+    nstripes = _PENDING_STRIPES
     if field is None:
 
         def finish(obj):
             carg = obj.gb_obj[0]
             if carg != NULL:  # else the call itself reports the error
-                with _pending_lock:
+                with locks[hash(carg) % nstripes]:
                     check_status(wait(carg, materialize), obj)
 
         return finish
 
     success = lib.GrB_SUCCESS
-    locked = _pending_lock.locked
     new_int32 = ffi.new
 
     def finish(obj):
         carg = obj.gb_obj[0]
+        lock = locks[hash(carg) % nstripes]
+        val = new_int32("int32_t*")
         # A wait clears the object's pending flags before it is done (GB_wait frees the
         # pending tuples, then builds the result and moves it in), so an object can look
-        # finished while another thread still waits on it. Every wait holds the lock:
-        # after finding nothing to do, check that no wait runs, and wait it out if one does.
-        # A failed query (a NULL handle) leaves the error to the call.
-        if not locked():
-            val = new_int32("int32_t*")
-            if (get_int32(carg, val, field) != success or not val[0]) and not locked():
-                return
-        with _pending_lock:
+        # finished while another thread still waits on it. Every wait holds its object's
+        # lock: after finding nothing to do, check that no wait on the stripe runs, and wait
+        # it out if one does. A failed query (a NULL handle) leaves the error to the call.
+        if (
+            not lock.locked()
+            and (get_int32(carg, val, field) != success or not val[0])
+            and not lock.locked()
+        ):
+            return
+        with lock:
             # Another thread may have finished it while this one waited for the lock
-            val = new_int32("int32_t*")
             if get_int32(carg, val, field) == success and val[0]:
                 check_status(wait(carg, materialize), obj)
 
@@ -114,7 +130,7 @@ def _pending_finisher(get_int32, wait):
 def _finish_pending(objs):
     """Finish the deferred work of each object in ``objs`` that GraphBLAS is about to read.
 
-    Call it only while more than one thread runs: ``len(_limbo) + len(_threads) > 1``.
+    Call it only while more than one thread runs: ``_thread_count() or len(_threads) > 1``.
     Objects of other types (operators, descriptors, C scalars, arrays) are skipped.
     """
     for obj in objs:
@@ -136,10 +152,13 @@ del _mask_type
 # finishes its deferred work as needed. Finishing it here would also undo the reason for
 # deferring: ``M[i, j] = x`` in a loop would insert each entry at once.
 _READS_FIRST_ARG = frozenset({"GrB_Matrix_wait", "GrB_Vector_wait"})
+# Dimensions never change with deferred work, and a loop such as ``if k < A.nrows:
+# A[k, k] = x`` would otherwise insert each entry at once
+_DIMENSIONS = frozenset({"GrB_Matrix_nrows", "GrB_Matrix_ncols", "GrB_Vector_size"})
 
 
 def call(cfunc_name, args):
-    if len(_limbo) + len(_threads) > 1:
+    if (_thread_count() or len(_threads) > 1) and cfunc_name not in _DIMENSIONS:
         _finish_pending(args if cfunc_name in _READS_FIRST_ARG else args[1:])
     call_args = [getattr(x, "_carg", x) if x is not None else NULL for x in args]
     cfunc = libget(cfunc_name)

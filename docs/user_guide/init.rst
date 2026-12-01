@@ -57,12 +57,17 @@ be corrupted. So while more than one thread runs, python-graphblas does that wor
 lock, before GraphBLAS reads the object; with one thread, nothing changes. ``wait()`` does the
 work ahead of time.
 
-The threads counted are the ones Python's ``threading`` module knows. If threads started outside
-it, by a C extension for example, call python-graphblas, call ``wait()`` on an object before they
-read it. While several threads run, each read of a Matrix or Vector first asks SuiteSparse whether
-it has deferred work, which takes a fraction of a microsecond, and an object whose indices were
-left unsorted is sorted before it is read. Jupyter and IPython run threads of their own, so there
-this is always the case.
+The threads counted are the ones Python started, with ``threading`` or ``_thread``. If threads
+started outside Python, by a C extension for example, call python-graphblas, call ``wait()`` on an
+object before they read it.
+
+While several threads run, each read of a Matrix or Vector first asks SuiteSparse whether it has
+deferred work, which takes a fraction of a microsecond, and then does all of it: unsorted indices
+are sorted and deleted entries removed, even for an operation that could have read around them.
+So a loop that deletes an entry and then reads the Matrix, such as ``del A[i, j]`` followed by
+``A.get(k, l)``, removes each deleted entry at once, which is slower than leaving them for later.
+Only the dimensions (``nrows``, ``ncols``, ``size``) are read without it. Jupyter and IPython run
+threads of their own, so there this is always the case.
 
 Default Initialization
 ----------------------

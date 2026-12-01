@@ -26,6 +26,11 @@ suitesparse = gb.backend == "suitesparse"
 has_will_wait = suitesparse and hasattr(lib, "GxB_WILL_WAIT")
 
 
+def threads_running():
+    """Whether the guard counts more than one thread (``base.call``)."""
+    return bool(base._thread_count() or len(base._threads) > 1)
+
+
 @contextlib.contextmanager
 def another_thread():
     """Keep a second thread alive, idle, for the duration."""
@@ -84,7 +89,7 @@ def finishers(monkeypatch):
 @pytest.mark.skipif("not has_will_wait")
 def test_one_thread_leaves_deferred_work():
     """With one thread, a read that can skip the deferred work leaves it (zombies) in place."""
-    if (len(base._limbo) + len(base._threads)) > 1:
+    if threads_running():
         pytest.skip("another thread is running")
     A = deleted_matrix()
     v = deleted_vector()
@@ -134,6 +139,7 @@ def _matrix_reads(A, other):
         "transpose": A.T.new,
         "transposed_input": lambda: other.mxm(A.T).new(),
         "mask": lambda: C(A.S).__lshift__(other),
+        "mask_literal": lambda: C(A.S).__lshift__(1.0),
         "dup": A.dup,
         "extract": A[:2, :].new,
         "element": A[0, 0].new,
@@ -150,6 +156,12 @@ def _matrix_reads(A, other):
                 "sort": A.ss.sort,
                 "concat": lambda: gb.ss.concat([[A, other]]),
                 "head": A.ss.head,
+                "format": lambda: A.ss.format,
+                "orientation": lambda: A.ss.orientation,
+                "is_iso": lambda: A.ss.is_iso,
+                "nbytes": lambda: A.ss.nbytes,
+                "sizeof": lambda: sys.getsizeof(A),
+                "config": lambda: A.ss.config["sparsity_status"],
             }
         )
     return reads
@@ -165,6 +177,7 @@ def _vector_reads(v, other):
         "reduce": lambda: v.reduce().new(),
         "ewise_add": lambda: other.ewise_add(v).new(),
         "mask": lambda: w(v.S).__lshift__(other),
+        "mask_literal": lambda: w(v.S).__lshift__(1.0),
         "element": v[1].new,
         "get": lambda: v.get(1),
         "contains": lambda: 1 in v,
@@ -177,6 +190,11 @@ def _vector_reads(v, other):
                 "serialize": v.ss.serialize,
                 "sort": v.ss.sort,
                 "concat": lambda: gb.ss.concat([v, other]),
+                "format": lambda: v.ss.format,
+                "is_iso": lambda: v.ss.is_iso,
+                "nbytes": lambda: v.ss.nbytes,
+                "sizeof": lambda: sys.getsizeof(v),
+                "config": lambda: v.ss.config["sparsity_status"],
             }
         )
     return reads
@@ -195,7 +213,7 @@ def test_every_read_hands_the_object_to_the_guard(finishers):
     w = v.dup()
     cases = [(A, name, read) for name, read in _matrix_reads(A, other).items()]
     cases += [(v, name, read) for name, read in _vector_reads(v, w).items()]
-    if (len(base._limbo) + len(base._threads)) == 1:
+    if not threads_running():
         for _obj, _name, read in cases:
             read()
         assert finishers == []
@@ -209,6 +227,100 @@ def test_every_read_hands_the_object_to_the_guard(finishers):
     assert missed == []
 
 
+def test_dimensions_skip_the_guard(finishers):
+    """``nrows``, ``ncols`` and ``size`` leave deferred work alone, even while threads run.
+
+    Dimensions never depend on it, and ``if k < A.nrows: A[k, k] = x`` in a loop would
+    otherwise insert each entry at once.
+    """
+    A = deleted_matrix()
+    v = deleted_vector()
+    with another_thread():
+        assert (A.nrows, A.ncols, v.size) == (20, 20, 1000)
+    assert finishers == []
+    if has_will_wait:
+        assert will_wait(A)
+        assert will_wait(v)
+
+
+def test_a_wait_holds_only_its_stripe():
+    """A wait on one object does not hold up a read of another object (M1 of the review).
+
+    One thread holds the lock of an object's stripe, as while it finishes that object; a read
+    of an object in another stripe, with no deferred work, does not wait for it.
+    """
+    A = Matrix.from_coo([0], [0], [1.0])
+    others = [Matrix.from_coo([0], [0], [2.0]) for _ in range(8)]
+    stripe = hash(A.gb_obj[0]) % base._PENDING_STRIPES
+    B = next(B for B in others if hash(B.gb_obj[0]) % base._PENDING_STRIPES != stripe)
+    done = []
+    with base._pending_locks[stripe], another_thread():
+        reader = threading.Thread(target=lambda: done.append(B.nvals))
+        reader.start()
+        reader.join(timeout=10)
+        assert done == [1]
+
+
+_FORK_SCRIPT = """
+import os, sys, threading, warnings
+warnings.simplefilter("ignore", DeprecationWarning)  # fork() of a process with threads
+import graphblas as gb
+
+gb.init(sys.argv[1], blocking=False)
+from graphblas import Matrix
+from graphblas.core import base
+
+held, stop = threading.Event(), threading.Event()
+
+
+def hold():
+    # As a thread finishing an object would, at the moment of the fork
+    for lock in base._pending_locks:
+        lock.acquire()
+    held.set()
+    stop.wait()
+
+
+threading.Thread(target=hold, daemon=True).start()
+held.wait()
+pid = os.fork()
+if pid == 0:
+    A = Matrix.from_coo(list(range(20)), list(range(20)), 1.0)
+    for i in range(0, 20, 3):
+        del A[i, i]
+    out = []
+    reader = threading.Thread(target=lambda: out.append(A.reduce_scalar().new().value))
+    reader.start()
+    reader.join(timeout=30)
+    os._exit(0 if out == [13.0] else 3)
+_, status = os.waitpid(pid, 0)
+stop.set()
+print("child exit", os.waitstatus_to_exitcode(status))
+"""
+
+
+@pytest.mark.skipif("not hasattr(os, 'fork')")
+def test_fork_while_a_thread_holds_a_lock():
+    """A child forked while another thread holds a stripe lock can still read with threads.
+
+    The child gets the locks as they were, held by a thread it does not have; without
+    ``os.register_at_fork`` its first threaded read of an object would wait forever.
+    """
+    package_root = pathlib.Path(gb.__file__).resolve().parents[1]
+    pythonpath = os.pathsep.join(filter(None, [str(package_root), os.environ.get("PYTHONPATH")]))
+    result = subprocess.run(
+        [sys.executable, "-c", _FORK_SCRIPT, gb.backend],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=120,
+        env=dict(os.environ, PYTHONPATH=pythonpath),
+    )
+    report = f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+    assert result.returncode == 0, report
+    assert "child exit 0" in result.stdout, report
+
+
 # Run in a child process: on main it gives wrong results or crashes. Each round makes an
 # object with deferred work of one kind, then 8 threads read it at once; every result must
 # equal one computed from a copy whose work was finished first.
@@ -219,29 +331,47 @@ import graphblas as gb
 
 gb.init(sys.argv[1], blocking=False)
 from graphblas import Matrix, binary, semiring
+from graphblas.core import ffi, lib
 
 kind, rounds = sys.argv[2], int(sys.argv[3])
 if gb.backend == "suitesparse":
     gb.ss.config["jit_c_control"] = "off"
-rng = np.random.default_rng(0)
 n = 3000
 bad = 0
-for _ in range(rounds):
+
+
+def make(seed):
+    rng = np.random.default_rng(seed)
     rows, cols = rng.integers(0, n, (2, 30000))
     B = Matrix.from_coo(rows, cols, rng.random(30000), nrows=n, ncols=n, dup_op=binary.plus)
     if kind in {"jumbled", "isequal"}:
-        A = B.mxm(B.T, semiring.plus_times).new()
-    elif kind == "zombies":
-        A = B.dup()
+        return B.mxm(B.T, semiring.plus_times).new()
+    A = B.dup()
+    if kind == "zombies":
         r, c, _ = A.to_coo()
         for i in range(0, r.size, 3):
             del A[int(r[i]), int(c[i])]
     else:  # pending tuples
-        A = B.dup()
         for i, j in zip(*rng.integers(0, n, (2, 5000))):
             A[int(i), int(j)] = 1.0
-    ref = A.dup()
+    return A
+
+
+def will_wait(A):
+    if not hasattr(lib, "GxB_WILL_WAIT"):
+        return True  # SuiteSparse 9 cannot say
+    val = ffi.new("int32_t*")
+    lib.GrB_Matrix_get_INT32(A._carg, val, lib.GxB_WILL_WAIT)
+    return bool(val[0])
+
+
+for seed in range(rounds):
+    # The reference is made apart from A, since on SuiteSparse 9 ``A.dup()`` would finish
+    # A's deferred work in place and leave the threads nothing to race on
+    ref = make(seed)
     ref.wait()
+    A = make(seed)
+    assert will_wait(A), "no deferred work to race on"
     other = ref.dup()
     expected = ref.reduce_rowwise().new()
     barrier = threading.Barrier(8)
