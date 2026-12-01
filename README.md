@@ -60,6 +60,10 @@ The following are not required by python-graphblas, but may be needed for certai
 - `scipy` – used in `io` module to read/write `scipy.sparse` format;
 - `networkx` – used in `io` module to interface with `networkx` graphs.
 
+`numba` is required for user-defined functions (UDFs), for a few built-in operators such as `//`,
+and for computing on user-defined types (UDTs). Without it, these raise an error that says to
+install it. `pip install 'python-graphblas[default]'` installs numba, pandas and scipy.
+
 ## Description
 
 Currently works with [SuiteSparse:GraphBLAS](https://github.com/DrTimothyAldenDavis/GraphBLAS), but the goal is to make it work with all implementations of the GraphBLAS spec.

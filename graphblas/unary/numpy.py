@@ -10,7 +10,7 @@ import numpy as _np
 
 from .. import _STANDARD_OPERATOR_NAMES, _config_bool
 from .. import unary as _unary
-from ..core import _supports_udfs
+from ..core import _numba_missing, _supports_udfs
 from ..dtypes import _supports_complex
 
 _delayed = {}
@@ -139,10 +139,7 @@ def __getattr__(name):
     if _config_bool("mapnumpy") and name in _numpy_to_graphblas:
         globals()[name] = getattr(_unary, _numpy_to_graphblas[name])
     elif not _supports_udfs:
-        raise AttributeError(
-            f"module {__name__!r} unable to compile UDF for {name!r}; "
-            "install numba for UDF support"
-        )
+        raise AttributeError(_numba_missing(f"{__name__}.{name}"))
     else:
         numpy_func = getattr(_np, name)
 

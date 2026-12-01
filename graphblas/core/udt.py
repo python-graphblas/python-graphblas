@@ -31,7 +31,7 @@ from operator import mul
 import numpy as np
 
 from ..exceptions import DomainMismatch
-from . import _has_numba, ffi, utils
+from . import _has_numba, _numba_missing, ffi, utils
 from .dtypes import _nats_in_leaf_units, _registry, _view_if_same_layout, lookup_dtype
 from .utils import output_type
 
@@ -50,6 +50,54 @@ BUILTIN_UDT_UNARY_OPS = {
     "ainv": "-",
     "abs": "abs",
 }
+# The built-in monoids that lift to UDTs, with an identity made for each UDT
+BUILTIN_UDT_MONOIDS = {"plus", "times", "min", "max"}
+
+# The built-in ops that compute on UDTs only with Numba, which compiles them for each UDT:
+# the lifted ops above, and the ones named here. ``pair`` and the positional ops compute on
+# UDTs without Numba.
+_UDT_OPS_NEEDING_NUMBA = {
+    "unary": {*BUILTIN_UDT_UNARY_OPS, "identity", "one"},
+    "binary": {*BUILTIN_UDT_BINARY_OPS, "first", "second", "any", "eq", "ne"},
+    "monoid": {*BUILTIN_UDT_MONOIDS, "any"},
+}
+
+
+def _udt_needs_numba(op, *dtypes):
+    """Whether Numba is missing and built-in ``op`` would compute on these types with it.
+
+    One of ``dtypes`` is a UDT. An op on types it refuses with Numba too keeps its own
+    error, so this makes the checks that ``udt_codegen`` makes before it generates a
+    lifted op.
+    """
+    if _has_numba or op._anonymous or not any(dtype._is_udt for dtype in dtypes):
+        return False
+    if op._modname == "semiring":
+        # One whose binary operator lifts to UDTs (``plus_times``). Others, such as
+        # ``any_first``, compile their binary operator, which raises on its own.
+        return _udt_needs_numba(op.binaryop, *dtypes) and _udt_needs_numba(op.monoid, *dtypes)
+    if op.name not in _UDT_OPS_NEEDING_NUMBA.get(op._modname, ()):
+        return False
+    if any(dtype._is_udt and _has_half_leaf(dtype.np_type) for dtype in dtypes):
+        return False  # see _refuse_half
+    infos = [_get_udt_info(dtype) for dtype in dtypes]
+    is_lifted = op.name in BUILTIN_UDT_BINARY_OPS or op.name in BUILTIN_UDT_UNARY_OPS
+    if is_lifted and all(info is None for info in infos):
+        return False  # a lifted op needs a record or an array
+    if len(dtypes) == 2 and (is_lifted or op.name in {"eq", "ne"}):
+        try:
+            _check_udt_pair(op.name, *dtypes, *infos)
+        except KeyError:
+            return False
+    return True
+
+
+def _udt_needs_numba_error(op, *dtypes):
+    """Return the ``KeyError`` that says to install Numba if :func:`_udt_needs_numba`, or None."""
+    if not _udt_needs_numba(op, *dtypes):
+        return None
+    types = dtypes[0] if len(dtypes) == 1 else f"({', '.join(map(str, dtypes))})"
+    return KeyError(_numba_missing(f"{op} on {types}"))
 
 
 # Ops with no meaning on complex fields: no ordering for min and max, and no
@@ -441,14 +489,15 @@ def _store_cast_op(result_dtype, output_dtype, *, is_value=False):
     """
     if result_dtype is output_dtype or not (result_dtype._is_udt or output_dtype._is_udt):
         return None
-    reason = "UDTs do not cast"
-    if _has_numba and result_dtype._is_udt and output_dtype._is_udt:
-        if (reason := _udt_cast_error(result_dtype, output_dtype)) is None:
+    if not (result_dtype._is_udt and output_dtype._is_udt):
+        reason = "a UDT casts only to another UDT"
+    elif (reason := _udt_cast_error(result_dtype, output_dtype)) is None:
+        if not _has_numba:
+            reason = _numba_missing("casting between UDTs")
+        else:
             from .operator.unary import _udt_cast_op
 
             return _udt_cast_op(result_dtype, output_dtype)
-    elif _has_numba:
-        reason = "a UDT casts only to another UDT"
     if is_value:
         raise DomainMismatch(
             f"cannot store a value of type {result_dtype} in an object of type "

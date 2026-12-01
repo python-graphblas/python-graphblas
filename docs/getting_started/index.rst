@@ -28,8 +28,14 @@ Optional Dependencies
 +++++++++++++++++++++
 
 The following are not required by ``python-graphblas``, but may be needed for certain functionality
-to work.
+to work. ``pip install python-graphblas[default]`` installs numba, pandas and scipy.
 
+  - `numba <https://numba.pydata.org/>`__: required for :doc:`user-defined functions
+    <../user_guide/udf>`, for the few built-in operators that are UDFs (such as
+    ``binary.floordiv``, which ``//`` uses, and ``binary.numpy.mod``, which ``%`` uses), and
+    for computing on :doc:`user-defined types <../user_guide/udt>`. Without numba, these raise
+    an error that says to install it, and the ``ss`` methods ``compactify``, ``selectk`` and
+    ``scan``, and ``ss.export`` to ``"coor"`` or ``"cooc"``, run in Python, many times slower.
   - `pandas <https://pandas.pydata.org/>`__: required for nicer ``__repr__``
   - `matplotlib <https://matplotlib.org>`__: required for basic plotting of graphs
   - `scipy <https://scipy.org/>`__: used in ``io`` module to read/write ``scipy.sparse`` format

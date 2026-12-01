@@ -91,8 +91,10 @@ record UDT, and an array with one more leading axis for an array UDT.
 Without Numba
 -------------
 
-Without Numba, a UDT can be registered, and its values stored, extracted, pickled and
-serialized. Of the operations on it, only ``binary.pair`` and a ``Scalar``'s ``==``,
-``!=`` and ``isequal`` work. Other built-in operators raise ``KeyError``, user-defined
-operators cannot be registered, and storing a value in an object of another type raises
-``DomainMismatch``.
+Without Numba, a UDT can be registered, and its values stored, extracted, assigned,
+transposed, pickled and serialized. Of the operators, ``binary.pair``, the positional ones
+(such as ``select.rowle``), ``agg.count``, ``agg.first`` and ``agg.last`` work on it, and so
+do a ``Scalar``'s ``==``, ``!=`` and ``isequal``. Other built-in operators raise
+``KeyError``, user-defined operators cannot be registered, and storing a value in an object
+of another type raises ``DomainMismatch``. When Numba would make the call work, the error
+says to install it.

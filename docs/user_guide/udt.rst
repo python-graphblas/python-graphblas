@@ -9,8 +9,8 @@ distance and the node it was reached from, a weight and a hop count, or a featur
 
 The built-in arithmetic operators work on UDTs field by field, and so do the monoids,
 semirings and aggregators built from them. Your own operators on UDTs are Python
-functions, compiled by Numba (see :doc:`udf`). Computing on UDTs needs Numba, which
-python-graphblas installs on the Python versions Numba supports.
+functions, compiled by Numba (see :doc:`udf`). Computing on UDTs needs Numba, an optional
+dependency; without it, UDTs can be stored and extracted (:ref:`tn_udt_without_numba`).
 
 A first example
 ---------------

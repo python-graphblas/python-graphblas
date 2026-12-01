@@ -13,3 +13,11 @@ def __getattr__(name):
 
         return globals()[name]
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def _numba_missing(feature):
+    """Return the message for an error raised because ``feature`` needs numba, which is missing."""
+    return (
+        f"{feature} needs numba, which is not installed. Install it with "
+        "`pip install numba` or `conda install -c conda-forge numba`"
+    )

@@ -845,7 +845,7 @@ def test_indexbinaryop_needs_suitesparse_9_4(monkeypatch):
         with pytest.raises(RuntimeError, match=match):
             gb.indexbinary.register_anonymous(plus_theta)
     else:
-        with pytest.raises(RuntimeError, match="install numba for UDF support"):
+        with pytest.raises(RuntimeError, match=r"register_anonymous\(\.\.\.\) needs numba"):
             gb.indexbinary.register_anonymous(plus_theta)
     cdef = (
         "void plus_theta (double *z, double *x, GrB_Index ix, GrB_Index jx, double *y, "
