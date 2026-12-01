@@ -728,8 +728,8 @@ def test_to_pydata_sparse_keeps_stored_zeros(format):
         assert s.shape == X.shape
         assert s.nnz == X.nvals
         coo = s.asformat("coo")
-        if coo.nnz > 1:  # pydata keeps its coordinates sorted, row-major
-            assert np.all(np.diff(np.ravel_multi_index(coo.coords, coo.shape)) > 0)
+        # pydata keeps its coordinates sorted, row-major
+        assert np.all(np.diff(np.ravel_multi_index(coo.coords, coo.shape)) > 0)
         # pydata's operations need signed coordinates: with uint64 ones (to_coo's), s + s
         # raised "only int indices permitted"
         assert coo.coords.dtype == np.int64
