@@ -483,6 +483,37 @@ def test_empty_scalar_to_numpy_raises(dtype, is_cscalar):
     assert np.asarray(s).dtype == s.dtype.np_type
 
 
+@pytest.mark.parametrize("is_cscalar", [False, True])
+def test_empty_udt_scalar_to_numpy_raises(is_cscalar):
+    """An empty Scalar of an array or record UDT raises too; an array UDT gave NaNs."""
+    for np_type in [np.dtype((np.float64, (2,))), np.dtype([("empty_np_x", np.int64)])]:
+        s = Scalar(dtypes.register_anonymous(np_type), is_cscalar=is_cscalar)
+        with pytest.raises(TypeError, match="empty Scalar"):
+            np.asarray(s)
+        assert np.asarray(s, dtype=object).item() is None
+
+
+@pytest.mark.parametrize("dtype", ["BOOL", "INT64", "FP64", "array UDT", "record UDT"])
+@pytest.mark.parametrize("is_cscalar", [False, True])
+def test_from_scalar_of_an_empty_scalar_is_empty(dtype, is_cscalar):
+    """from_scalar of an empty Scalar is an empty object on every backend and type.
+
+    Fails if suitesparse's fast path, which converts the value with numpy, takes it, or
+    if an empty C scalar of a UDT is assigned (it filled the object with zeros).
+    """
+    if dtype == "array UDT":
+        dtype = dtypes.register_anonymous(np.dtype((np.float64, (2,))))
+    elif dtype == "record UDT":
+        dtype = dtypes.register_anonymous(np.dtype([("from_scalar_x", np.int64)]))
+    v = Vector.from_scalar(Scalar(dtype, is_cscalar=is_cscalar), 3)
+    assert v.dtype == dtype
+    assert v.size == 3
+    assert v.nvals == 0
+    A = Matrix.from_scalar(Scalar(dtype, is_cscalar=is_cscalar), 2, 3)
+    assert A.shape == (2, 3)
+    assert A.nvals == 0
+
+
 def test_uint64_top_half_from_value():
     """An int from 2**63 to 2**64 - 1 goes into a UINT64 GrB_Scalar, Vector or Matrix.
 

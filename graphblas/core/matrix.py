@@ -1580,6 +1580,10 @@ class Matrix(BaseType):
             dtype = value.dtype
         else:
             dtype = lookup_dtype(dtype)
+        if value._is_empty:
+            # Empty, as assigning the empty Scalar would make it. suitesparse's import below
+            # would convert it with numpy, and a C scalar cannot be assigned while empty.
+            return cls(dtype, nrows=nrows, ncols=ncols, name=name)
         if backend == "suitesparse" and not dtype._is_udt:
             # `Matrix.ss.import_fullr` does not yet handle all cases with UDTs
             return cls.ss.import_fullr(
