@@ -639,7 +639,7 @@ def test_from_scipy_sparse_copy_false_invalid(format):
     test fails if ``copy=False`` or ``copy=None`` returns a Matrix that reads them.
     """
     a = _compressed(format)
-    nminor = a.shape[1] if format == "csr" else a.shape[0]
+    nmajor, nminor = a.shape if format == "csr" else a.shape[::-1]
     too_big = a.copy()
     too_big.indices[-1] = nminor
     negative = a.copy()
@@ -653,10 +653,18 @@ def test_from_scipy_sparse_copy_false_invalid(format):
     too_few = a.copy()
     too_few.indices = a.indices[:-1]
     too_few.data = a.data[:-1]
-    for b in [too_big, negative, decreasing, nonzero_start, too_short, too_few]:
+    cases = [
+        (too_big, "an index is out of range"),
+        (negative, "an index is out of range"),
+        (decreasing, "the index pointers decrease"),
+        (nonzero_start, "the index pointers start at 1, not 0"),
+        (too_short, f"there are {nmajor} index pointers, not {nmajor + 1}"),
+        (too_few, f"the index pointers count {a.nnz} entries, more than the {a.nnz - 1}"),
+    ]
+    for b, reason in cases:
         b.has_canonical_format = True
         for copy in [False, None]:
-            with pytest.raises(ValueError, match="arrays of the scipy.sparse array are invalid"):
+            with pytest.raises(ValueError, match=f"scipy.sparse array are invalid: {reason}"):
                 gb.io.from_scipy_sparse(b, copy=copy)
 
 
@@ -806,6 +814,71 @@ def test_from_scipy_sparse_copy_false_keeps_arrays_alive():
     del T
     gc.collect()
     assert all(ref() is None for ref in refs)
+
+
+_AT_EXIT_SCRIPT = """
+import atexit, gc, weakref
+import numpy as np
+import scipy.sparse as ss
+import graphblas as gb
+
+state = {}
+
+
+def at_exit():
+    alive = [ref() is not None for ref in state["refs"]]
+    # Reuse any memory freed so far, then read the Matrix
+    junk = [np.full(size // 8, 12345.0) for size in state["sizes"] for _ in range(3)]
+    total = state["M"].reduce_scalar().new().value
+    print(alive, total == state["expected"], flush=True)
+
+
+atexit.register(at_exit)  # before the first borrow
+n = 100_000
+indptr = np.arange(0, 10 * n + 1, 10, dtype=np.int64)
+indices = np.tile(np.arange(10, dtype=np.int64) * (n // 10), n)
+a = ss.csr_array((np.ones(10 * n), indices, indptr), shape=(n, n))
+M = gb.io.from_scipy_sparse(a, copy=False)
+state["M"] = M
+state["expected"] = M.reduce_scalar().new().value
+arrays = [a.indptr, a.indices, a.data]
+state["refs"] = [weakref.ref(x if x.base is None else x.base) for x in arrays]
+state["sizes"] = [x.nbytes for x in arrays]
+del a, arrays, indptr, indices
+gc.collect()
+"""
+
+
+@pytest.mark.skipif("not ss")
+@pytest.mark.skipif("not can_borrow")
+@pytest.mark.slow
+def test_from_scipy_sparse_copy_false_keeps_arrays_at_exit(tmp_path):
+    """An atexit hook registered before the first borrow can still read the Matrix.
+
+    By default, ``weakref.finalize`` lets go of what it holds at exit, in an atexit hook
+    that runs before every hook registered earlier. The test fails if the arrays are gone by
+    the time such a hook runs, or if the Matrix then reads freed memory (a wrong sum or a
+    crash).
+    """
+    import os
+    import subprocess
+    from pathlib import Path
+
+    script = tmp_path / "borrow_at_exit.py"
+    script.write_text(_AT_EXIT_SCRIPT)
+    env = dict(os.environ)
+    root = str(Path(gb.__file__).parent.parent)  # the graphblas under test
+    env["PYTHONPATH"] = os.pathsep.join(filter(None, [root, env.get("PYTHONPATH")]))
+    result = subprocess.run(
+        [sys.executable, str(script)],
+        capture_output=True,
+        text=True,
+        timeout=300,
+        env=env,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "[True, True, True] True"
 
 
 @pytest.mark.skipif("not ss")

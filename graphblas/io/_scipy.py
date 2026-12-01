@@ -85,6 +85,49 @@ def from_scipy_sparse(A, *, dup_op=None, name=None, copy=True):
     )
 
 
+def _check_compressed(A):
+    """Raise ValueError if the index pointers or indices of the csr or csc ``A`` are invalid.
+
+    scipy does not check that the indices are in range, nor, once it has cached
+    ``has_canonical_format``, that the index pointers never decrease. SuiteSparse's import
+    takes them unchecked: either fault makes an invalid Matrix, which SuiteSparse then reads
+    and writes out of bounds. A secure import would check them in about 3 ms per 1e6
+    entries; this takes 0.4 ms for 5e6 int32 indices. The order of the indices within each
+    row (column) is what ``has_canonical_format`` says.
+    """
+    indptr = A.indptr
+    nmajor, nminor = A.shape[::-1] if A.format == "csc" else A.shape
+    if indptr.size != nmajor + 1:
+        reason = f"there are {indptr.size} index pointers, not {nmajor + 1}"
+    elif indptr[0] != 0:
+        reason = f"the index pointers start at {indptr[0]}, not 0"
+    elif not (indptr[:-1] <= indptr[1:]).all():
+        reason = "the index pointers decrease"
+    elif indptr[-1] > min(A.indices.size, A.data.size):
+        reason = (
+            f"the index pointers count {indptr[-1]} entries, more than the {A.indices.size} "
+            f"indices or {A.data.size} values"
+        )
+    else:
+        indices = A.indices[: indptr[-1]]
+        if indices.size == 0 or (indices.min() >= 0 and indices.max() < nminor):
+            return
+        reason = f"an index is out of range for shape {A.shape}"
+    raise ValueError(f"The arrays of the scipy.sparse array are invalid: {reason}")
+
+
+def _same_bits(data):
+    """Return whether every value of ``data`` has the same bits as the first.
+
+    Unlike ``==``, this tells -0.0 from 0.0 and matches a NaN with itself, so an iso value
+    stands for every value.
+    """
+    # Compare unsigned ints of up to 8 bytes, the widest numpy has: two per complex128
+    unit = np.dtype(f"u{math.gcd(data.dtype.itemsize, 8)}")
+    bits = np.ascontiguousarray(data).view(unit).reshape(data.size, -1)
+    return bool((bits == bits[0]).all())
+
+
 _INDEX_TYPES = {np.dtype(np.int32): "GrB_INT32", np.dtype(np.int64): "GrB_INT64"}
 
 
@@ -96,13 +139,7 @@ def _borrow(A, dtype, name, *, required):
     """
     reason = _cannot_borrow(A)
     if reason is None:
-        M = _load_readonly(A, dtype, name)
-        if M is not None:
-            return M
-        raise ValueError(
-            "The arrays of the scipy.sparse array are invalid: an index pointer or an index "
-            "is out of range"
-        )
+        return _load_readonly(A, dtype, name)
     if required:
         raise ValueError(f"Unable to read the scipy.sparse array without a copy: {reason}")
     return None
@@ -138,37 +175,24 @@ def _cannot_borrow(A):
 
 
 def _load_readonly(A, dtype, name):
-    """A read-only Matrix that reads the arrays of the csr or csc ``A``, or None if they
-    are invalid.
+    """A read-only Matrix that reads the arrays of the csr or csc ``A``.
 
     SuiteSparse stores csr as a sparse Matrix by row and csc by column, in the same three
     arrays, with int32 or int64 indices. Loaded with ``GxB_IS_READONLY``, GraphBLAS
     neither writes to the arrays nor frees them, and an operation with the Matrix as its
-    output raises OutputIsReadonly.
-
-    A load checks only the sizes of the arrays. scipy does not check that the indices are
-    in range, nor, once it has cached ``has_canonical_format``, that the index pointers
-    never decrease. Either fault would make SuiteSparse read and write out of bounds, so
-    both are checked here, in 0.5 ms for 5e6 indices (``GxB_Matrix_fprint`` checks
-    everything, in 8 ms). The order of the indices within each row (column) is what
-    ``has_canonical_format`` says.
+    output raises OutputIsReadonly. A load checks only the sizes of the arrays, so
+    ``_check_compressed`` checks the indices first.
     """
-    indptr = A.indptr
+    _check_compressed(A)
+    nvals = int(A.indptr[-1])
+    arrays = (A.indptr, A.indices[:nvals], A.data[:nvals])
+    indptr, indices, data = arrays
     by_col = A.format == "csc"
-    nmajor, nminor = A.shape[::-1] if by_col else A.shape
-    if indptr.size != nmajor + 1 or indptr[0] != 0 or not (indptr[:-1] <= indptr[1:]).all():
-        return None
-    nvals = int(indptr[-1])
-    indices = A.indices[:nvals]
-    data = A.data[:nvals]
-    if indices.size < nvals or data.size < nvals:
-        return None
-    if nvals > 0 and (indices.min() < 0 or indices.max() >= nminor):
-        return None
-    arrays = (indptr, indices, data)
     M = Matrix(dtype, *A.shape, name=name)
-    # The Matrix keeps the arrays alive; freeing it does not read them.
-    weakref.finalize(M, _keep_alive, arrays)
+    # The Matrix keeps the arrays alive; freeing it does not read them. By default,
+    # weakref.finalize lets go at exit, in an atexit hook that runs before any hook
+    # registered earlier than the first borrow, and such a hook may still read the Matrix.
+    weakref.finalize(M, _keep_alive, arrays).atexit = False
     cont = ffi.new("GxB_Container*")
     _check(lib.GxB_Container_new(cont), "GxB_Container_new")
     try:
@@ -205,18 +229,6 @@ def _keep_alive(arrays):
 def _check(info, what):
     if info != lib.GrB_SUCCESS:  # pragma: no cover (safety)
         raise RuntimeError(f"{what} failed with GrB_Info {info}")
-
-
-def _same_bits(data):
-    """Return whether every value of ``data`` has the same bits as the first.
-
-    Unlike ``==``, this tells -0.0 from 0.0 and matches a NaN with itself, so an iso value
-    stands for every value.
-    """
-    # Compare unsigned ints of up to 8 bytes, the widest numpy has: two per complex128
-    unit = np.dtype(f"u{math.gcd(data.dtype.itemsize, 8)}")
-    bits = np.ascontiguousarray(data).view(unit).reshape(data.size, -1)
-    return bool((bits == bits[0]).all())
 
 
 def to_scipy_sparse(A, format="csr"):
