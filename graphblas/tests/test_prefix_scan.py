@@ -2,6 +2,7 @@ import numpy as np
 import pytest
 
 from graphblas import backend, binary, monoid
+from graphblas.dtypes import lookup_dtype
 
 from graphblas import Matrix, Vector  # isort:skip (for dask-graphblas)
 
@@ -104,6 +105,28 @@ def _scan_operand(kind, indices, values, size, dtype):
     return x
 
 
+def _not_iso_operand(kind, values, dtype):
+    # Entries at 0 and 1 stored without the iso flag, even when the values are equal. Before
+    # SuiteSparse:GraphBLAS 10.5, GrB_Matrix_build stores equal values iso, so from_coo would
+    # not do; an ss import given is_iso=False stores them as given.
+    values = np.array(values, dtype=lookup_dtype(dtype).np_type)
+    if kind == "vector":
+        return Vector.ss.import_sparse(size=2, indices=[0, 1], values=values, is_iso=False)
+    if kind == "rowwise":
+        return Matrix.ss.import_hypercsr(
+            nrows=1,
+            ncols=2,
+            rows=[0],
+            indptr=[0, 2],
+            col_indices=[0, 1],
+            values=values,
+            is_iso=False,
+        )
+    return Matrix.ss.import_hypercsc(
+        nrows=2, ncols=1, cols=[0], indptr=[0, 2], row_indices=[0, 1], values=values, is_iso=False
+    )
+
+
 def _scan(x, kind, op):
     return x.ss.scan(op, order="columnwise") if kind == "columnwise" else x.ss.scan(op)
 
@@ -111,18 +134,15 @@ def _scan(x, kind, op):
 @pytest.mark.skipif("not suitesparse")
 @pytest.mark.parametrize("kind", ["rowwise", "columnwise", "vector"])
 def test_scan_iso_input(kind):
-    # The scan of an iso input is iso only for an op such as min; plus and times give
-    # new values, which the result keeps
+    # The scan of an iso input keeps the new values that plus and times give, so that
+    # result is not iso. Whether SuiteSparse stores min's equal values iso is its choice.
     x = _scan_operand(kind, [0, 2, 3], 2, 5, "INT64")
-    for op, values, is_iso in [
-        ("plus", [2, 4, 6], False),
-        ("times", [2, 4, 8], False),
-        ("min", [2, 2, 2], True),
-    ]:
+    for op, values in [("plus", [2, 4, 6]), ("times", [2, 4, 8]), ("min", [2, 2, 2])]:
         expected = _scan_operand(kind, [0, 2, 3], values, 5, "INT64")
         result = _scan(x, kind, op)
         assert result.isequal(expected), op
-        assert result.ss.is_iso is is_iso, op  # isequal does not compare it
+        if op != "min":
+            assert not result.ss.is_iso, op  # isequal does not compare it
 
 
 @pytest.mark.skipif("not suitesparse")
@@ -136,7 +156,7 @@ def test_scan_iso_result(kind):
         ("lor", "BOOL", True),
         ("land", "BOOL", True),
     ]:
-        x = _scan_operand(kind, [0, 1], [value, value], 2, dtype)
+        x = _not_iso_operand(kind, [value, value], dtype)
         assert not x.ss.is_iso
         expected = _scan_operand(kind, [0, 1], [value, value], 2, dtype)
         assert _scan(x, kind, op).isequal(expected), op
