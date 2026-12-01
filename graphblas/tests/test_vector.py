@@ -716,6 +716,82 @@ def test_apply(v):
         v.apply(semiring.min_plus)
 
 
+# Apply forms, each made from the object it is assigned back into
+_ALIASED_APPLIES = {
+    "unary": lambda x: x.apply(unary.ainv),
+    "binary 2nd": lambda x: x.apply(binary.times, right=2),
+    "binary 1st": lambda x: x.apply(binary.minus, left=10),
+    "indexunary": lambda x: x.apply(indexunary.rowindex),
+    "identity": lambda x: x.apply(unary.identity),
+}
+
+
+def _jumbled_vectors():
+    # Indices 2, 0 and 4, in that order; with the default sorted flag they stay unsorted
+    yield "from_coo (sorted)", Vector.from_coo([2, 0, 4], [-4, 1, 1], size=5)
+    if suitesparse:
+        yield "import_sparse", Vector.ss.import_sparse(size=5, indices=[2, 0, 4], values=[-4, 1, 1])
+        jumbled = Vector.ss.import_sparse(size=5, indices=[2, 0, 4], values=[-4, 1, 1])
+        yield "import_any", Vector.ss.import_any(**jumbled.ss.export("sparse", sort=False))
+
+
+@pytest.mark.parametrize("apply_kind", list(_ALIASED_APPLIES))
+@pytest.mark.parametrize("update", ["S", "V", "~S", "accum", "S accum"])
+def test_apply_into_its_jumbled_input(apply_kind, update):
+    # w(mask, accum) << w.apply(op) gives op of each entry's own value, also when w's indices
+    # are unsorted (SuiteSparse 10.5.3 paired values with the wrong indices or raised -7003)
+    apply = _ALIASED_APPLIES[apply_kind]
+    mask = Vector.from_coo([0, 1, 2], [True, True, False], size=5)
+    if update.startswith("S"):
+        mask = mask.S
+    elif update == "V":
+        mask = mask.V
+    elif update == "~S":
+        mask = ~mask.S
+    else:
+        mask = None
+    accum = binary.plus if "accum" in update else None
+    expected = Vector.from_coo([2, 0, 4], [-4, 1, 1], size=5)
+    expected(mask=mask, accum=accum) << apply(expected)
+    for name, w in _jumbled_vectors():
+        w(mask=mask, accum=accum) << apply(w)
+        assert w.isequal(expected), name
+
+
+@pytest.mark.parametrize("apply_kind", list(_ALIASED_APPLIES))
+@pytest.mark.parametrize("update", ["S", "accum", "S accum", "input S", "input V", "input S accum"])
+@pytest.mark.parametrize("sparsity", ["sparse", "bitmap"])
+def test_apply_of_a_jumbled_input_into_another_output(apply_kind, update, sparsity):
+    # u(mask, accum) << w.apply(op), with u another Vector, gives op of each entry's own value
+    # when w's indices are unsorted. SuiteSparse 10.5.3 paired values with the wrong indices
+    # when the mask was w itself ("input"), and raised -7003 for an accumulator into a sparse
+    # u (a bitmap u takes another path and was right).
+    apply = _ALIASED_APPLIES[apply_kind]
+    accum = binary.plus if "accum" in update else None
+    sorted_w = Vector.from_coo([2, 0, 4], [-4, 1, 1], size=5)
+
+    def mask_of(w):
+        if update.startswith("input"):
+            return w.V if update == "input V" else w.S
+        if update.startswith("S"):
+            return Vector.from_coo([0, 1, 2], [True, True, False], size=5).S
+        return None
+
+    def new_u(indices):
+        u = Vector.from_coo(indices, 7, size=5)
+        if suitesparse:
+            u.ss.config["sparsity_control"] = sparsity
+        return u
+
+    for indices in [[0, 2, 3], [3]]:
+        expected = new_u(indices)
+        expected(mask=mask_of(sorted_w), accum=accum) << apply(sorted_w)
+        for name, w in _jumbled_vectors():
+            u = new_u(indices)
+            u(mask=mask_of(w), accum=accum) << apply(w)
+            assert u.isequal(expected), (name, indices)
+
+
 def test_apply_binary(v):
     result_right = Vector.from_coo([1, 3, 4, 6], [False, False, True, False])
     w_right = v.apply(binary.gt, right=1).new()
