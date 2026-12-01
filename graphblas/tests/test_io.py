@@ -497,29 +497,29 @@ def test_from_scipy_sparse_out_of_range(format):
     bad = []
     a = cls(dense)
     a.indices[-1] = 3  # one past the last column (row)
-    bad.append(a)
+    bad.append((a, "an index is out of range for shape \\(3, 3\\)"))
     a = cls(dense)
     a.indices[0] = -1
-    bad.append(a)
+    bad.append((a, "an index is out of range"))
     a = cls(np.where(dense != 0, 7.0, 0))  # every value the same, imported as iso
     a.indices[-1] = 3
-    bad.append(a)
+    bad.append((a, "an index is out of range"))
     a = cls(dense)
-    a.indptr[1] = a.indptr[2] + 1  # the index pointers decrease
-    bad.append(a)
+    a.indptr[1] = a.indptr[2] + 1
+    bad.append((a, "the index pointers decrease"))
     a = cls(dense)
-    a.indptr = a.indptr + 1  # they do not start at 0
-    bad.append(a)
+    a.indptr = a.indptr + 1
+    bad.append((a, "the index pointers start at 1, not 0"))
     a = cls(dense)
-    a.indptr = a.indptr[:-1]  # one too few for the shape
-    bad.append(a)
+    a.indptr = a.indptr[:-1]
+    bad.append((a, "there are 3 index pointers, not 4"))
     a = cls(dense)
-    a.indices = a.indices[:-1]  # fewer indices and values than the index pointers count
+    a.indices = a.indices[:-1]
     a.data = a.data[:-1]
-    bad.append(a)
-    for a in bad:
+    bad.append((a, "the index pointers count 5 entries, more than the 4 indices or 4 values"))
+    for a, reason in bad:
         a.has_canonical_format = True
-        with pytest.raises(ValueError, match="scipy.sparse array are invalid"):
+        with pytest.raises(ValueError, match=f"scipy.sparse array are invalid: {reason}"):
             gb.io.from_scipy_sparse(a)
     # Indices and values past the count are ignored, as scipy does
     a = cls(dense)

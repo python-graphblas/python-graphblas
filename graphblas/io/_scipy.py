@@ -76,7 +76,7 @@ def from_scipy_sparse(A, *, dup_op=None, name=None):
 
 
 def _check_compressed(A):
-    """Raise ValueError if an index pointer or an index of the csr or csc ``A`` is out of range.
+    """Raise ValueError if the index pointers or indices of the csr or csc ``A`` are invalid.
 
     scipy does not check that the indices are in range, nor, once it has cached
     ``has_canonical_format``, that the index pointers never decrease. SuiteSparse's import
@@ -87,21 +87,23 @@ def _check_compressed(A):
     """
     indptr = A.indptr
     nmajor, nminor = A.shape[::-1] if A.format == "csc" else A.shape
-    if (
-        indptr.size != nmajor + 1
-        or indptr[0] != 0
-        or not (indptr[:-1] <= indptr[1:]).all()
-        or indptr[-1] > min(A.indices.size, A.data.size)
-    ):
-        valid = False
+    if indptr.size != nmajor + 1:
+        reason = f"there are {indptr.size} index pointers, not {nmajor + 1}"
+    elif indptr[0] != 0:
+        reason = f"the index pointers start at {indptr[0]}, not 0"
+    elif not (indptr[:-1] <= indptr[1:]).all():
+        reason = "the index pointers decrease"
+    elif indptr[-1] > min(A.indices.size, A.data.size):
+        reason = (
+            f"the index pointers count {indptr[-1]} entries, more than the {A.indices.size} "
+            f"indices or {A.data.size} values"
+        )
     else:
         indices = A.indices[: indptr[-1]]
-        valid = indices.size == 0 or (indices.min() >= 0 and indices.max() < nminor)
-    if not valid:
-        raise ValueError(
-            "The arrays of the scipy.sparse array are invalid: an index pointer or an index "
-            "is out of range"
-        )
+        if indices.size == 0 or (indices.min() >= 0 and indices.max() < nminor):
+            return
+        reason = f"an index is out of range for shape {A.shape}"
+    raise ValueError(f"The arrays of the scipy.sparse array are invalid: {reason}")
 
 
 def _same_bits(data):
