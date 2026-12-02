@@ -1,13 +1,22 @@
+import os
+import threading
 from contextvars import ContextVar
 
 from .. import _config_bool, backend
 from .. import replace as replace_singleton
 from ..exceptions import check_status
-from . import NULL
+from . import NULL, ffi, lib
 from .descriptor import lookup as descriptor_lookup
 from .expr import AmbiguousAssignOrExtract, Updater
 from .literals import _literal_store_dtype
-from .mask import Mask, _check_mask
+from .mask import (
+    ComplementedStructuralMask,
+    ComplementedValueMask,
+    Mask,
+    StructuralMask,
+    ValueMask,
+    _check_mask,
+)
 from .operator import UNKNOWN_OPCLASS, binary_from_string, find_opclass, get_typed_op
 from .udt import _fused_store_expr, _scalar_accum_operand, _store_cast_op
 from .utils import _Pointer, libget, output_type
@@ -26,7 +35,139 @@ def _is_recording():
     return _recorder.get(_prev_recorder) is not None
 
 
+# Thread-safe reads. SuiteSparse:GraphBLAS defers some work on an object: a result whose
+# indices are left unsorted ("jumbled"), entries deleted but not yet removed ("zombies"),
+# entries set but not yet inserted ("pending tuples"). The next call that reads the object
+# finishes that work in place. Two threads reading the same object at once would both finish
+# it, and the object ends up invalid, or the process crashes. So while more than one thread
+# runs, an object with deferred work is finished under a lock before GraphBLAS reads it; the
+# threads that come later find nothing to do. One thread pays only the thread count.
+#
+# ``threading._active`` holds the running threads that ``threading`` knows, and
+# ``threading._limbo`` those started whose bootstrap has not yet moved them there (it adds a
+# thread to ``_active``, then removes it from ``_limbo``, so read ``_limbo`` first). A thread
+# counts from ``Thread.start()`` on, and a forked child, whose ``threading`` empties both in
+# place, counts only its own. Reading them takes about 23 ns; ``threading.active_count()``
+# takes the module's lock and 70 ns, on every GraphBLAS call. (``_thread._count()`` would
+# also count threads from ``_thread.start_new_thread``, but in a forked child it keeps the
+# parent's threads.)
+_limbo = getattr(threading, "_limbo", None)
+_threads = getattr(threading, "_active", None)
+if _limbo is None or _threads is None:  # pragma: no cover (safety: CPython has both)
+
+    class _ActiveCount:
+        __slots__ = ()
+
+        def __len__(self):
+            return threading.active_count()
+
+    _limbo = ()
+    _threads = _ActiveCount()
+# The locks, one per stripe of handles (a Matrix, its transpose, its masks and views share a
+# handle), so a thread waits out only a wait on an object of its stripe: threads that work
+# on objects of their own do not serialize. ``hash`` of a cffi pointer is its address rotated
+# right by 4 bits, and SuiteSparse allocates objects at regular strides, so with a power of
+# two the objects made together would share a few stripes; a prime count spreads them.
+_PENDING_STRIPES = 61
+_pending_locks = tuple(threading.Lock() for _ in range(_PENDING_STRIPES))
+
+
+def _reinit_pending_locks():
+    """In a forked child, free the locks a thread of the parent held at the fork."""
+    for lock in _pending_locks:
+        lock._at_fork_reinit()
+
+
+if hasattr(os, "register_at_fork"):  # pragma: no branch (not on Windows)
+    os.register_at_fork(after_in_child=_reinit_pending_locks)
+# What GraphBLAS reads when handed an object of a type, as ``finish(obj)``: a Matrix or a
+# Vector (``_pending_finisher``, registered by matrix.py and vector.py), or what a
+# TransposedMatrix or a mask reads. GrB_Scalar has no deferred work.
+_FINISHERS = {}
+
+
+def _pending_finisher(get_int32, wait):
+    """Return the function that finishes the deferred work of a Matrix or a Vector.
+
+    ``get_int32`` and ``wait`` are ``GrB_Matrix_get_INT32`` and ``GrB_Matrix_wait``, or their
+    Vector versions. SuiteSparse 10 says whether ``GrB_wait`` has work to do
+    (``GxB_WILL_WAIT``), so an object without deferred work costs one query and no lock.
+    SuiteSparse 9 cannot say, and the vanilla backend keeps to the standard API, so there
+    every read waits under the lock; a wait on a finished object returns at once.
+    """
+    field = getattr(lib, "GxB_WILL_WAIT", None) if backend == "suitesparse" else None
+    materialize = lib.GrB_MATERIALIZE
+    locks = _pending_locks
+    nstripes = _PENDING_STRIPES
+    if field is None:
+
+        def finish(obj):
+            carg = obj.gb_obj[0]
+            if carg != NULL:  # else the call itself reports the error
+                with locks[hash(carg) % nstripes]:
+                    check_status(wait(carg, materialize), obj)
+
+        return finish
+
+    success = lib.GrB_SUCCESS
+    new_int32 = ffi.new
+
+    def finish(obj):
+        carg = obj.gb_obj[0]
+        lock = locks[hash(carg) % nstripes]
+        val = new_int32("int32_t*")
+        # A wait clears the object's pending flags before it is done (GB_wait frees the
+        # pending tuples, then builds the result and moves it in), so an object can look
+        # finished while another thread still waits on it. Every wait holds its object's
+        # lock: after finding nothing to do, check that no wait on the stripe runs, and wait
+        # it out if one does. A failed query (a NULL handle) leaves the error to the call.
+        if (
+            not lock.locked()
+            and (get_int32(carg, val, field) != success or not val[0])
+            and not lock.locked()
+        ):
+            return
+        with lock:
+            # Another thread may have finished it while this one waited for the lock
+            if get_int32(carg, val, field) == success and val[0]:
+                check_status(wait(carg, materialize), obj)
+
+    return finish
+
+
+def _finish_pending(objs):
+    """Finish the deferred work of each object in ``objs`` that GraphBLAS is about to read.
+
+    Call it only while more than one thread runs: ``len(_limbo) + len(_threads) > 1``.
+    Objects of other types (operators, descriptors, C scalars, arrays) are skipped.
+    """
+    for obj in objs:
+        if (finish := _FINISHERS.get(type(obj))) is not None:
+            finish(obj)
+
+
+def _finish_mask(mask):
+    _finish_pending((mask.parent,))
+
+
+for _mask_type in (StructuralMask, ValueMask, ComplementedStructuralMask, ComplementedValueMask):
+    _FINISHERS[_mask_type] = _finish_mask
+del _mask_type
+
+
+# The calls whose first argument is an object they read. In the others, it is the output
+# (``C`` of ``GrB_mxm``) or a pointer to one: the calling thread writes it, and SuiteSparse
+# finishes its deferred work as needed. Finishing it here would also undo the reason for
+# deferring: ``M[i, j] = x`` in a loop would insert each entry at once.
+_READS_FIRST_ARG = frozenset({"GrB_Matrix_wait", "GrB_Vector_wait"})
+# Dimensions never change with deferred work, and a loop such as ``if k < A.nrows:
+# A[k, k] = x`` would otherwise insert each entry at once
+_DIMENSIONS = frozenset({"GrB_Matrix_nrows", "GrB_Matrix_ncols", "GrB_Vector_size"})
+
+
 def call(cfunc_name, args):
+    if len(_limbo) + len(_threads) > 1 and cfunc_name not in _DIMENSIONS:
+        _finish_pending(args if cfunc_name in _READS_FIRST_ARG else args[1:])
     call_args = [getattr(x, "_carg", x) if x is not None else NULL for x in args]
     cfunc = libget(cfunc_name)
     try:
