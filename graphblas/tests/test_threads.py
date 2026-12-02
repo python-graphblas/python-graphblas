@@ -296,6 +296,7 @@ def test_a_null_handle_is_left_to_the_call():
         M.nvals
 
 
+@pytest.mark.skipif("not hasattr(os, 'register_at_fork')")  # Windows locks lack the reset
 def test_reinit_frees_held_locks():
     """``_reinit_pending_locks``, which a forked child runs, frees a lock left held."""
     lock = base._pending_locks[0]
