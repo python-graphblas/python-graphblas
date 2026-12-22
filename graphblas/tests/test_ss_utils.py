@@ -694,6 +694,42 @@ def test_import_with_libc_allocator():
     _run_probe(_LIBC_ALLOCATOR_PROBE, PYTHONMALLOC="debug")
 
 
+# Run in a subprocess: a regression aborts the process, and numba picks its
+# threading layer only once.
+_KERNELS_IN_THREADS_PROBE = """
+from concurrent.futures import ThreadPoolExecutor
+
+import numba
+import numpy as np
+
+import graphblas as gb
+
+print("package: " + gb.__file__)
+A = gb.Matrix.from_dense(np.random.default_rng(0).permutation(90_000).reshape(300, 300))
+A.wait()
+
+
+def run(_):
+    for _ in range(10):
+        A.ss.selectk("first", 3)
+        largest = A.ss.compactify("largest", 3)
+    return largest
+
+
+expected = np.sort(A.to_dense())[:, :-4:-1]
+with ThreadPoolExecutor(4) as pool:
+    for largest in pool.map(run, range(4)):
+        np.testing.assert_array_equal(largest.to_dense(), expected)
+assert numba.threading_layer() == "workqueue"
+print("done")
+"""
+
+
+@pytest.mark.skipif("not supports_udfs")
+def test_parallel_kernels_in_several_threads():
+    _run_probe(_KERNELS_IN_THREADS_PROBE, NUMBA_THREADING_LAYER="workqueue")
+
+
 # Run in a subprocess: a regression frees an array twice, which aborts the
 # process instead of failing the test.
 _ONE_ARRAY_TWICE_PROBE = """

@@ -1,4 +1,7 @@
 import itertools
+import os
+import threading
+from functools import wraps
 
 import numpy as np
 from suitesparse_graphblas.utils import claim_buffer, claim_buffer_2d
@@ -4401,6 +4404,27 @@ class ss:
         return rv
 
 
+_kernel_lock = threading.Lock()
+if hasattr(os, "register_at_fork"):  # pragma: no branch (not on Windows)
+    os.register_at_fork(after_in_child=_kernel_lock._at_fork_reinit)
+
+
+def one_at_a_time(kernel):
+    """Let only one thread at a time run ``kernel`` or another function decorated with this.
+
+    Use it on each function that Numba runs in parallel and Python calls. With its "workqueue"
+    threading layer, Numba aborts the process if two threads run parallel code at once.
+    """
+
+    @wraps(kernel)
+    def inner(*args):
+        with _kernel_lock:
+            return kernel(*args)
+
+    return inner
+
+
+@one_at_a_time
 @njit(parallel=True)
 def argsort_values(indptr, indices, values):  # pragma: no cover (numba)
     rv = np.empty(indptr[-1], dtype=np.uint64)
@@ -4411,6 +4435,7 @@ def argsort_values(indptr, indices, values):  # pragma: no cover (numba)
     return rv
 
 
+@one_at_a_time
 @njit(parallel=True)
 def sort_values(indptr, values):  # pragma: no cover (numba)
     rv = np.empty(indptr[-1], dtype=values.dtype)
@@ -4487,6 +4512,7 @@ def create_indptr(indptr, k):  # pragma: no cover (numba)
 
 
 # Assume we are HyperCSR or HyperCSC
+@one_at_a_time
 @njit(parallel=True)
 def choose_random(indptr, k):  # pragma: no cover (numba)
     if k == 1:
@@ -4568,6 +4594,7 @@ def choose_random(indptr, k):  # pragma: no cover (numba)
 
 
 # Assume we are HyperCSR or HyperCSC
+@one_at_a_time
 @njit(parallel=True)
 def choose_first(indptr, k):  # pragma: no cover (numba)
     if k == 1:
@@ -4592,6 +4619,7 @@ def choose_first(indptr, k):  # pragma: no cover (numba)
 
 
 # Assume we are HyperCSR or HyperCSC
+@one_at_a_time
 @njit(parallel=True)
 def choose_last(indptr, k):  # pragma: no cover (numba)
     if k == 1:
