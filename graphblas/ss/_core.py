@@ -120,9 +120,7 @@ class GlobalConfig(BaseConfig):
         Threshold that determines when to switch to bitmap format
     nthreads : int
         Maximum number of OpenMP threads to use. None, 0 or negative restores the
-        default: the setting right after GraphBLAS was initialized, which GraphBLAS
-        takes from OpenMP (it follows ``OMP_NUM_THREADS``). If GraphBLAS was
-        initialized before python-graphblas, it is the setting python-graphblas found.
+        default, which GraphBLAS gets from OpenMP when it is initialized.
     chunk : double
         Control the number of threads used for small problems.
         For example, ``nthreads = floor(work / chunk)``.
@@ -206,7 +204,7 @@ class GlobalConfig(BaseConfig):
         "hyper_switch": lib.GxB_HYPER_DEFAULT,
         "bitmap_switch": None,
         "format": lib.GxB_FORMAT_DEFAULT,
-        "nthreads": 0,  # Replaced by core.ss.config._nthreads_default
+        "nthreads": 0,
         "chunk": 0,
         "burble": 0,
         "print_1based": 0,

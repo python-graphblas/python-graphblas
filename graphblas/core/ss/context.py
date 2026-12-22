@@ -18,7 +18,7 @@ class Context(BaseConfig):
     if hasattr(lib, "GxB_CONTEXT_GPU_ID"):
         _options["gpu_id"] = (lib.GxB_CONTEXT_GPU_ID, "int")
     _defaults = {
-        "nthreads": 0,  # Replaced by core.ss.config._nthreads_default
+        "nthreads": 0,
         "chunk": 0,
         "gpu_id": -1,  # -1 means no GPU
     }
@@ -132,6 +132,8 @@ class GlobalContext(Context):
 
 
 global_context = GlobalContext._from_obj(lib.GxB_CONTEXT_WORLD)
+# The setting from when GraphBLAS was initialized, since python-graphblas has not changed it yet
+default_nthreads = global_context["nthreads"]
 
 
 class ThreadLocal(threading.local):
