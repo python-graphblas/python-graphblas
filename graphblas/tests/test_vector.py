@@ -422,7 +422,7 @@ def _store_forms(dtype):
     [
         ("INT8", 300, OverflowError, "Python integer 300 out of bounds for int8"),
         ("UINT8", -1, OverflowError, "Python integer -1 out of bounds for uint8"),
-        ("INT64", 2**63, OverflowError, "too large"),
+        ("INT64", 2**63, OverflowError, "too (large|big)"),
         ("INT8", 300.5, OverflowError, "Python integer 300 out of bounds for int8"),
         ("INT8", math.inf, OverflowError, "cannot convert float infinity to integer"),
         ("INT32", math.nan, ValueError, "cannot convert float NaN to integer"),
