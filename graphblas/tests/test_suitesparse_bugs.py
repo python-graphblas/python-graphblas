@@ -477,3 +477,41 @@ def test_fill_after_delete():
         fill(w)
         assert w.nvals == 99
         assert w.reduce().new() == 99
+
+
+@pytest.mark.parametrize("n", [1, 100])  # With 100 elements, an object with one entry is sparse
+@pytest.mark.parametrize("dtype", [bool, float])
+def test_delete_from_object_that_becomes_full(n, dtype):
+    """An element can be deleted after the last missing elements were set one at a time.
+
+    Without the workaround, this test crashes the process in non-blocking mode. In blocking mode,
+    no element is ever pending.
+    """
+
+    def by_del(x, index):
+        del x[index]
+
+    def by_list(x, index):
+        del x[[index] if x.ndim == 1 else ([index[0]], [index[1]])]
+
+    def by_scalar(x, index):
+        x[index] = Scalar(dtype)
+
+    def by_cscalar(x, index):
+        x[index] = Scalar(dtype, is_cscalar=True)
+
+    for x, indices in [
+        (Vector.from_coo([0], 1, dtype=dtype, size=n), list(range(n))),
+        (Matrix.from_coo([0], [0], 1, dtype=dtype, nrows=1, ncols=n), [(0, i) for i in range(n)]),
+        (Matrix.from_coo([0], [0], 1, dtype=dtype, nrows=n, ncols=1), [(i, 0) for i in range(n)]),
+    ]:
+        values = np.ones(n, bool) if dtype is bool else np.arange(n) + 0.5
+        for delete in [by_del, by_list, by_scalar, by_cscalar]:
+            y = x.dup()
+            for index, value in zip(indices, values.tolist(), strict=True):
+                y[index] = value
+            for _ in range(2):  # the second time, there is nothing to delete
+                delete(y, indices[-1])
+                assert y.nvals == n - 1
+                assert indices[-1] not in y
+                assert_array_equal(y.to_coo()[-1], values[:-1])

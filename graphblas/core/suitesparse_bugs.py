@@ -1,6 +1,7 @@
 """Workarounds for bugs in SuiteSparse:GraphBLAS.
 
-``BaseType._update`` calls ``avoid_bugs`` just before the GraphBLAS call that updates an object.
+``BaseType._update`` calls ``avoid_bugs`` just before the GraphBLAS call that updates an object,
+and ``_delete_element`` calls ``prepare_to_remove`` just before the one that removes an element.
 Each bug has one function here, and a test in ``test_suitesparse_bugs.py`` that fails without it.
 Both backends need them, since both use SuiteSparse:GraphBLAS, but the vanilla backend does not
 have the semirings of ``_avoid_dot_product``. 9.3.1 has all of these bugs, and 10.5.3 has all but
@@ -24,6 +25,8 @@ _turn_mask             ``C(M.S, accum) << A.ewise_mult(B)`` is wrong or        n
 _avoid_dot_product     ``semiring.ss.min_firsti`` and others that return an     not yet
                        index are wrong if few rows of an operand have entries
 _fills_output          ``del w[0]; w[:] = 1`` leaves out an entry              not yet
+prepare_to_remove      ``w[1] = 1; del w[1]`` crashes if w[1] was the only     not yet
+                       element missing from w
 =====================  =======================================================  ========
 
 A workaround is skipped in versions that have the fix. Once we support only those, remove it and
@@ -41,6 +44,7 @@ from .expr import _ALL_INDICES
 from .ss import version_major, version_minor
 
 _IS_BEFORE_10_1 = (version_major, version_minor) < (10, 1)
+_IS_BEFORE_10_4 = (version_major, version_minor) < (10, 4)
 _IS_BEFORE_10_6 = (version_major, version_minor) < (10, 6)
 _SUMS = {"inner", "mxm", "mxv", "reduce_columnwise", "reduce_rowwise", "vxm"}
 _EWISE = {"ewise_add", "ewise_mult", "ewise_union"}
@@ -84,9 +88,62 @@ def avoid_bugs(output, expr, mask, accum, replace, opts):
                 args, mask = _copy_output(output, args, mask)
         elif mask is not None and output.ndim == 2:
             mask = _turn_mask(output, mask)
-    elif method == "__setitem__" and accum is None and _fills_output(output, expr, mask):
-        output.wait()
+    elif method == "__setitem__" and accum is None:
+        if mask is None and _removes_one_element(expr):
+            prepare_to_remove(output, *(0 if i is _ALL_INDICES else i.array[0] for i in args[1::2]))
+        elif _fills_output(output, expr, mask):
+            output.wait()
     return args, mask, opts
+
+
+def prepare_to_remove(x, *indices):
+    """Look for an element of ``x``, so that ``GrB_*_removeElement`` is safe to call for it.
+
+    An element that was just set may be pending: not yet stored with the others. If removeElement
+    does not find the element, it stores all pending ones, and looks again. If ``x`` has every
+    element by then, SuiteSparse:GraphBLAS drops the indices, and the second look reads through a
+    null pointer. isStoredElement looks, stores, and looks again in the same way, but correctly.
+    """
+    # If a call here fails, so will the removal, which reports it
+    handle = x.gb_obj[0]
+    if _IS_BEFORE_10_4:
+        _remove_element(x, handle, indices)
+    elif x.ndim == 1:
+        ss_lib.GxB_Vector_isStoredElement(handle, *indices)
+    else:
+        ss_lib.GxB_Matrix_isStoredElement(handle, *indices)
+
+
+def _remove_element(x, handle, indices):
+    """Remove an element of ``x`` by assigning an empty object to it, if ``x`` may be full.
+
+    In versions before 10.4, isStoredElement finishes all deferred work, also that of earlier
+    deletes, which makes a loop of deletes slow. This assignment only stores pending elements.
+
+    That is still slow in a loop that also sets elements, so skip it if ``x`` is too small in
+    memory to have every element. The index of an element takes at least four bytes, whether it
+    is pending or not. The formats without indices, bitmap and full, have no pending elements.
+    """
+    memory = ffi.new("size_t*")
+    if x.ndim == 1:
+        ss_lib.GxB_Vector_memoryUsage(memory, handle)
+        assign = ss_lib.GrB_Vector_assign
+    else:
+        ss_lib.GxB_Matrix_memoryUsage(memory, handle)
+        assign = ss_lib.GrB_Matrix_assign
+    if memory[0] >= 4 * math.prod(x.shape):
+        empty = type(x)(x.dtype, *(1 for _ in indices))
+        index_args = [arg for i in indices for arg in (ffi.new("GrB_Index*", i), 1)]
+        assign(handle, ffi.NULL, ffi.NULL, empty.gb_obj[0], *index_args, ffi.NULL)
+
+
+def _removes_one_element(expr):
+    """Whether ``expr`` assigns an empty Scalar to one element, which calls removeElement."""
+    return (
+        expr.cfunc_name.endswith("assign_Scalar")
+        and all(count.value == 1 for count in expr.args[2::2])
+        and expr.args[0]._is_empty
+    )
 
 
 def _clear_iso_output(output, expr, opts):
