@@ -143,10 +143,13 @@ def _check_repeats(A, indptr, indices):
             A.wait()
             repeats = lib.GxB_Matrix_fprint(A._carg, ffi.NULL, lib.GxB_SILENT, ffi.NULL)
         else:
-            rows = np.cumsum(starts_row[:-1])
-            order = np.lexsort((indices, rows))
-            rows, indices = rows[order], indices[order]
-            repeats = ((rows[1:] == rows[:-1]) & (indices[1:] == indices[:-1])).any()
+            # Sort by row and index, as one integer: much faster than ``np.lexsort``
+            rows = np.cumsum(starts_row[:-1], dtype=np.uint64)
+            if int(rows[-1]) * int(indices.max()) >= 2**62:
+                indices = np.unique(indices, return_inverse=True)[1]
+            keys = rows * (indices.max() + np.uint64(1)) + indices.astype(np.uint64)
+            keys.sort()
+            repeats = (keys[1:] == keys[:-1]).any()
         if repeats:
             raise ValueError("Duplicate indices found within a row or column")
     return A
