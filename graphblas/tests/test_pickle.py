@@ -293,8 +293,9 @@ def test_serialize_parameterized():
     pickle.loads(pkl)  # TODO: check results
 
 
-@pytest.mark.parametrize("module", [gb.indexunary, gb.select])
+@pytest.mark.parametrize("module", ["indexunary", "select"])
 def test_operator_with_two_names(module):
+    module = getattr(gb, module)
     for name, alias in [("rowle", "indexle"), ("rowgt", "indexgt")]:
         op = getattr(module, alias)
         assert op is getattr(module, name)
