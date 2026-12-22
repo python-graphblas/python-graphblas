@@ -5000,9 +5000,7 @@ def test_ss_import_column_order_copies_once():
 # Without SuiteSparse, building a UDT uses dup_op=binary.any, which needs Numba.
 @pytest.mark.skipif("not suitesparse and not supports_udfs")
 def test_subarray_dtype_values_in_another_array_dtype():
-    # Asked for another array dtype of the same shape, the values convert number by
-    # number, for an iso Matrix too. (astype to the array dtype would repeat each
-    # number into an element: shape (n, 4, 4).)
+    # The values convert number by number. (numpy's astype would make an element of each.)
     dense = np.arange(2 * 3 * 4, dtype=np.int64).reshape(2, 3, 4)
     A = Matrix.from_dense(dense)
     iso = Matrix("INT64[4]", nrows=2, ncols=3)
@@ -5100,9 +5098,6 @@ def test_ss_import_coo_with_empty_rows_and_columns():
 
 @pytest.mark.skipif("not suitesparse")
 def test_ss_export_coo_of_an_iso_udt():
-    # An iso Matrix exports as "coo" with one value. For a UDT the export calls
-    # GrB_Matrix_extractTuples_UDT (there is no _<name> form) and reads the value
-    # without a reduce, which a UDT can do only with Numba.
     arr = dtypes.register_anonymous(np.dtype((np.int64, (4,))), "_IsoCooArr")
     rec = dtypes.register_anonymous(np.dtype([("a", np.int64), ("b", np.float64)]), "_IsoCooRec")
     A = Matrix.ss.import_fullr(values=[[1, 2, 3, 4]], nrows=2, ncols=3, dtype=arr, is_iso=True)
@@ -5114,7 +5109,7 @@ def test_ss_export_coo_of_an_iso_udt():
         assert M.ss.is_iso
         info = M.ss.export("coo")
         assert info["is_iso"]
-        assert info["values"].tolist() == value  # one value, (1, 4) for the array UDT
+        assert info["values"].tolist() == value
         B = Matrix.ss.import_any(**info)
         B.ss.config["format"] = "by_row"  # (to_coo lists in storage order)
         assert B.dtype == M.dtype

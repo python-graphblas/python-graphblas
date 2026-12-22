@@ -296,7 +296,7 @@ class Monoid(OpBase):
 
         identities = identity.values() if isinstance(identity, Mapping) else [identity]
         if any(isinstance(ident, Scalar) and ident._is_empty for ident in identities):
-            # A UDT monoid would get an identity of zero bytes, a wrong one for ``times``.
+            # For a UDT, its value would be zero bytes
             raise EmptyObject("identity is an empty Scalar; give a Scalar that holds a value")
         if name is None:
             name = binaryop.name
@@ -374,8 +374,7 @@ class Monoid(OpBase):
         if ret_type._is_udt:
             status = lib.GrB_Monoid_new_UDT(new_monoid, binaryop.gb_obj, identity.gb_obj)
         else:
-            # An is_udt op typed for a built-in type, as a monoid over a UDF built by
-            # ``_build`` is. GrB_Monoid_new_UDT refuses one (DomainMismatch).
+            # GrB_Monoid_new_UDT refuses an ``is_udt`` op that returns a built-in type
             func = libget(f"GrB_Monoid_new_{ret_type.name}")
             status = func(new_monoid, binaryop.gb_obj, identity.gb_obj[0])
         check_status_carg(status, "Monoid", new_monoid[0])

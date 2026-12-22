@@ -868,11 +868,10 @@ class ss:
                         f"GrB_Matrix_extractTuples_{dtype_name}",
                         [rows, columns, None, _Pointer(scalar), parent],
                     )
-                    # One value, of shape (1, *element) for an array UDT. iso_value reads
-                    # it with an iterator, which needs no Numba for a UDT (a reduce does).
-                    values = np.zeros(1, dtype)  # an iso Matrix with no entries has no value
+                    values = np.zeros(1, dtype)
                     if nvals:
-                        values[0] = self.iso_value.value
+                        # Not a reduce, which needs Numba for a UDT
+                        values[0] = parent[rows.array[0], columns.array[0]].new().value
                     rv = {
                         "format": "coo",
                         "nrows": nrows,

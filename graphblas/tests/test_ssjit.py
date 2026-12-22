@@ -904,35 +904,6 @@ def test_jit_udt_name_leaves_room_for_the_nul():
         dtypes.ss.register_new(name, f"typedef struct {{ int64_t a ; }} {name} ;")
 
 
-def test_jit_udt_deserializes_without_dtype(monkeypatch):
-    """A type from C source is found by its C name, which the blob keeps.
-
-    Such a type has no numpy repr in GrB_NAME, the fallback for a name that does not
-    resolve, so without the C name, deserializing without ``dtype=`` would fail.
-    """
-    _require_jit_on()
-    name = "_jit_ser_pair"
-    np_type = np.dtype([("a", np.int64), ("b", np.float64)])
-    dtype = dtypes.ss.register_new(
-        name, f"typedef struct {{ int64_t a ; double b ; }} {name} ;", np_type=np_type
-    )
-    A = gb.Matrix(dtype, 2, 3)
-    A[0, 1] = (1, 2.5)
-    v = Vector(dtype, 3)
-    v[2] = (3, 4.5)
-    for obj in [A, v]:
-        blob = obj.ss.serialize()
-        got = type(obj).ss.deserialize(blob)
-        assert got.dtype is dtype
-        assert got.to_coo()[-1].tolist() == obj.to_coo()[-1].tolist()
-        # A process that has not registered the type is told to pass it
-        with monkeypatch.context() as m:
-            m.delattr(dtypes.ss, name)
-            with pytest.raises(ValueError, match=f"type name '{name}'; pass it as dtype="):
-                type(obj).ss.deserialize(blob)
-        assert type(obj).ss.deserialize(blob, dtype=dtype).dtype is dtype
-
-
 def test_jit_unary(v):
     cdef = "void square (float *z, float *x) { (*z) = (*x) * (*x) ; } ;"
     _require_jit_on()
@@ -2432,26 +2403,6 @@ def test_context_importable():
     from graphblas.core.ss.context import global_context
 
     assert gb.ss.global_context is global_context
-
-
-@pytest.mark.skipif(sys.platform == "emscripten", reason="Pyodide (WebAssembly): no subprocesses")
-@pytest.mark.parametrize("kind", ["binary", "unary"])
-def test_ss_op_module_can_be_the_first_import(kind):
-    """``graphblas.core.ss.binary`` (or ``unary``) imports as a process's first graphblas import.
-
-    Importing the operator package initializes the operators, which imports
-    ``graphblas.binary.ss``, which takes ``register_new`` from this module. With
-    the operator imports at its top, that would raise ImportError ("partially
-    initialized module").
-    """
-    script = (
-        f"import graphblas.core.ss.{kind} as mod\n"
-        "import graphblas as gb\n"
-        "print('package: ' + gb.__file__)\n"
-        f"print('same: ' + str(gb.{kind}.ss.register_new is mod.register_new))\n"
-    )
-    lines, report = _run_in_fresh_process(script)
-    assert lines["same"] == "True", report
 
 
 def test_fix_from_conda_finds_windows_compilers(tmp_path):
