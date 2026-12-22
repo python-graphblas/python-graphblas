@@ -4436,6 +4436,14 @@ def test_ss_empty_one_vector_hyper_import(fmt, secure):
         assert lib.GxB_Matrix_fprint(B.gb_obj[0], b"B", lib.GxB_SILENT, ffi.NULL) == 0
     order = "rowwise" if fmt == "hypercsr" else "columnwise"
     assert A.ss.compactify("first", 2, order=order).nvals == 0
+    # Arrays that are too short for a vector that is not empty still raise
+    info = {"nrows": 1, "ncols": 1, "col_indices" if fmt == "hypercsr" else "row_indices": [0]}
+    hyperlist = "rows" if fmt == "hypercsr" else "cols"
+    import_ = getattr(Matrix.ss, f"import_{fmt}")
+    with pytest.raises(InvalidValue):
+        import_(indptr=[0, 1], values=[5], nvec=1, dtype=int, **{hyperlist: []}, **info)
+    with pytest.raises(InvalidValue):
+        import_(indptr=[0], values=[5], dtype=int, **{hyperlist: [0]}, **info)
 
 
 @autocompute
