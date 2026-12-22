@@ -33,14 +33,7 @@ from ..utils import (
     values_to_numpy_buffer,
     wrapdoc,
 )
-from ._utils import (
-    _check_orderable,
-    _pack_securely,
-    _resolve_serialized_dtype,
-    _unclaim_taken,
-    njit,
-    prange,
-)
+from ._utils import _pack_securely, _resolve_serialized_dtype, _unclaim_taken, njit, prange
 from .config import BaseConfig
 from .descriptor import get_descriptor
 
@@ -139,6 +132,14 @@ def head(matrix, n=10, dtype=None, *, sort=False):
         dtype = lookup_dtype(dtype)
     rows, cols, vals = zip(*itertools.islice(matrix.ss.iteritems(), n), strict=True)
     return np.array(rows, np.uint64), np.array(cols, np.uint64), np.array(vals, dtype.np_type)
+
+
+def _check_orderable(dtype):
+    """Raise if values of ``dtype`` are arrays: numpy would sort the numbers inside each one."""
+    if dtype.np_type.subdtype is not None:
+        raise TypeError(
+            f'"smallest" and "largest" need values with an order; those of {dtype.name} are arrays'
+        )
 
 
 def _concat_mn(tiles, *, is_matrix=None):

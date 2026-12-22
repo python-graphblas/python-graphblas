@@ -22,13 +22,7 @@ from ..utils import (
     values_to_numpy_buffer,
     wrapdoc,
 )
-from ._utils import (
-    _check_orderable,
-    _pack_securely,
-    _resolve_serialized_dtype,
-    _unclaim_taken,
-    njit,
-)
+from ._utils import _pack_securely, _resolve_serialized_dtype, _unclaim_taken, njit
 from .config import BaseConfig
 from .descriptor import get_descriptor
 
@@ -1876,5 +1870,5 @@ def random_choice(n, k):  # pragma: no cover (numba)
 # Imported last, so this module can be the first one imported: core.scalar imports
 # core.vector, which needs `ss` from here, and matrix.py leads to core.scalar too.
 from ..scalar import Scalar, _as_scalar  # noqa: E402 isort:skip
-from .matrix import _concat_mn  # noqa: E402 isort:skip
+from .matrix import _check_orderable, _concat_mn  # noqa: E402 isort:skip
 from .prefix_scan import prefix_scan  # noqa: E402 isort:skip

@@ -74,14 +74,6 @@ def _resolve_serialized_dtype(data_obj, data_nbytes, obj_kind):
     return _string_to_dtype(ffi.string(dtype_char).decode())
 
 
-def _check_orderable(dtype):
-    """Raise if values of ``dtype`` are arrays: numpy would sort the numbers inside each one."""
-    if dtype.np_type.subdtype is not None:
-        raise TypeError(
-            f'"smallest" and "largest" need values with an order; those of {dtype.name} are arrays'
-        )
-
-
 def _jit_c_source(name, funcname, jit_c_definition, types=()):
     """Return the C name and definition to give SuiteSparse for an op registered from C.
 
