@@ -30,8 +30,7 @@ class Context(BaseConfig):
     Config parameters
     -----------------
     nthreads : int
-        Maximum number of OpenMP threads to use. 0 or negative copies the global
-        setting, ``gb.ss.config["nthreads"]``.
+        Maximum number of OpenMP threads to use.
     chunk : double
         The least work to give each thread, so a small problem runs on fewer threads
         (``floor(work / chunk)``, at most ``nthreads``). Below 1 means SuiteSparse's
