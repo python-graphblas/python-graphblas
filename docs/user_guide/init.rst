@@ -69,8 +69,9 @@ often several times slower. The JIT control, ``gb.ss.config["jit_c_control"]``, 
 ``"run"`` by default: run only kernels already loaded in the process, and compile nothing.
 Built-in operators on user-defined types, and types and operators registered from C
 source, raise this default to ``"on"`` the first time they need a kernel, for the rest of
-the process and for every operation (see :doc:`udt`). To opt in for everything, set the
-control to ``"on"`` (compile, load and run):
+the process and for every operation (see :doc:`udt`). Where SuiteSparse compiles through
+cmake, as conda-forge's does on Windows, they do not: only an ``"on"`` that you set
+compiles. To opt in for everything, set the control to ``"on"`` (compile, load and run):
 
 .. code-block:: bash
 
@@ -108,7 +109,7 @@ With the JIT on:
   invalid or cleared, return wrong values with no error, or hang
   (`GraphBLAS issue #449 <https://github.com/DrTimothyAldenDavis/GraphBLAS/issues/449>`_).
   At the default, the first built-in operator on a user-defined type that needs a kernel
-  turns the JIT on, so such processes race too. With multiprocessing, dask, pytest-xdist
+  normally turns the JIT on, so such processes race too. With multiprocessing, dask, pytest-xdist
   and the like, set ``GRAPHBLAS_JIT_C_CONTROL=run`` in the environment the workers start
   in, so that none of them compiles. That costs user-defined types their compiled
   kernels: their built-in operators call Numba functions instead, often several times
