@@ -251,13 +251,18 @@ def test_update_with_a_python_number_errors():
     assert u.get(0) == 2**64 - 1
 
 
-def test_fill_matrix_with_a_python_number_after_delete():
-    """An unfinished deletion does not make ``nvals`` too small after ``C << 1``."""
-    C = Matrix.from_coo([0, 1, 2], [0, 1, 2], 5, nrows=200, ncols=200)
-    del C[2, 2]
-    C << 1
-    assert C.nvals == 200 * 200
-    assert C.reduce_scalar().new() == 200 * 200
+def test_fill_with_a_python_number_after_delete():
+    """An unfinished deletion does not make ``nvals`` too small after every element is set."""
+    v = Vector.from_coo([0, 1, 2], 5, size=99)
+    C = Matrix.from_coo([0, 1, 2], [0, 1, 2], 5, nrows=99, ncols=99)
+    for x, index in [(v, 2), (C, (2, 2))]:
+        all_false = type(x).from_scalar(False, *x.shape)
+        for mask in [None, ~all_false.V]:
+            y = x.dup()
+            del y[index]
+            y(mask=mask) << 1
+            assert y.isequal(type(x).from_scalar(1, *x.shape))
+            assert y.nvals == math.prod(x.shape)
 
 
 def test_from_coo_default_values():

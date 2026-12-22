@@ -74,8 +74,9 @@ def _assign_literal(output, value, mask, accum, replace, opts):
     """
     if mask is not None:
         mask = _check_mask(mask, output, strict_kind=True)
-    elif accum is None and output.ndim == 2:
-        # SuiteSparse:GraphBLAS 10.5.3 subtracts unfinished deletions from the new nvals
+    if accum is None and (mask is None or mask.complement and mask.value):
+        # When every element is assigned, SuiteSparse:GraphBLAS 10.5.3 subtracts unfinished
+        # deletions from the new nvals. A complemented value mask may select every element.
         output.wait()
     desc = descriptor_lookup(
         mask_complement=mask is not None and mask.complement,
