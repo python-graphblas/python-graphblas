@@ -37,6 +37,21 @@ def _as_shape(shape):
     return shape
 
 
+def _normalize_axes(axes, ndim):
+    """The axes, an int or a tuple of ints that may be negative, as a tuple."""
+    axes = axes if isinstance(axes, (tuple, list)) else (axes,)
+    try:
+        rv = tuple(operator.index(a) for a in axes)
+    except TypeError:
+        raise TypeError(f"an axis must be an int; got {axes}") from None
+    if any(not -ndim <= a < ndim for a in rv):
+        raise ValueError(f"an axis of {axes} is out of bounds for {ndim} axes")
+    rv = tuple(a % ndim for a in rv)
+    if len(set(rv)) != len(rv):
+        raise ValueError(f"repeated axis in {axes}")
+    return rv
+
+
 class Tensor(BaseType):
     """A sparse array with any number of dimensions. EXPERIMENTAL: it may change at any time.
 
@@ -169,13 +184,19 @@ class Tensor(BaseType):
         M = tl.from_coords(coords, values, dtype, shape, layout, nvals, dup_op=dup_op)
         return cls._from_matrix(M, shape, layout, name=name)
 
-    def to_coo(self, dtype=None):
+    def to_coo(self, dtype=None, *, sort=True):
         """Return ``(indices, values)``: a tuple with one int64 array for each axis, and an array.
 
-        The entries are in C order of their indices.
+        The entries are in C order of their indices, unless ``sort=False``.
         """
         T = self if dtype is None else self.dup(dtype)
-        coords, values = tl.unravel(T._M, self._shape, self._layout)
+        try:
+            M, layout = tl.c_order(T._M, T._shape, T._layout) if sort else (T._M, T._layout)
+        except ValueError:  # no Matrix is large enough to hold the axes in order
+            coords, values = tl.unravel(T._M, T._shape, T._layout)
+            order = np.lexsort(coords[::-1])
+            return tuple(x[order] for x in coords), values[order]
+        coords, values = tl.unravel(M, T._shape, layout)
         return tuple(coords), values
 
     @classmethod
@@ -199,7 +220,8 @@ class Tensor(BaseType):
 
         It raises if an entry is missing and there is no ``fill_value``.
         """
-        values = self._M.to_dense(fill_value, dtype)
+        M, _ = tl.c_order(self._M, self._shape, self._layout)
+        values = M.to_dense(fill_value, dtype)
         return values.reshape(self._shape + values.shape[2:])
 
     @classmethod
@@ -209,11 +231,21 @@ class Tensor(BaseType):
             raise TypeError(f"from_matrix needs a Matrix; got {type(A)}")
         return cls._from_matrix(A.dup(), A.shape, Layout((0,), (1,)), name=name)
 
-    def to_matrix(self):
-        """Return a 2-d Tensor as a Matrix."""
-        if self.ndim != 2:
-            raise ValueError(f"to_matrix needs a 2-d Tensor; this one has shape {self._shape}")
-        return self._M.dup()
+    def to_matrix(self, rows=None):
+        """Return a Matrix. A Tensor that is not 2-d needs ``rows``.
+
+        Parameters
+        ----------
+        rows : tuple of ints, optional
+            The axes that become the rows, in C order. The other axes become the columns, in
+            order. So ``T.to_matrix(rows=(0, 1))`` of a Tensor of shape (2, 3, 4) has shape
+            (6, 4), and its row ``i * 3 + j`` has the entries ``T[i, j, :]``.
+        """
+        if rows is None and self.ndim != 2:
+            raise ValueError(f"rows is needed for a Tensor of shape {self._shape}")
+        rows = _normalize_axes((0,) if rows is None else rows, self.ndim)
+        cols = tuple(a for a in range(self.ndim) if a not in rows)
+        return tl.move(self._M, self._shape, self._layout, rows, cols)[0].dup()
 
     @classmethod
     def from_vector(cls, v, *, name=None):
@@ -257,7 +289,88 @@ class Tensor(BaseType):
         other = _as_tensor(other, method)
         if self._shape != other._shape:
             return False
-        return getattr(self._M, method)(other._M, **kwargs)
+        M, _ = tl.move(other._M, self._shape, other._layout, *self._layout)
+        return getattr(self._M, method)(M, **kwargs)
+
+    # Shape. The result shares the stored Matrix, except where the entries have to move.
+    def permute_dims(self, axes):
+        """Reorder the axes: axis ``i`` of the result is axis ``axes[i]`` of this Tensor."""
+        axes = _normalize_axes(axes, self.ndim)
+        if len(axes) != self.ndim:
+            raise ValueError(f"axes must name each of the {self.ndim} axes once; got {axes}")
+        return self._renumbered(tuple(self._shape[a] for a in axes), axes)
+
+    def _renumbered(self, shape, axes):
+        """A view whose axis ``i`` is axis ``axes[i]`` of this Tensor, or has size 1 if None."""
+        new = {a: i for i, a in enumerate(axes)}
+        rows, cols = ([new[a] for a in group if a in new] for group in self._layout)
+        cols += [i for i, a in enumerate(axes) if a is None]
+        return Tensor._from_matrix(self._M, shape, Layout(tuple(rows), tuple(cols)))
+
+    @property
+    def T(self):
+        """The Tensor with its axes in reverse order, as numpy's ``T``."""
+        return self.permute_dims(tuple(reversed(range(self.ndim))))
+
+    @property
+    def mT(self):
+        """The Tensor with its last two axes swapped: the transpose of each matrix in a stack."""
+        if self.ndim < 2:
+            raise ValueError(f"mT needs a Tensor with at least 2 axes; got shape {self._shape}")
+        *axes, i, j = range(self.ndim)
+        return self.permute_dims((*axes, j, i))
+
+    def expand_dims(self, axis=0):
+        """Insert axes of size 1 at the positions ``axis``, an int or a tuple, of the result."""
+        n = self.ndim + (len(axis) if isinstance(axis, (tuple, list)) else 1)
+        new = _normalize_axes(axis, n)
+        old = iter(range(self.ndim))
+        axes = [None if i in new else next(old) for i in range(n)]
+        return self._renumbered(tuple(1 if a is None else self._shape[a] for a in axes), axes)
+
+    def squeeze(self, axis=None):
+        """Remove the axes ``axis``, an int or a tuple, or all axes of size 1."""
+        if axis is None:
+            axis = tuple(a for a, n in enumerate(self._shape) if n == 1)
+        drop = _normalize_axes(axis, self.ndim)
+        if any(self._shape[a] != 1 for a in drop):
+            raise ValueError(f"cannot squeeze an axis of size other than 1 of {self._shape}")
+        axes = [a for a in range(self.ndim) if a not in drop]
+        return self._renumbered(tuple(self._shape[a] for a in axes), axes)
+
+    def reshape(self, *shape):
+        """The same entries in a new shape, in C order, as numpy's ``reshape``.
+
+        One size may be -1: ``T.reshape(6, -1)``.
+        """
+        shape = shape[0] if len(shape) == 1 and isinstance(shape[0], (tuple, list)) else shape
+        if (n_unknown := shape.count(-1)) > 1:
+            raise ValueError("only one size may be -1")
+        if n_unknown:
+            known = math.prod(n for n in shape if n != -1)
+            unknown = self.size // known if known else 0
+            shape = tuple(unknown if n == -1 else n for n in shape)
+        shape = _as_shape((shape,))
+        if math.prod(shape) != self.size or (n_unknown and not known):
+            raise ValueError(f"cannot reshape a Tensor of size {self.size} into shape {shape}")
+        if self.size == 0:
+            return Tensor(self.dtype, shape)
+        layout, new_layout = tl.reshape_layouts(self._shape, self._layout, shape)
+        M, _ = tl.move(self._M, self._shape, self._layout, *layout)
+        return Tensor._from_matrix(M, shape, new_layout)
+
+    def relayout(self, layout):
+        """Return the Tensor stored in another layout.
+
+        ``layout`` is a pair of tuples, the axes for the rows and the columns of the stored
+        Matrix. Operations move the entries when they need another layout. In a loop, it can be
+        faster to move them once, before the loop.
+        """
+        rows, cols = (tuple(axes) for axes in layout)
+        if sorted(rows + cols) != list(range(self.ndim)):
+            raise ValueError(f"layout must name each of the {self.ndim} axes once; got {layout}")
+        M, layout = tl.move(self._M, self._shape, self._layout, rows, cols)
+        return Tensor._from_matrix(M, self._shape, layout)
 
 
 _output_types[Tensor] = Tensor

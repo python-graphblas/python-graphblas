@@ -90,3 +90,97 @@ def from_coords(coords, values, dtype, shape, layout, nvals, dup_op=None):
         ncols=size(shape, layout.cols),
         dup_op=dup_op,
     )
+
+
+def _reshape(M, nrows, ncols):
+    """The entries of ``M`` in the same C order, in a Matrix of another shape."""
+    if M.shape == (nrows, ncols):
+        return M
+    if M.ss.orientation == "columnwise":
+        # Before 10.5.2, SuiteSparse:GraphBLAS fails to reshape a large Matrix that is stored in
+        # the other order, or gives wrong values.
+        M = M.dup()
+        M.ss.config["format"] = "by_row"
+    return M.ss.reshape(nrows, ncols)
+
+
+def move(M, shape, layout, rows, cols):
+    """``(M, layout)`` with the axes ``rows`` in the rows and ``cols`` in the columns.
+
+    A tuple of axes must be in that order. The order of the axes in a set does not matter, and
+    ``move`` uses one that costs least. There are two ways to move the entries:
+
+    - Rotate the order of the axes. ``(0|1,2)`` becomes ``(1|2,0)`` by a transpose to
+      ``(1,2|0)`` and a reshape. A reshape may also come before the transpose. One transpose
+      is enough for any rotation of any number of axes.
+    - Build a new Matrix from the coordinates, for any other order. The vanilla backend cannot
+      reshape, and SuiteSparse:GraphBLAS cannot reshape a Matrix with 2**60 positions or more.
+      Then ``move`` builds a new Matrix unless a transpose alone is enough.
+    """
+    if not fits(shape, rows, cols):
+        raise ValueError(
+            f"A Tensor of shape {shape} cannot be stored as {Layout(tuple(rows), tuple(cols))}: "
+            "a dimension of its Matrix would be larger than 2**60"
+        )
+    # Axes of size 1 can be anywhere, since they do not change the stored Matrix
+    old = [tuple(a for a in axes if shape[a] != 1) for axes in layout]
+    new = [type(axes)(a for a in axes if shape[a] != 1) for axes in (rows, cols)]
+    order = old[0] + old[1]
+    # A Tensor with an axis of size 0 has no entries, so building a new Matrix costs nothing
+    can_reshape = backend == "suitesparse" and 0 < size(shape, order) < 2**60
+    best = None
+    for k in range(max(len(order), 1)):
+        rotated = order[k:] + order[:k]
+        groups = rotated[: len(new[0])], rotated[len(new[0]) :]
+        if any(type(want)(got) != want for got, want in zip(groups, new, strict=True)):
+            continue
+        if k == 0:
+            n_reshapes = int(len(old[0]) != len(new[0]))
+        else:
+            n_reshapes = (k != len(old[0])) + (len(order) - k != len(new[0]))
+        if n_reshapes and not can_reshape:
+            continue
+        if best is None or (k > 0, n_reshapes) < best[0]:
+            best = (k > 0, n_reshapes), k, groups
+    if best is None:
+        groups = tuple(new[0]), tuple(new[1])
+        coords, values = unravel(M, shape, layout)
+        M = from_coords(coords, values, M.dtype, shape, Layout(*groups), len(values))
+    else:
+        _, k, groups = best
+        if k:
+            M = _reshape(M, size(shape, order[:k]), size(shape, order[k:])).T.new()
+        M = _reshape(M, size(shape, groups[0]), size(shape, groups[1]))
+    groups = [
+        want if type(want) is tuple else got + tuple(a for a in want if shape[a] == 1)
+        for got, want in zip(groups, (rows, cols), strict=True)
+    ]
+    return M, Layout(*groups)
+
+
+def c_order(M, shape, layout):
+    """``(M, layout)`` with the axes in order."""
+    if layout.rows + layout.cols == tuple(range(len(shape))):
+        return M, layout
+    return move(M, shape, layout, *default_layout(shape))
+
+
+def reshape_layouts(shape, layout, new_shape):
+    """The layouts of ``shape`` and of ``new_shape`` that one stored Matrix can have.
+
+    Both have their axes in order, split at a place where the leading axes of both shapes have
+    the same size. If ``layout`` is split at such a place, no entry has to move.
+    """
+    sizes, new_sizes = (
+        {math.prod(shape[:n]): n for n in range(len(shape) + 1)} for shape in (shape, new_shape)
+    )
+    # {size of the rows: (number of old axes, number of new axes)}
+    splits = {x: (n, new_sizes[x]) for x, n in sizes.items() if x in new_sizes}
+    total = math.prod(shape)
+    nrows = size(shape, layout.rows)
+    order = [a for a in layout.rows + layout.cols if shape[a] != 1]
+    if nrows not in splits or order != sorted(order):
+        nrows = min(splits, key=lambda x: max(x, total // x))
+    n, new_n = splits[nrows]
+    axes, new_axes = tuple(range(len(shape))), tuple(range(len(new_shape)))
+    return Layout(axes[:n], axes[n:]), Layout(new_axes[:new_n], new_axes[new_n:])
