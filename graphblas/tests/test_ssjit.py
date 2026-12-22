@@ -774,6 +774,19 @@ def test_failed_compile_is_not_retried_at_the_next_arming():
         jit_config._jit_enabled_for_udt = prev_enabled
 
 
+def test_compiler_exists_as_a_path_or_a_command(tmp_path, monkeypatch):
+    """Regression: a command such as sysconfig's ``clang`` or ``gcc -pthread`` was not found."""
+    from graphblas.core.ss.jit_config import _compiler_exists
+
+    cc = tmp_path / ("my-cc.exe" if sys.platform == "win32" else "my-cc")
+    cc.touch(mode=0o755)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    for name in [str(cc), "my-cc", "my-cc -pthread"]:
+        assert _compiler_exists({"jit_c_compiler_name": name})
+    for name in [str(tmp_path / "other"), "other", "other -pthread", ""]:
+        assert not _compiler_exists({"jit_c_compiler_name": name})
+
+
 def test_public_fix_jit_config_repairs_a_broken_compiler():
     """``gb.ss.fix_jit_config()`` repairs a clobbered compiler path and returns ``True``."""
     if not _JIT_WORKS_AT_IMPORT:
@@ -802,19 +815,6 @@ def test_public_fix_jit_config_repairs_a_broken_compiler():
         gb.ss.config["jit_c_control"] = prev["control"]
         gb.ss.config["jit_c_compiler_name"] = prev["cc"]
         gb.ss.config["jit_c_compiler_flags"] = prev["flags"]
-
-
-def test_compiler_exists_as_a_path_or_a_command(tmp_path, monkeypatch):
-    """Regression: a command such as sysconfig's ``clang`` or ``gcc -pthread`` was not found."""
-    from graphblas.core.ss.jit_config import _compiler_exists
-
-    cc = tmp_path / ("my-cc.exe" if sys.platform == "win32" else "my-cc")
-    cc.touch(mode=0o755)
-    monkeypatch.setenv("PATH", str(tmp_path))
-    for name in [str(cc), "my-cc", "my-cc -pthread"]:
-        assert _compiler_exists({"jit_c_compiler_name": name})
-    for name in [str(tmp_path / "other"), "other", "other -pthread", ""]:
-        assert not _compiler_exists({"jit_c_compiler_name": name})
 
 
 def test_public_fix_jit_config_returns_none_without_env():
