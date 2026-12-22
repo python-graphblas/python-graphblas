@@ -169,9 +169,8 @@ def prefix_scan(A, monoid, *, name=None, within, **opts):
     )
     D = d.diag(name="D")
     RV(binaryop, **opts) << semiring(A @ D)
-    # De-compactify into final result: the input's indices with the result's values. Whether
-    # the result is iso is its own, too: an iso input can give a result that is not (plus), and
-    # an input that is not iso can give one that is (min of equal values).
+    # De-compactify into final result: the indices of A with the values of RV. RV may be iso
+    # when A is not (min of equal values), or not when A is (plus).
     if is_vector:
         rv_info = RV.ss.export("sparse", sort=True, give_ownership=True)
         import_ = Vector.ss.import_sparse
