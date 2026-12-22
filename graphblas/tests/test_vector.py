@@ -231,8 +231,10 @@ def test_update_with_a_python_number_equals_setitem(dtype, value, mask_kind, acc
                 result(mask=mask, accum=accum, replace=replace) << value
                 expected(mask=mask, accum=accum, replace=replace)[...] = value
             calls = [c for c in rec if "_wait(" not in c]  # to finish deletions
-            assert len(calls) == 2
-            assert calls[0] == calls[1]
+            if not Scalar.from_value(5).is_cscalar:
+                # scripts/bizarro_scalars.sh makes [...] pass a GrB_Scalar instead
+                assert len(calls) == 2
+                assert calls[0] == calls[1]
             assert result.isequal(expected, check_dtype=True) or np.isnan(value)
 
 
