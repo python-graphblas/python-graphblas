@@ -38,9 +38,9 @@ numpy 2 promotes them to (``numpy.promote_types``): an INT8 Vector plus a UINT16
 INT32, and INT64 with UINT64 is FP64. Comparisons of INT64 with UINT64 are the exception.
 As in numpy, ``eq``, ``ne``, ``lt``, ``le``, ``gt`` and ``ge`` (and ``iseq`` and the other
 "is" comparisons) compare those values exactly, where FP64 would round the ones above 2**53.
-This needs Numba; without it they compare in FP64. So do the comparisons in
-``binary.numpy``, such as ``binary.numpy.less``, when the ``mapnumpy`` config is off (it is
-on by default, and maps them to these operators).
+This needs Numba; without it they compare in FP64. The comparisons in ``binary.numpy``,
+such as ``binary.numpy.less``, also compare in FP64 when the ``mapnumpy`` config is off (it
+is on by default, and maps them to the operators above).
 
 .. _python_numbers:
 
