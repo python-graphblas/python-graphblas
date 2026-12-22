@@ -271,7 +271,7 @@ def check_values_size(values, dtype, count, is_iso, *, indptr=None, indices=None
         raise ValueError(f"values must have {count} or more elements of dtype {dtype}, not {have}")
 
 
-def _cast_for_export(self, dtype):
+def cast_for_export(self, dtype):
     """Return ``self.dup(dtype)`` if both types are built in, else ``self``.
 
     GraphBLAS casts a float to an integer by saturating, and makes NaN 0. numpy's result for

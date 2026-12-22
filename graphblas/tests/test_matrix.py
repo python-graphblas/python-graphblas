@@ -4236,6 +4236,35 @@ def test_to_coo_subset(A):
     assert v.dtype == np.int64
 
 
+@pytest.mark.parametrize("dtype", ["BOOL", "INT8", "UINT8", "INT64", "UINT64", "FP32"])
+def test_export_with_dtype_casts_as_dup(dtype):
+    """Exports given a dtype cast the values as GraphBLAS does, as in ``dup(dtype)``.
+
+    Fails if numpy does the cast: from a float to an integer, its result for a NaN or a value
+    out of range depends on the platform, and it warns.
+    """
+    values = [np.nan, np.inf, -np.inf, 1e300, 2.0**63, 300.0, -128.5, -1.0, 1.7, 0.0]
+    v = Vector.from_dense(values)
+    A = Matrix.from_dense([values, values[::-1]])
+    iso = Matrix.from_scalar(300.0, 2, 3)
+    sparse = Matrix.from_coo([2] * 10, np.arange(0, 20, 2), values, nrows=4, ncols=20)
+    objects = [v, A, iso, sparse]
+    if dtypes._supports_complex:
+        objects.append(A.apply(binary.times, 1 + 1j).new())
+    for obj in objects:
+        expected = obj.dup(dtype)
+        methods = (
+            ["to_coo"] if obj.ndim == 1 else ["to_coo", "to_csr", "to_csc", "to_dcsr", "to_dcsc"]
+        )
+        if obj is not sparse:
+            assert_array_equal(obj.to_dense(dtype=dtype), expected.to_dense(), strict=True)
+        for method in methods:
+            for got, want in zip(
+                getattr(obj, method)(dtype), getattr(expected, method)(), strict=True
+            ):
+                assert_array_equal(got, want, strict=True)
+
+
 def test_get(A):
     assert compute(A.get(0, 0)) is None
     assert A.get(0, 0, "mittens") == "mittens"
@@ -4620,35 +4649,6 @@ def test_to_dense_from_dense():
         Matrix.from_dense(np.arange(6).reshape(2, 3), dtype="INT64[2]")
     with pytest.raises(TypeError, match="from_scalar"):
         Matrix.from_dense(1)
-
-
-@pytest.mark.parametrize("dtype", ["BOOL", "INT8", "UINT8", "INT64", "UINT64", "FP32"])
-def test_export_with_dtype_casts_as_dup(dtype):
-    """Exports given a dtype cast the values as GraphBLAS does, as in ``dup(dtype)``.
-
-    Fails if numpy does the cast: from a float to an integer, its result for a NaN or a value
-    out of range depends on the platform, and it warns.
-    """
-    values = [np.nan, np.inf, -np.inf, 1e300, 2.0**63, 300.0, -128.5, -1.0, 1.7, 0.0]
-    v = Vector.from_dense(values)
-    A = Matrix.from_dense([values, values[::-1]])
-    iso = Matrix.from_scalar(300.0, 2, 3)
-    sparse = Matrix.from_coo([2] * 10, np.arange(0, 20, 2), values, nrows=4, ncols=20)
-    objects = [v, A, iso, sparse]
-    if dtypes._supports_complex:
-        objects.append(A.apply(binary.times, 1 + 1j).new())
-    for obj in objects:
-        expected = obj.dup(dtype)
-        methods = (
-            ["to_coo"] if obj.ndim == 1 else ["to_coo", "to_csr", "to_csc", "to_dcsr", "to_dcsc"]
-        )
-        if obj is not sparse:
-            assert_array_equal(obj.to_dense(dtype=dtype), expected.to_dense(), strict=True)
-        for method in methods:
-            for got, want in zip(
-                getattr(obj, method)(dtype), getattr(expected, method)(), strict=True
-            ):
-                assert_array_equal(got, want, strict=True)
 
 
 @pytest.mark.skipif("not suitesparse")

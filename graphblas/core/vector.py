@@ -40,8 +40,8 @@ from .udt import (
 )
 from .utils import (
     _CArray,
-    _cast_for_export,
     _Pointer,
+    cast_for_export,
     check_element_shape,
     class_property,
     ints_to_numpy_buffer,
@@ -588,7 +588,7 @@ class Vector(BaseType):
         np.ndarray : Values
 
         """
-        self = _cast_for_export(self, dtype)
+        self = cast_for_export(self, dtype)
         if sort and backend == "suitesparse":
             self.wait()  # sort in SS
         nvals = self._nvals
@@ -1058,7 +1058,7 @@ class Vector(BaseType):
                 raise TypeError(
                     "fill_value must be given in `to_dense` when there are missing values"
                 )
-            self = _cast_for_export(self, dtype)
+            self = cast_for_export(self, dtype)
             if backend == "suitesparse":
                 info = self.ss.export("full")
                 return normalize_values(self, info["values"], dtype, (self._size,), info["is_iso"])

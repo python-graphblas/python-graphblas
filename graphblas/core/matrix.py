@@ -50,8 +50,8 @@ from .udt import (
 )
 from .utils import (
     _CArray,
-    _cast_for_export,
     _Pointer,
+    cast_for_export,
     check_element_shape,
     class_property,
     get_order,
@@ -690,7 +690,7 @@ class Matrix(BaseType):
         np.ndarray : Values
 
         """
-        self = _cast_for_export(self, dtype)
+        self = cast_for_export(self, dtype)
         if sort and backend == "suitesparse":
             self.wait()  # sort in SS
         nvals = self._nvals
@@ -1687,7 +1687,7 @@ class Matrix(BaseType):
                 raise TypeError(
                     "fill_value must be given in `to_dense` when there are missing values"
                 )
-            self = _cast_for_export(self, dtype)
+            self = cast_for_export(self, dtype)
             if backend == "suitesparse":
                 info = self.ss.export("fullr")
                 return normalize_values(self, info["values"], dtype, self.shape, info["is_iso"])
@@ -1866,7 +1866,7 @@ class Matrix(BaseType):
         io.to_scipy_sparse
 
         """
-        self = _cast_for_export(self, dtype)
+        self = cast_for_export(self, dtype)
         if backend == "suitesparse":
             info = self.ss.export("csr", sort=sort)
             cols = info["col_indices"]
@@ -1899,7 +1899,7 @@ class Matrix(BaseType):
         io.to_scipy_sparse
 
         """
-        self = _cast_for_export(self, dtype)
+        self = cast_for_export(self, dtype)
         if backend == "suitesparse":
             info = self.ss.export("csc", sort=sort)
             rows = info["row_indices"]
@@ -1935,7 +1935,7 @@ class Matrix(BaseType):
         io.to_scipy_sparse
 
         """
-        self = _cast_for_export(self, dtype)
+        self = cast_for_export(self, dtype)
         if backend == "suitesparse":
             info = self.ss.export("hypercsr", sort=sort)
             compressed_rows = info["rows"]
@@ -1979,7 +1979,7 @@ class Matrix(BaseType):
         io.to_scipy_sparse
 
         """
-        self = _cast_for_export(self, dtype)
+        self = cast_for_export(self, dtype)
         if backend == "suitesparse":
             info = self.ss.export("hypercsc", sort=sort)
             compressed_cols = info["cols"]
