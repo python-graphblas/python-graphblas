@@ -37,7 +37,8 @@ def _is_recording():
 
 # Thread-safe reads. SuiteSparse:GraphBLAS defers some work on an object: a result whose
 # indices are left unsorted ("jumbled"), entries deleted but not yet removed ("zombies"),
-# entries set but not yet inserted ("pending tuples"). The next call that reads the object
+# entries set but not yet inserted ("pending tuples"), and the hyper_hash of a hypersparse
+# Matrix, even one straight from ``from_coo``. The next call that reads the object
 # finishes that work in place. Two threads reading the same object at once would both finish
 # it, and the object ends up invalid, or the process crashes. So while more than one thread
 # runs, an object with deferred work is finished under a lock before GraphBLAS reads it; the

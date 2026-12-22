@@ -393,7 +393,7 @@ from graphblas.core import ffi, lib
 kind, rounds = sys.argv[2], int(sys.argv[3])
 if gb.backend == "suitesparse":
     gb.ss.config["jit_c_control"] = "off"
-n = 3000
+n = 10_000_000 if kind == "hyper_hash" else 3000
 bad = 0
 
 
@@ -403,6 +403,8 @@ def make(seed):
     B = Matrix.from_coo(rows, cols, rng.random(30000), nrows=n, ncols=n, dup_op=binary.plus)
     if kind in {"jumbled", "isequal"}:
         return B.mxm(B.T, semiring.plus_times).new()
+    if kind == "hyper_hash":
+        return B  # hypersparse, and not edited
     A = B.dup()
     if kind == "zombies":
         r, c, _ = A.to_coo()
@@ -439,6 +441,8 @@ for seed in range(rounds):
         for _ in range(3):
             if kind == "isequal":
                 results.append(A.isequal(other))
+            elif kind == "hyper_hash":  # only the second operand needs it
+                results.append(other.isequal(A))
             else:
                 results.append(A.reduce_rowwise().new().isequal(expected))
 
@@ -456,7 +460,8 @@ sys.exit(1 if bad else 0)
 
 @pytest.mark.slow
 @pytest.mark.parametrize(
-    ("kind", "rounds"), [("jumbled", 2), ("isequal", 2), ("zombies", 10), ("pending", 3)]
+    ("kind", "rounds"),
+    [("jumbled", 2), ("isequal", 2), ("zombies", 10), ("pending", 3), ("hyper_hash", 3)],
 )
 def test_threads_reading_deferred_work_at_once(kind, rounds):
     """Threads that read an object with deferred work at once get right results, no crash.

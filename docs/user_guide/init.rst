@@ -51,7 +51,8 @@ for example with a lock.
 
 SuiteSparse:GraphBLAS defers some work on an object. In nonblocking mode, entries set one at a
 time are inserted later and the indices of a result may be left unsorted; in either mode, deleted
-entries are removed later. The next operation that reads the object does that work in place. If
+entries are removed later, and a lookup table for a very sparse Matrix is built later, even if the
+Matrix is new and unchanged. The next operation that reads the object does that work in place. If
 several threads read the object at once, each would do it at the same time, and the object would
 be corrupted. So while more than one thread runs, python-graphblas does that work once, under a
 lock, before GraphBLAS reads the object; with one thread, nothing changes. ``wait()`` does the
