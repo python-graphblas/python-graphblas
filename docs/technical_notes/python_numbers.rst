@@ -97,6 +97,8 @@ Typed operators, thunks and fill values
   integer type, so ``v[0] = 1.7`` stores 1, but NaN raises ``ValueError``. A ``complex``
   for an integer or float type raises ``TypeError``. A numpy scalar or a ``Scalar`` keeps
   its own type, which GraphBLAS casts, as ``dup`` does: ``v[0] = np.int64(300)`` stores 44.
+  An accumulator does not change this: with a UINT8 ``v``, ``v(binary.plus) << -1`` raises
+  ``OverflowError``; write ``np.int64(-1)``.
 
 .. _tn_python_numbers_udt:
 
