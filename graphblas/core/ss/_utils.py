@@ -43,6 +43,24 @@ def _pack_securely(import_, obj, format, opts, **kwargs):
     return obj
 
 
+def _resolve_serialized_dtype(data_obj, data_nbytes, obj_kind):
+    """Return the dtype of a serialized Matrix or Vector.
+
+    ``GxB_deserialize_type_name`` gives the type's C name: ``'int64_t'`` for a
+    built-in type, the ``jit_c_name`` for a UDT. A UDT's C name usually names
+    no dtype (``gbudt_Edge``), so this falls back to the object's ``GrB_NAME``,
+    where ``serialize`` stores the UDT's numpy dtype as a string.
+
+    ``obj_kind`` is ``"Matrix"`` or ``"Vector"``, for error messages.
+    """
+    if dtype_name := ffi.string(_serialized_c_name(data_obj, data_nbytes, obj_kind)).decode():
+        try:
+            return _string_to_dtype(dtype_name)
+        except (ValueError, TypeError, SyntaxError):
+            pass
+    return _string_to_dtype(_serialized_name(data_obj, data_nbytes, obj_kind))
+
+
 def _serialized_c_name(data_obj, data_nbytes, obj_kind):
     """Return the C name of a serialized Matrix's or Vector's type, as a ``char[]``."""
     cname = ffi.new(f"char[{lib.GxB_MAX_NAME_LEN}]")
@@ -63,24 +81,6 @@ def _serialized_name(data_obj, data_nbytes, obj_kind):
     if info != lib.GrB_SUCCESS:  # pragma: no cover (safety)
         raise _error_code_lookup[info](f"{obj_kind} deserialize failed to get the name")
     return ffi.string(dtype_char).decode()
-
-
-def _resolve_serialized_dtype(data_obj, data_nbytes, obj_kind):
-    """Return the dtype of a serialized Matrix or Vector.
-
-    ``GxB_deserialize_type_name`` gives the type's C name: ``'int64_t'`` for a
-    built-in type, the ``jit_c_name`` for a UDT. A UDT's C name usually names
-    no dtype (``gbudt_Edge``), so this falls back to the object's ``GrB_NAME``,
-    where ``serialize`` stores the UDT's numpy dtype as a string.
-
-    ``obj_kind`` is ``"Matrix"`` or ``"Vector"``, for error messages.
-    """
-    if dtype_name := ffi.string(_serialized_c_name(data_obj, data_nbytes, obj_kind)).decode():
-        try:
-            return _string_to_dtype(dtype_name)
-        except (ValueError, TypeError, SyntaxError):
-            pass
-    return _string_to_dtype(_serialized_name(data_obj, data_nbytes, obj_kind))
 
 
 def _serialized_udt(dtype, data_obj, data_nbytes, obj_kind):
