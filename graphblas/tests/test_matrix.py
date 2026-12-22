@@ -4479,6 +4479,11 @@ def test_from_dicts_key_order_and_range(order):
         assert _is_valid(M)
         assert M.isequal(Matrix.from_coo(rows, cols, values, **shape), check_dtype=True)
 
+    # JSON makes every key a string, and "10" sorts before "9"
+    M = Matrix.from_dicts({"9": {"0": 1}, "10": {"0": 2}}, order=order)
+    rows, cols = ([9, 10], [0, 0]) if rowwise else ([0, 0], [9, 10])
+    assert M.isequal(Matrix.from_coo(rows, cols, [1, 2]), check_dtype=True)
+
     outer, inner = ("nrows", "ncols") if rowwise else ("ncols", "nrows")
     with pytest.raises(IndexOutOfBound, match=f"key 5 is out of range for {outer}=4"):
         Matrix.from_dicts({0: {1: 1.0}, 5: {0: 1.0}}, order=order, nrows=4, ncols=4)

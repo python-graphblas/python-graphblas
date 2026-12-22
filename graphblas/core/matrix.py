@@ -1787,7 +1787,7 @@ class Matrix(BaseType):
                     )
         else:
             # The keys become the list of non-empty rows (or columns), which must be sorted
-            keys = sorted(nested_dicts)
+            keys = sorted(nested_dicts, key=int)
             dicts = [nested_dicts[key] for key in keys]
             methodname = "from_dcsr" if order == "rowwise" else "from_dcsc"
             args = (np.fromiter(keys, np.uint64),)
