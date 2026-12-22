@@ -11,15 +11,18 @@ and several threads can read one Tensor.
 import itertools
 import math
 import operator
+from html import escape
 
 import numpy as np
 
 from .. import monoid
 from ..dtypes import FP64, lookup_dtype
-from ..exceptions import IndexOutOfBound
+from ..exceptions import DimensionMismatch, IndexOutOfBound
 from . import automethods
 from . import tensor_layout as tl
-from .base import BaseExpression, BaseType
+from .base import BaseExpression, BaseType, _literal_store_dtype
+from .expr import Updater
+from .mask import StructuralMask, ValueMask, _check_mask
 from .matrix import Matrix, TransposedMatrix
 from .operator.indexbinary import _BoundIndexBinaryOp
 from .scalar import Scalar
@@ -117,16 +120,18 @@ class Tensor(BaseType):
         """Which axes the rows and the columns of the stored Matrix hold."""
         return self._layout
 
-    def __repr__(self):
+    def __repr__(self, mask=None):
         nvals = self._M.nvals
-        lines = [
-            f'gb.Tensor  "{self.name}"  nvals {nvals}  shape {self._shape}  dtype {self.dtype}'
-        ]
+        name = self.name if mask is None else mask.name
+        lines = [f'gb.Tensor  "{name}"  nvals {nvals}  shape {self._shape}  dtype {self.dtype}']
         if nvals <= 10:
             coords, values = self.to_coo()
             coords = zip(*(c.tolist() for c in coords), strict=True) if coords else [()]
             lines += [f"  {i}: {x}" for i, x in zip(coords, values, strict=False)]
         return "\n".join(lines)
+
+    def _repr_html_(self, mask=None):
+        return f"<pre>{escape(self.__repr__(mask))}</pre>"
 
     def __reduce__(self):
         return _unpickle, (self._M, self._shape, tuple(self._layout), self.name)
@@ -147,6 +152,58 @@ class Tensor(BaseType):
         """Finish the work that GraphBLAS deferred, as ``Matrix.wait`` does."""
         self._M.wait(how)
         return self
+
+    def clear(self):
+        """Remove all entries."""
+        self._M = Matrix(self.dtype, *self._M.shape)
+
+    # Updates: T << expr, T(mask, accum, replace) << expr
+    def __call__(self, *args, **kwargs):
+        updater = super().__call__(*args, **kwargs)
+        return TensorUpdater(self, opts=updater.opts, **updater.kwargs)
+
+    def _update(self, expr, mask=None, accum=None, replace=False, input_mask=None, *, opts):
+        if input_mask is not None:
+            raise TypeError("`input_mask` argument may only be used for extract")
+        if accum is not None:
+            _check_not_positional(accum)
+        if type(expr) in {Matrix, TransposedMatrix, Vector}:
+            expr = _as_tensor(expr, "update")
+        shape, layout = self._shape, self._layout
+        if type(expr) in {Tensor, TensorExpression} and expr._shape != shape:
+            raise DimensionMismatch(f"cannot store shape {expr._shape} in a Tensor of {shape}")
+        if type(expr) is Tensor:
+            M, layout = expr._M, expr._layout
+        elif type(expr) is TensorExpression:
+            M, layout = expr._compute(opts)
+        else:
+            try:
+                M = Scalar.from_value(expr, _literal_store_dtype(self.dtype, expr), name="")
+            except TypeError:
+                raise TypeError(
+                    f"cannot store {type(expr)} in a Tensor; it needs a Tensor, a "
+                    "TensorExpression, a Matrix, a Vector or a scalar"
+                ) from None
+        # Give the old entries and the mask the layout of the result. The Matrix does the rest.
+        if accum is None and (mask is None or replace):
+            C = Matrix(self.dtype, tl.size(shape, layout.rows), tl.size(shape, layout.cols))
+        else:
+            C, _ = tl.move(self._M, shape, self._layout, *layout)
+            C = C.dup() if C is self._M else C
+        if mask is not None:
+            mask = _mask_in_layout(mask, shape, layout)
+        C(mask=mask, accum=accum, replace=replace, **opts) << M
+        self._M, self._layout = C, layout
+
+    @property
+    def S(self):
+        """The mask of the positions that have an entry. ``~T.S`` is the other positions."""
+        return StructuralMask(self)
+
+    @property
+    def V(self):
+        """The mask of the entries that are true, or not 0."""
+        return ValueMask(self)
 
     # Conversions
     @classmethod
@@ -425,6 +482,15 @@ class Tensor(BaseType):
         return Tensor._from_matrix(M, self._shape, layout)
 
 
+class TensorUpdater(Updater):
+    __slots__ = ()
+
+    def __getitem__(self, *args):
+        raise TypeError("A Tensor does not support assignment to an index")
+
+    __setitem__ = __delitem__ = __getitem__
+
+
 class TensorExpression(BaseExpression):
     """A Tensor to compute, with ``.new()``.
 
@@ -443,14 +509,18 @@ class TensorExpression(BaseExpression):
         self._compute = compute
         self._shape = shape
 
-    def new(self, dtype=None, *, name=None, **opts):
-        """Compute the result as a new Tensor."""
-        if self._value is not None and dtype in {None, self.dtype}:
+    def new(self, dtype=None, *, mask=None, name=None, **opts):
+        """Compute the result as a new Tensor, only where ``mask`` allows if it is given."""
+        if self._value is not None and dtype in {None, self.dtype} and mask is None:
             return self._value.dup(name=name)  # autocompute has computed it
         M, layout = self._compute(opts)
         dtype = self.dtype if dtype is None else lookup_dtype(dtype)
-        if type(M) is not Matrix or M.dtype != dtype:
-            M = M.new(dtype, **opts) if type(M) is not Matrix else M.dup(dtype)
+        if mask is not None:
+            mask = _mask_in_layout(mask, self._shape, layout)
+        if type(M) is not Matrix:
+            M = M.new(dtype, mask=mask, **opts)
+        elif mask is not None or M.dtype != dtype:
+            M = M.dup(dtype, mask=mask, **opts)
         return Tensor._from_matrix(M, self._shape, layout, name=name)
 
     dup = new
@@ -482,6 +552,16 @@ def _check_not_positional(op):
             f"A Tensor does not support {op}: it would use row and column numbers of the stored "
             "Matrix, not indices of the Tensor"
         )
+
+
+def _mask_in_layout(mask, shape, layout):
+    """The mask of a Tensor as a mask for a Matrix that holds ``shape`` in ``layout``."""
+    mask = _check_mask(mask)
+    T = _as_tensor(mask.parent, "a mask")
+    if T._shape != shape:
+        raise DimensionMismatch(f"a mask of shape {T._shape} is not for a result of {shape}")
+    M, _ = tl.move(T._M, shape, T._layout, *layout)
+    return type(mask)(M)
 
 
 def _unpickle(M, shape, layout, name):

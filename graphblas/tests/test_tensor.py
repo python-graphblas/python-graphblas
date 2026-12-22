@@ -589,3 +589,164 @@ def test_einsum_bad_operators(X):
     if suitesparse:
         with pytest.raises(NotImplementedError, match="row and column numbers"):
             gb.einsum("ijk,ijk->", X, X, op=semiring.ss.min_firsti)
+
+
+def masked(kind, shape):
+    """``(mask, allowed)``: a mask, and a bool array of the positions that it allows."""
+    x = random_array(shape, density=0.7, dtype=int) % 3
+    has_entry = rng.random(shape) < 0.7
+    T = Tensor.from_coo(np.nonzero(has_entry), x[has_entry], shape=shape)
+    T = T.relayout(random_layout(len(shape)))
+    is_true = has_entry & (x != 0)
+    return {
+        "S": lambda: (T.S, has_entry),
+        "V": lambda: (T.V, is_true),
+        "~S": lambda: (~T.S, ~has_entry),
+        "~V": lambda: (~T.V, ~is_true),
+        "bool": lambda: (T.dup(bool), is_true),
+    }[kind]()
+
+
+@pytest.mark.parametrize("kind", ["S", "V", "~S", "~V", "bool"])
+def test_masks(kind):
+    """A mask, an accumulator and ``replace`` mean what they mean for a Matrix."""
+    shape = (3, 4, 5)
+    mask, allowed = masked(kind, shape)
+    x, y = random_array(shape), random_array((3, 5, 4))
+    old = random_array(shape)
+    Y = to_tensor(y, random_layout(3))
+    a = random_array((4, 4), density=0.9)
+    for expr, new in [
+        (to_tensor(x, random_layout(3)), x),
+        (gb.einsum("ikj,jl->ilk", Y, to_tensor(a)), np.einsum("ikj,jl->ilk", y, a)),
+        (Y.mT.expand_dims(2).reduce(axis=2), y.transpose(0, 2, 1)),
+        (7, np.full(shape, 7)),
+    ]:
+        T = to_tensor(old, random_layout(3))
+        T(mask) << expr
+        check(T, np.where(allowed, new, old))
+        T = to_tensor(old, random_layout(3))
+        T(mask, replace=True) << expr
+        check(T, np.where(allowed, new, 0))
+        T = to_tensor(old, random_layout(3))
+        T(mask, binary.plus) << expr
+        check(T, np.where(allowed, old + new, old))
+        T = to_tensor(old, random_layout(3))
+        T(mask, accum=monoid.max, replace=True) << expr
+        check(T, np.where(allowed, np.maximum(old, new), 0))
+        if type(expr) not in {Tensor, int}:
+            check(expr.new(mask=mask), np.where(allowed, new, 0))
+            assert expr.new(int, mask=mask).dtype == dtypes.INT64
+    if kind != "bool":
+        check(mask.new(), allowed)
+
+
+def test_update(X):
+    x = X.to_dense(fill_value=0)
+    T = Tensor(int, 2, 3, 4)
+    T << X
+    check(T, x)
+    assert T.dtype == dtypes.INT64
+    T(binary.plus) << X
+    check(T, 2 * x)
+    T("max") << 3
+    check(T, np.maximum(2 * x, 3))
+    T.update(X.permute_dims((1, 0, 2)).permute_dims((1, 0, 2)))
+    check(T, x)
+    T.clear()
+    assert T.nvals == 0
+    T = Tensor(float, 2, 4)
+    T << X.reduce(axis=1)
+    check(T, x.sum(axis=1))
+    A = Matrix.from_dense(random_array((2, 4)), missing_value=0)
+    T << A.T.new().T
+    assert T.isequal(A)
+    T(A.S, binary.plus) << A
+    assert T.isequal(A.apply(binary.times, 2).new())
+    T = Tensor(float, 3)
+    T << Vector.from_dense([1.0, 2.0, 3.0])
+    assert T.nvals == 3
+
+
+def test_an_update_leaves_views_unchanged(X):
+    """Tensors that share a stored Matrix do not see each other's updates."""
+    x = X.to_dense(fill_value=0)
+    M = X._M
+    view, copied = X.T, X.dup()
+    X(binary.plus) << X
+    X(X.S) << 5
+    X << X.T.T
+    check(X, 5 * (x != 0))
+    X.clear()
+    check(view, x.T)
+    check(copied, x)
+    assert view._M is M
+
+
+@pytest.mark.parametrize(
+    ("func", "error", "match"),
+    [
+        (lambda X, A: X << X.T, DimensionMismatch, "cannot store shape"),
+        (lambda X, A: X(X.T.S) << X, DimensionMismatch, "a mask of shape"),
+        (lambda X, A: X(X) << X, TypeError, "Mask must be boolean"),
+        (lambda X, A: X << A.mxm(A), TypeError, "cannot store"),
+        (lambda X, A: X << "abc", TypeError, "cannot store"),
+        (lambda X, A: X << [1, 2], TypeError, "cannot store"),
+        (lambda X, A: X(replace=True) << X, TypeError, "replace"),
+        (lambda X, A: X(input_mask=X.S) << X, TypeError, "input_mask"),
+        (lambda X, A: X(X.S).__setitem__((0, 0, 0), 1), TypeError, "assignment to an index"),
+        (lambda X, A: X().__setitem__((0, 0, 0), 1), TypeError, "assignment to an index"),
+        (lambda X, A: X(X.S).__delitem__((0, 0, 0)), TypeError, "assignment to an index"),
+        # A Matrix or a Vector does not take a Tensor
+        (lambda X, A: A(Tensor.from_matrix(A).S) << A, TypeError, "mask of a Matrix"),
+        (lambda X, A: A.mxm(A).new(mask=Tensor.from_matrix(A).S), TypeError, "mask of a Matrix"),
+        (lambda X, A: A[0, :].new(mask=X.reshape(24).S), TypeError, "mask of a Vector"),
+        (lambda X, A: A.T[0, :].new(input_mask=X.S), TypeError, "mask of a TransposedMatrix"),
+        (lambda X, A: A << Tensor.from_matrix(A), TypeError, "valid expression type"),
+        (lambda X, A: A << X.reduce(axis=0), TypeError, "Bad type"),
+        (lambda X, A: A | X, TypeError, "Bad type"),
+        (lambda X, A: X @ A, TypeError, "Bad type"),
+        (lambda X, A: A.mxm(X), TypeError, "Bad type"),
+    ],
+)
+def test_update_errors(X, func, error, match):
+    x = X.dup()
+    A = Matrix.from_coo([0, 1], [1, 0], [5, 6], nrows=3, ncols=3)
+    with pytest.raises(error, match=match):
+        func(X, A)
+    assert X.isequal(x)
+
+
+def test_positional_accum(X):
+    if suitesparse:
+        with pytest.raises(NotImplementedError, match="row and column numbers"):
+            X.dup(int)(binary.ss.firsti) << X
+    if supports_udfs and _has_idxbinop:
+        op = indexbinary.register_anonymous(lambda x, ix, jx, y, iy, jy, theta: ix + jy)
+        with pytest.raises(NotImplementedError, match="row and column numbers"):
+            X.dup(int)(op(0)) << X
+
+
+def test_mask_repr(X):
+    assert repr(X.S).startswith('gb.Tensor  "X.S"')
+    assert X.S._repr_html_().startswith("<pre>gb.Tensor  &quot;X.S&quot;")
+    assert X._repr_html_().startswith("<pre>gb.Tensor  &quot;X&quot;")
+
+
+@pytest.mark.skipif("not suitesparse")
+def test_columnwise_format():
+    """The results are the same when SuiteSparse stores every new Matrix by column."""
+    previous = gb.ss.config["format"]
+    gb.ss.config["format"] = "by_col"
+    try:
+        for _ in range(5):
+            x, y = random_array((3, 4, 5)), random_array((5, 4))
+            T, U = to_tensor(x, random_layout(3)), to_tensor(y, random_layout(2))
+            np.testing.assert_array_equal(T.to_coo()[0], np.nonzero(x))
+            check(T.reshape(6, 10), x.reshape(6, 10))
+            check(T.reduce(axis=1).new(), x.sum(axis=1))
+            check(gb.einsum("ijk,kj->ij", T, U).new(), np.einsum("ijk,kj->ij", x, y))
+            T(binary.plus) << T.dup()
+            check(T, 2 * x)
+    finally:
+        gb.ss.config["format"] = previous

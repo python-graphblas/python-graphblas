@@ -224,6 +224,7 @@ class BaseType:
             elif isinstance(arg, (BaseType, Mask)) or output_type(arg).__name__ in {
                 "Vector",
                 "Matrix",
+                "Tensor",
                 "TransposedMatrix",  # Included here so we can give a better error message
             }:
                 if self._is_scalar:
