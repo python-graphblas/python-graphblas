@@ -39,7 +39,8 @@ from .udt import (
 )
 from .utils import (
     _CArray,
-    _nan_free,
+    _from_dense_without_nans,
+    _is_nan,
     _Pointer,
     check_element_shape,
     class_property,
@@ -981,8 +982,7 @@ class Vector(BaseType):
             List of values.
         missing_value : scalar, optional
             A scalar value to consider "missing"; elements of this value will be dropped.
-            A NaN ``missing_value`` drops the NaNs.
-            If None, then the resulting Vector will be dense.
+            NaN drops the NaNs. If None, then the resulting Vector will be dense.
         dtype : DataType, optional
             Data type of the Vector. If not provided, the values will be inspected
             to choose an appropriate dtype.
@@ -1002,24 +1002,8 @@ class Vector(BaseType):
         Vector
 
         """
-        if (nan_free := _nan_free(values, missing_value, dtype, 1)) is not None:
-            values, keep = nan_free  # see Matrix.from_dense
-            if keep is None:
-                missing_value = None  # no bool or integer value is NaN
-            elif backend == "suitesparse":
-                filled = np.where(keep, values, 0)
-                return cls.ss.import_bitmap(
-                    bitmap=keep,
-                    values=filled,
-                    size=values.size,
-                    dtype=dtype,
-                    take_ownership=True,
-                    name=name,
-                    **opts,
-                )
-            else:
-                indices = np.flatnonzero(keep)
-                return cls.from_coo(indices, values[indices], dtype, size=values.size, name=name)
+        if missing_value is not None and _is_nan(missing_value):
+            return _from_dense_without_nans(cls, values, dtype, name, opts)
         values, dtype = values_to_numpy_buffer(values, dtype, subarray_after=1)
         if values.ndim == 0:
             raise TypeError(
