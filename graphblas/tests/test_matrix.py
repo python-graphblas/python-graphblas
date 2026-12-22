@@ -4590,6 +4590,12 @@ def test_from_dense_nan_missing_value():
     for values in [[[1, 2]], [[True, False]], [[1.5, 2.5]]]:
         A = Matrix.from_dense(values, missing_value=np.nan)
         assert A.isequal(Matrix.from_dense(values), check_dtype=True)
+    # Strings and objects are cast to dtype first
+    for values in [[["1", "nan"]], np.array([[1, np.nan]], object)]:
+        A = Matrix.from_dense(values, missing_value=np.nan, dtype=float)
+        assert A.isequal(Matrix.from_coo([0], [0], [1.0], ncols=2), check_dtype=True)
+    with pytest.raises(TypeError, match="each value is an array"):
+        Matrix.from_dense([[[1, np.nan]]], missing_value=np.nan, dtype="FP64[2]")
     with pytest.raises(ValueError, match="A 2d array or scalar is required"):
         Matrix.from_dense([1.0, np.nan], missing_value=np.nan)
     assert np.isnan(x).sum() == 3  # the input is not modified

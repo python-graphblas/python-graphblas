@@ -241,10 +241,14 @@ def _is_nan(x):
 def _from_dense_without_nans(cls, values, dtype, name, opts):
     """``cls.from_dense`` with a NaN ``missing_value``, for Matrix and Vector.
 
-    NaN is not equal to itself, so the NaNs cannot be found by comparing with it. They are
-    found before the cast to ``dtype``, which may turn a NaN into another value.
+    NaN is not equal to itself, so the NaNs cannot be found by comparing with it. In numbers,
+    they are found before the cast to ``dtype``, which may turn a NaN into another value.
     """
-    values, _ = values_to_numpy_buffer(values, copy=True)
+    values = np.array(values)
+    if values.dtype.kind not in "biufc":  # such as strings or objects
+        values, _ = values_to_numpy_buffer(values, dtype)
+    if values.ndim > cls.ndim:
+        raise TypeError("missing_value may not be NaN if each value is an array")
     is_nan = np.isnan(values)
     values[is_nan] = 0
     rv = cls.from_dense(values, dtype=dtype, name=name, **opts)
