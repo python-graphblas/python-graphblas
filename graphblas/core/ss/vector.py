@@ -1495,7 +1495,7 @@ class ss:
         if k < 0:
             raise ValueError("negative k is not allowed")
         if how in {"largest", "smallest"}:
-            _check_orderable(self._parent.dtype, how)
+            _check_orderable(self._parent.dtype)
         do_sort = how in {"first", "last"}
         info = self._parent.ss.export("sparse", sort=do_sort)
         if how == "random":
@@ -1558,7 +1558,7 @@ class ss:
                 '`how` argument must be one of: "first", "last", "smallest", "largest", "random"'
             )
         if how in {"smallest", "largest"}:
-            _check_orderable(self._parent.dtype, how)
+            _check_orderable(self._parent.dtype)
         if size is None and self._parent._nvals == 0 or size == 0:
             if asindex:
                 return gb.Vector(UINT64, size=0, name=name)
@@ -1629,8 +1629,7 @@ class ss:
             size=size,
         )
         if asindex:
-            # The export's info names the dtype of a UDT, which the indices are not
-            newinfo["dtype"] = UINT64
+            newinfo["dtype"] = UINT64  # the info of a UDT has its dtype
         return self.import_sparse(
             **newinfo,
             take_ownership=True,
