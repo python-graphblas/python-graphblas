@@ -438,6 +438,17 @@ def _pair_dtype(op, dtype, dtype2):
     return op[INT64]
 
 
+if _has_numba:
+    from .udt_codegen import (
+        _compile_codegen,
+        _has_jit_set,
+        _maybe_warn_jit_skipped,
+        compile_udt_binary_wrapper,
+        set_jit_c_mixed_on_op,
+        set_jit_c_on_op,
+    )
+
+
 def _compile_binaryop(parent, type_, ret_type):
     """Compile the UDF of ``parent`` for ``type_`` and return the typed op."""
     nt = numba.types
@@ -500,17 +511,6 @@ def _compile_binaryop(parent, type_, ret_type):
         new_binary[0],
     )
     return TypedUserBinaryOp(parent, parent.name, type_, ret_type, new_binary[0])
-
-
-if _has_numba:
-    from .udt_codegen import (
-        _compile_codegen,
-        _has_jit_set,
-        _maybe_warn_jit_skipped,
-        compile_udt_binary_wrapper,
-        set_jit_c_mixed_on_op,
-        set_jit_c_on_op,
-    )
 
 
 class BinaryOp(OpBase):
