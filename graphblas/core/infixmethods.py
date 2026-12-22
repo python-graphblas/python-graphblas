@@ -231,6 +231,9 @@ def __imul__(self, other):
 
 
 def __pow__(self, other):
+    if type(other) is int and other == 2 and self.dtype.np_type.kind in "iuf":
+        # As numpy does. This is faster than `pow`, which also computes integers in FP64.
+        return call_op(self, self, binary.times)
     return call_op(self, other, binary.pow)
 
 

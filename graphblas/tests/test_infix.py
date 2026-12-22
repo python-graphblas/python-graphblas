@@ -884,6 +884,30 @@ def test_scalar_infix_literal_keeps_its_side_udt():
 
 
 @autocompute
+@pytest.mark.parametrize(
+    ("dtype", "values"),
+    [
+        ("INT8", [12, -3]),
+        ("INT64", [3037000499, -(2**31) - 1]),  # inexact in FP64
+        ("UINT64", [2**32 - 1, 2**32]),
+        ("FP32", [0.1, np.inf]),
+        ("FP64", [0.1, np.nan]),
+    ],
+)
+def test_square_is_that_of_numpy(dtype, values):
+    expected = np.array(values, dtypes.lookup_dtype(dtype).np_type) ** 2
+    v = Vector.from_coo([0, 1], values, dtype=dtype)
+    A = v.diag()
+    for x in [A, A.T, A.apply(unary.identity), v, v[[0, 1]], v[1]]:
+        result = (x**2).new()
+        assert result.dtype == dtype
+        nums = result.value if output_type(x) is Scalar else result.to_coo()[-1]
+        np.testing.assert_array_equal(nums, expected[-1] if np.size(nums) == 1 else expected)
+    A **= 2
+    np.testing.assert_array_equal(A.to_coo()[-1], expected)
+
+
+@autocompute
 def test_numpy_value_on_the_left():
     # numpy's operators defer to ours (__array_priority__), so a numpy scalar or 0-d array on
     # the left is a literal operand, as on the right, and numpy does not compute the result

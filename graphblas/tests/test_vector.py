@@ -1188,6 +1188,27 @@ def test_reduce_agg_vector_apply():
     assert w.reduce(agg.L1norm).new() == np.abs(ints).sum()
 
 
+def test_reduce_agg_sum_of_squares_is_exact():
+    x = 3037000499  # x**2 is inexact in FP64
+    A = Matrix.from_coo([0, 0, 1], [0, 1, 1], [x, 2, 3])
+    v = A[0, :].new()
+    assert v.reduce(agg.sum_of_squares).new() == x**2 + 4
+    assert A.reduce_rowwise(agg.sum_of_squares).new().to_coo()[1].tolist() == [x**2 + 4, 9]
+    assert A.T.reduce_rowwise(agg.sum_of_squares).new().to_coo()[1].tolist() == [x**2, 13]
+    assert A.reduce_columnwise(agg.sum_of_squares).new().to_coo()[1].tolist() == [x**2, 13]
+    assert A.reduce_scalar(agg.sum_of_squares).new() == x**2 + 13
+    w = Vector.from_coo([0, 1], [100, 100], dtype="INT8")
+    for op in [agg.sum_of_squares, agg.sum_of_squares["FP64"]]:
+        assert w.reduce(op).new() == 20_000
+        assert Vector("INT8", 2).reduce(op).new().is_empty
+    s = Scalar(int, is_cscalar=True)
+    s << v.reduce(agg.sum_of_squares)
+    assert s == x**2 + 4
+    r = Vector.from_coo([0, 1], [1, 1])
+    r(v.S, accum=binary.plus) << A.reduce_rowwise(agg.sum_of_squares)
+    assert r.to_coo()[1].tolist() == [x**2 + 5, 10]
+
+
 def test_reduce_agg_argminmax(v):
     assert v.reduce(agg.argmin).new() == 6
     assert v.reduce(agg.argmax).new() == 4
