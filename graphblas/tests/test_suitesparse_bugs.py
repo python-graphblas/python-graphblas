@@ -203,6 +203,7 @@ def test_apply_does_not_change_its_input():
     assert C.isequal(Matrix.from_coo([0, 0, 1], [0, 2, 3], [-1, 7, 7], nrows=99, ncols=99))
 
 
+@pytest.mark.skipif(not supports_udfs, reason="requires numba")
 def test_masked_apply_with_udt_cscalar():
     udt = dtypes.register_anonymous(np.dtype([("masked_apply", np.int32)]))
     v = Vector.from_dense(np.ones(3, udt.np_type), dtype=udt)
