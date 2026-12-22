@@ -4,8 +4,7 @@
 and ``_delete_element`` calls ``prepare_to_remove`` just before the one that removes an element.
 Each bug has one function here, and a test in ``test_suitesparse_bugs.py`` that fails without it.
 Both backends need them, since both use SuiteSparse:GraphBLAS, but the vanilla backend does not
-have the semirings of ``_avoid_dot_product``. 9.3.1 has all of these bugs, and 10.5.3 has all but
-the first.
+have the semirings of ``_avoid_dot_product``. 9.3.1 has all of these bugs.
 
 =====================  =======================================================  ========
 Function               What goes wrong without it                               Fixed in
@@ -20,6 +19,8 @@ _is_empty_result       ``(A @ B).new().reduce_rowwise()`` has entries if B      
                        has none; the same for ``A.kronecker(B)``
 _sort_indices          ``C(M.S) << A.apply(op)`` changes A, or ``A(M.S) <<``    not yet
                        is wrong, if A is a new product such as ``B @ B``
+_sort_indices          ``semiring.ss.min_firstj(A @ B)`` and others like it    10.0.0
+                       are wrong, if A is a new product and B is dense
 _copy_output           ``C(M.S, replace=True) << C.ewise_mult(B)`` corrupts C   not yet
                        if few of its rows have entries
 _turn_mask             ``C(M.S, accum) << A.ewise_mult(B)`` is wrong or        not yet
@@ -72,6 +73,8 @@ def avoid_bugs(output, expr, mask, accum, replace, opts):
         elif mask is accum is None and method in _EWISE and not output._is_scalar:
             _clear_iso_output(output, expr, opts)
     if method in _SUMS:
+        if _IS_BEFORE_10_1 and expr.op.is_positional:
+            _sort_indices(args)
         if expr.op._returns_output_index and any(_is_hypersparse(arg) for arg in args):
             opts = _avoid_dot_product(opts)
     elif method in {"apply", "transpose"}:
@@ -232,11 +235,14 @@ def _is_empty_result(method, args):
 
 
 def _sort_indices(args):
-    """Sort the indices of the inputs of a masked or accumulated apply or transpose.
+    """Sort the indices of the inputs. Products and some imports leave them unsorted.
 
-    Products and some imports leave them unsorted. SuiteSparse:GraphBLAS shares the indices of
+    For a masked or accumulated apply or transpose, SuiteSparse:GraphBLAS shares the indices of
     the input with the result, and then sorts them for the mask or accumulator. Values of the
     input then belong to the wrong indices. Or the update fails with GxB_OUTPUT_IS_READONLY.
+
+    For the smallest or largest index that a product combines, as with ``min_firstj``, it takes
+    the first or last one of each row, which is right only if they are sorted.
     """
     for arg in args:
         if getattr(arg, "ndim", 0) > 0:  # a C scalar of a UDT has no ndim

@@ -508,6 +508,27 @@ def test_fill_after_delete():
         assert w.reduce().new() == 99
 
 
+@pytest.mark.skipif("not suitesparse")
+@pytest.mark.parametrize("opname", ["min_firstj", "min_secondi", "max_firstj", "max_secondi"])
+def test_index_semiring_with_unsorted_input(opname):
+    """The smallest and largest indices are right if the first input is a new product.
+
+    Without the workaround, this test fails in SuiteSparse:GraphBLAS 9.3.1 in non-blocking mode.
+    In blocking mode, the indices of a product are always sorted.
+    """
+    m, n = 50, 100
+    rng = np.random.default_rng(0)
+    X = rng.random((m, n)) < 0.1
+    perm = rng.permutation(n)
+    P = Matrix.from_coo(np.arange(n), perm, 1, nrows=n, ncols=n)
+    A = Matrix.from_dense(X.astype(int), missing_value=0).mxm(P).new()
+    B = Matrix.from_scalar(1, nrows=n, ncols=6)
+    C = A.mxm(B, getattr(semiring.ss, opname)).new()
+    func = min if opname.startswith("min") else max
+    expected = [func(perm[row]) if row.any() else -1 for row in X]
+    assert_array_equal(C.to_dense(fill_value=-1), np.repeat(expected, 6).reshape(m, 6))
+
+
 @pytest.mark.parametrize("n", [1, 100])  # With 100 elements, an object with one entry is sparse
 @pytest.mark.parametrize("dtype", [bool, float])
 def test_delete_from_object_that_becomes_full(n, dtype):
