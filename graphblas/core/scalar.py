@@ -526,8 +526,8 @@ class Scalar(BaseType):
             See GraphBLAS documentation for more details.
 
         In `non-blocking mode <../user_guide/init.html#graphblas-modes>`__,
-        the computations may be delayed and not yet safe to use by multiple threads.
-        Use wait to force completion of the Scalar.
+        the computations may be delayed. Use wait to force completion of the Scalar.
+        Threads may share a Scalar without calling wait first.
 
         Has no effect in `blocking mode <../user_guide/init.html#graphblas-modes>`__.
 
