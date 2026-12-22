@@ -205,8 +205,10 @@ def _may_accum_full(output, expr, mask, replace):
     C is sparse. The result of an expression, such as A.T, can also be full, which is not known
     here. But SuiteSparse:GraphBLAS uses the method with the bug for a result only if the output
     has at least as many entries. For a full result, that is an output with every entry.
+
+    With ``replace``, it uses that method only for an output that has no entries to remove.
     """
-    if mask is None or mask.complement or replace:
+    if mask is None or mask.complement or replace and output._nvals > 0:
         return False
     value = expr.args[0] if expr.method_name == "__setitem__" else None
     return getattr(value, "ndim", 0) > 0 and _is_full(value) or _is_full(output)

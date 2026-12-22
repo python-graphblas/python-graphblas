@@ -164,6 +164,23 @@ def test_full_input_with_mask_and_accum(kind, full_output):
         assert_array_equal(d.to_dense(fill_value=0), expected)
 
 
+@pytest.mark.parametrize("kind", ["S", "V"])
+def test_full_input_into_empty_output(kind):
+    """``C(mask, accum, replace=True) << A`` is right when A is full and C is empty.
+
+    Without the workaround, this test crashes the process in SuiteSparse:GraphBLAS 9.3.1.
+    """
+    n = 100
+    A = Matrix.from_dense(np.arange(n * n).reshape(n, n))
+    M = Matrix.from_coo([0, 0, 2], [1, 5, 3], 1, nrows=n, ncols=n)
+    C = Matrix(int, n, n)
+    C(getattr(M, kind), binary.plus, replace=True) << A
+    assert C.isequal(Matrix.from_coo([0, 0, 2], [1, 5, 3], [1, 5, 203], nrows=n, ncols=n))
+    c = Vector(int, n)
+    c(getattr(M[0, :].new(), kind), binary.plus, replace=True) << A[0, :].new()
+    assert c.isequal(Vector.from_coo([1, 5], [1, 5], size=n))
+
+
 def test_full_udt_mask_with_accum():
     udt = dtypes.register_anonymous(np.dtype([("full_mask", np.int32)]))
     M = Matrix.from_dense(np.ones((1, 3), udt.np_type), dtype=udt)
