@@ -55,7 +55,6 @@ from .utils import (
     check_element_shape,
     class_property,
     get_order,
-    index_or_none,
     ints_to_numpy_buffer,
     maybe_integral,
     normalize_values,
@@ -122,6 +121,12 @@ def _m_union_v(updater, left, right, left_default, right_default, op):
         name="M_temp", mask=updater.kwargs.get("mask"), **updater.opts
     )
     updater << left.ewise_union(temp, op, left_default=left_default, right_default=right_default)
+
+
+def _check_keys(keys, size, size_name):
+    """Raise IndexOutOfBound, naming the key, if a key of ``from_dicts`` is not below ``size``."""
+    if size is not None and keys.size > 0 and (key := keys.max()) >= operator.index(size):
+        raise IndexOutOfBound(f"key {key} is out of range for {size_name}={size}")
 
 
 def _reposition(updater, indices, chunk):
@@ -1781,25 +1786,20 @@ class Matrix(BaseType):
                         f"expected {len(nested_dicts)}, got {ncols}"
                     )
         else:
-            dicts = nested_dicts.values()
-            compressed_rows = np.fromiter(nested_dicts.keys(), np.uint64)
-            if (compressed_rows[1:] < compressed_rows[:-1]).any():
-                # The keys are the hyperlist, which must be sorted
-                perm = np.argsort(compressed_rows)
-                compressed_rows = compressed_rows[perm]
-                dicts = list(dicts)
-                dicts = [dicts[i] for i in perm]
+            # The keys become the list of non-empty rows (or columns), which must be sorted
+            keys = sorted(nested_dicts)
+            dicts = [nested_dicts[key] for key in keys]
             methodname = "from_dcsr" if order == "rowwise" else "from_dcsc"
-            args = (compressed_rows,)
+            args = (np.fromiter(keys, np.uint64),)
         indptr = np.cumsum(np.fromiter(itertools.chain([0], map(len, dicts)), np.uint64))
         col_indices = np.fromiter(itertools.chain.from_iterable(dicts), np.uint64)
-        # A key out of range would make an invalid Matrix: raise as from_coo does, naming it
-        dims = [(index_or_none(nrows), "nrows"), (index_or_none(ncols), "ncols")]
-        outer, inner = dims[:: 1 if order == "rowwise" else -1]
-        checks = [(args[0], outer), (col_indices, inner)] if args else [(col_indices, inner)]
-        for keys, (num, dim) in checks:
-            if num is not None and keys.size > 0 and (key := int(keys.max())) >= num:
-                raise IndexOutOfBound(f"key {key} is out of range for {dim}={num}")
+        # GraphBLAS raises for a key that is out of range, but does not say which one
+        outer, inner = (nrows, "nrows"), (ncols, "ncols")
+        if order == "columnwise":
+            outer, inner = inner, outer
+        if args:
+            _check_keys(*args, *outer)
+        _check_keys(col_indices, *inner)
         iter_values = itertools.chain.from_iterable(v.values() for v in dicts)
         if dtype is None:
             values, dtype = values_to_numpy_buffer(list(iter_values), subarray_after=1)
