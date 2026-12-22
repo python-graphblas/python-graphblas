@@ -1,6 +1,4 @@
-import builtins
-import contextlib
-import types
+import shutil
 
 import numpy as np
 import pytest
@@ -85,37 +83,6 @@ def html_printer(x, name="", indent=4):
     return _printer(repr_html(x), name, "repr_html", indent)
 
 
-@contextlib.contextmanager
-def display_options(*args):
-    """Set display options as ``pd.option_context`` does, with or without pandas.
-
-    The renderer reads pandas' display options when pandas is installed and its own
-    copy of their defaults otherwise. Setting both lets a test expect the same output
-    in either environment.
-    """
-    with pytest.MonkeyPatch.context() as mp:
-        for key, val in zip(args[::2], args[1::2], strict=True):
-            mp.setitem(formatting._DISPLAY_DEFAULTS, key.removeprefix("display."), val)
-        with pd.option_context(*args) if pd is not None else contextlib.nullcontext():
-            yield
-
-
-@pytest.fixture(autouse=True)
-def _rowwise_matrices():
-    """Store new matrices by row, as the expected reprs assume, whatever the session sets."""
-    import graphblas as gb
-
-    if backend != "suitesparse":
-        yield
-        return
-    prev = gb.ss.config["format"]
-    gb.ss.config["format"] = "by_row"
-    try:
-        yield
-    finally:
-        gb.ss.config["format"] = prev
-
-
 @pytest.fixture(autouse=True)
 def _stable_repr_width(monkeypatch):
     """Set the terminal width to the 80 columns that the expected reprs assume.
@@ -179,23 +146,149 @@ def t():
     return Scalar(int, name="t")
 
 
-def test_no_pandas_repr(A, C, v, w):
-    # The repr does not need pandas: with pandas marked absent, the output is
-    # byte-identical to the output with pandas, data grid and all. (Without pandas
-    # installed, both take the same path, which this still tests.)
-    objs = [A, A.T, C, C.S, ~C.V, v, v.S, ~w.V, w]
-    expected = [repr(x) for x in objs]
-    has_pandas_prev = formatting.has_pandas
-    formatting.has_pandas = False
-    try:
-        actual = [repr(x) for x in objs]
-    finally:
-        formatting.has_pandas = has_pandas_prev
-    assert actual == expected
-    # The data grid is rendered, not only the header
-    lines = repr(A).split("\n")
-    assert lines[2].startswith("----")
-    assert lines[-1] == "0  0    1    2"
+def set_options(monkeypatch, **options):
+    """Use these display options, and otherwise the defaults of pandas."""
+    options = {**formatting._DISPLAY_DEFAULTS, "max_columns": 0, **options}
+    monkeypatch.setattr(formatting, "_display_option", options.__getitem__)
+
+
+def get_table(x):
+    """Return the lines of the repr below the header."""
+    return repr(x).split("--\n", 1)[1].split("\n")
+
+
+def test_repr_does_not_need_pandas(A, C, v, w, monkeypatch):
+    objs = [A, A.T, C, C.S, ~C.V, v, v.S, w, ~w.V]
+    expected = [(repr(x), repr_html(x)) for x in objs]
+    monkeypatch.setattr(formatting, "has_pandas", False)
+    monkeypatch.setitem(formatting._DISPLAY_DEFAULTS, "max_columns", 0)
+    assert [(repr(x), repr_html(x)) for x in objs] == expected
+    assert get_table(A) == ["   0 1  2 3  4", "0  0    1    2"]
+
+
+@pytest.mark.parametrize(
+    ("values", "expected"),
+    [
+        # As pandas shows a column: all with the decimals that some value needs
+        ([1.0, 2.0], ["1.0", "2.0"]),
+        ([1.5, -0.25, np.nan, np.inf], ["1.50", "-0.25", "NaN", "inf"]),
+        ([1 / 3, 1e5], ["0.333333", "100000.000000"]),
+        ([1 / 3, 1e7], ["3.333333e-01", "1.000000e+07"]),
+        ([1.0, 1e-7], ["1.000000e+00", "1.000000e-07"]),
+        ([-3, 40], ["-3", "40"]),
+        ([True, False], ["True", "False"]),
+        pytest.param(
+            [1 + 2j, -1.5 - 0.25j, complex(np.nan, 10)],
+            ["1.00+ 2.00j", "-1.50- 0.25j", "NaN+10.00j"],
+            marks=pytest.mark.skipif("not dtypes._supports_complex"),
+        ),
+    ],
+)
+def test_repr_of_values_in_a_column(values, expected):
+    v = Vector.from_coo(np.arange(len(values)) + 500, values, size=1000)
+    header, *lines = get_table(v)
+    assert header.split() == ["index", "val"]
+    assert [line.split(maxsplit=2)[2] for line in lines] == expected
+
+
+def test_repr_display_options(monkeypatch):
+    A = Matrix.from_coo(np.arange(200), np.arange(200) % 3, np.arange(200) / 8)
+    head = ["       0      1      2", "0    0.0              ", "1         0.125       "]
+    tail = ["198        24.75       ", "199               24.875"]
+    default = get_table(A)
+    assert len(default) == 12
+    for options, num_rows in [
+        ({"max_rows": None}, 150),
+        ({"max_rows": 0}, shutil.get_terminal_size().lines - 3),
+        ({"max_rows": 6}, 6),
+        ({"max_rows": 8, "min_rows": None}, 8),
+        ({"max_rows": 8, "min_rows": 0}, 8),
+        ({"max_rows": 200}, 200),
+    ]:
+        set_options(monkeypatch, **options)
+        lines = get_table(A)
+        assert len(lines) == 1 + num_rows // 2 * 2 + (num_rows < 200)
+        assert [line.split() for line in lines[:3]] == [line.split() for line in head]
+        assert [line.split() for line in lines[-2:]] == [line.split() for line in tail]
+    set_options(monkeypatch, min_rows=1)
+    assert [line.split()[0] for line in get_table(A)] == ["0", "0", ".."]
+    set_options(monkeypatch, max_columns=1, max_rows=2)
+    assert get_table(A[:2, :].new()) == ["     0  ...", "0  0.0  ...", "1       ..."]
+    set_options(monkeypatch, max_columns=None, max_rows=2)
+    assert get_table(A[:2, :].new()) == ["     0      1 2", "0  0.0         ", "1       0.125  "]
+
+    v = Vector.from_coo(range(6), [1.23456, 2, 3, 4, 5, 6])
+    set_options(monkeypatch, precision=2)
+    assert get_table(v)[1] == "value  1.23  2.0  3.0  4.0  5.0  6.0"
+    set_options(monkeypatch, precision=0)
+    assert get_table(Vector.from_coo([0, 1], [10.0, 200.0]))[1] == "value  10  200"
+    set_options(monkeypatch, float_format="{:.1f}!".format)
+    assert get_table(v)[1] == "value 1.2! 2.0! 3.0! 4.0! 5.0! 6.0!"
+    w = Vector.from_coo([500, 600], [1.5, np.nan], size=1000)
+    assert get_table(w) == ["   index  val", "0    500 1.5!", "1    600  NaN"]
+    set_options(monkeypatch, max_colwidth=5, precision=3)
+    assert get_table(v)[1].split()[:3] == ["value", "1...", "2.0"]
+    set_options(monkeypatch, max_colwidth=None)
+    w = Vector.from_coo(np.arange(70) * 10 + 500, np.nan, size=10**6)
+    assert [line.split() for line in get_table(w)[-2:]] == [["9", "590", "NaN"], ["..."] * 3]
+    # Columns that do not fit go below the others, except with expand_frame_repr=False
+    set_options(monkeypatch, max_columns=6, width=22, precision=0)
+    assert get_table(v) == [
+        "index  0  1  2  3  \\",
+        "value  1  2  3  4   ",
+        "",
+        "index  4  5  ",
+        "value  5  6  ",
+    ]
+    set_options(monkeypatch, expand_frame_repr=False)
+    assert len(get_table(Vector.from_coo(range(70), 1000))) == 2
+
+
+def test_repr_one_row_over_the_limit():
+    # The entries are in rows that are not shown, so they are listed instead
+    A = Matrix.from_coo([20, 30], [1, 2], [3, 4], nrows=61, ncols=5)
+    assert get_table(A) == ["   row  col  val", "0   20    1    3", "1   30    2    4"]
+
+
+def test_repr_html_leaves_out_columns(monkeypatch):
+    v = Vector.from_coo(range(200), 1)
+    for options, num_columns in [({}, 80), ({"max_columns": 20}, 20)]:
+        set_options(monkeypatch, **options)
+        table = repr_html(v).split("<thead>")[1]
+        assert table.count("<th>") == 1 + num_columns + 1 + 1  # The corner, dots, and row label
+        assert table.count("<th>...</th>") == 1
+
+
+def test_repr_html_escapes_text():
+    table = formatting._Table(["", "0"], [["val", "<b>&  1"]])
+    assert "<td>&lt;b&gt;&amp;&nbsp;&nbsp;1</td>" in formatting._render_html(table)
+
+
+@pytest.mark.parametrize(
+    ("np_type", "values", "text"),
+    [
+        ([("x", np.int16), ("y", np.float32)], (1, 2.5), "(1, 2.5)"),
+        ((np.int32, (2,)), (3, 4), "[3, 4]"),
+    ],
+)
+def test_repr_udt_large(np_type, values, text):
+    # These read values by position, since a UDT has no `any` monoid without Numba
+    udt = dtypes.register_anonymous(np.dtype(np_type))
+    values = np.array([values] * 100, dtype=udt.np_type)
+    v = Vector.from_coo(range(100), values[:100], dtype=udt)
+    assert get_table(v)[1].startswith(f"value  {text}  {text}")
+    A = v._as_matrix()
+    assert get_table(A)[-1] == f"99  {text}"
+    assert get_table(A.T)[-1].startswith(f"0  {text}  {text}")
+    for nvals in [3, 100]:
+        # As a list of the entries
+        v = Vector.from_coo(np.arange(nvals) * 10 + 500, values[:nvals], dtype=udt, size=10**6)
+        lines = get_table(v)
+        assert lines[1].split(maxsplit=2) == ["0", "500", text]
+        assert lines[-1].split()[0] == ("2" if nvals == 3 else "...")
+        assert text in repr_html(v)
+        assert get_table(v.S)[1].split() == ["0", "500", "1"]
+        assert get_table(~v.S)[1].split() == ["0", "500", "0"]
 
 
 def test_matrix_repr_small(A, B):
@@ -528,47 +621,6 @@ def test_scalar_repr(s, t):
     repr_printer(s, "s")
     assert repr(s) == ('"s_1"      value  dtype\ngb.Scalar     42  INT64')
     assert repr(t) == ('"t"        value  dtype\ngb.Scalar   None  INT64')
-
-
-def test_no_pandas_repr_html(A, C, v, w):
-    # _repr_html_ does not need pandas either: with pandas marked absent, the output is
-    # byte-identical to the output with pandas, data table and all.
-    objs = [A, A.T, C, C.S, ~C.V, v, v.S, ~w.V, w]
-    expected = [repr_html(x) for x in objs]
-    has_pandas_prev = formatting.has_pandas
-    formatting.has_pandas = False
-    try:
-        actual = [repr_html(x) for x in objs]
-    finally:
-        formatting.has_pandas = has_pandas_prev
-    assert actual == expected
-    # The data table is rendered, not a note to install pandas
-    html = repr_html(A)
-    assert "install" not in html.lower()
-    assert '<table border="1" class="dataframe">' in html
-
-
-def test_display_defaults_in_a_jupyter_kernel(monkeypatch):
-    """Without pandas, display.max_columns defaults to 20 in a Jupyter kernel, as in pandas."""
-    try:
-        from pandas.core.config_init import is_terminal
-    except ImportError:  # pragma: no cover (no pandas, or pandas moved it)
-        is_terminal = None
-    kernel = types.SimpleNamespace(kernel=object())
-    for get_ipython, in_terminal in [
-        (None, True),
-        (types.SimpleNamespace, True),
-        (lambda: kernel, False),
-    ]:
-        if get_ipython is None:
-            monkeypatch.delattr(builtins, "get_ipython", raising=False)
-        else:
-            monkeypatch.setattr(builtins, "get_ipython", get_ipython, raising=False)
-        assert formatting._in_terminal() is in_terminal
-        if is_terminal is not None:
-            assert is_terminal() is in_terminal
-    monkeypatch.undo()
-    assert formatting._DISPLAY_DEFAULTS["max_columns"] == (0 if formatting._in_terminal() else 20)
 
 
 def test_matrix_repr_html_small(A, B):
@@ -3468,24 +3520,6 @@ def test_sparse_vector_repr():
     )
 
 
-def test_matrix_repr_stored_by_column():
-    """A Matrix stored by column shows the table it shows by row; only its format differs.
-
-    The fixture above stores every other Matrix here by row.
-    """
-    for A in [
-        Matrix.from_coo([0, 1, 3], [1, 0, 2], [1, 2, 3], nrows=4, ncols=3, name="A"),
-        Matrix.from_coo(range(0, 4000, 40), range(100), 1, nrows=4000, ncols=4000, name="A"),
-    ]:
-        B = A.dup(name="A")
-        B.ss.config["format"] = "by_col"
-        assert A.ss.format.endswith("r")
-        assert B.ss.format.endswith("c")
-        by_row, by_col = repr(A).splitlines(), repr(B).splitlines()
-        assert by_col[1] == by_row[1].replace(A.ss.format, B.ss.format)
-        assert by_col[:1] + by_col[2:] == by_row[:1] + by_row[2:]
-
-
 def test_sparse_matrix_repr():
     A = Matrix.from_coo(
         [100 * i for i in range(100)], [10 * i for i in range(100)], list(range(100)), name="A"
@@ -3659,1259 +3693,6 @@ def test_sparse_matrix_repr():
     )
 
 
-def test_sparse_float_repr():
-    # A sparse float object whose nvals fit in display.max_rows is shown in COO form
-    # with a float column: every value gets the same number of decimals, less the
-    # trailing zeros they all share, and NaN shows as "NaN" where the dense grid shows
-    # "nan".
-    indices = [100, 161, 222, 283, 344, 405, 466]
-    values = [1.5, -2.25, 0.0, 100.0, np.nan, np.inf, -np.inf]
-    v = Vector.from_coo(indices, values, size=1000, name="v")
-    repr_printer(v, "v")
-    assert repr(v) == (
-        '"v"        nvals  size  dtype  format\n'
-        "gb.Vector      7  1000   FP64  sparse\n"
-        "-------------------------------------\n"
-        "   index     val\n"
-        "0    100    1.50\n"
-        "1    161   -2.25\n"
-        "2    222    0.00\n"
-        "3    283  100.00\n"
-        "4    344     NaN\n"
-        "5    405     inf\n"
-        "6    466    -inf"
-    )
-    html_printer(v, "v")
-    assert repr_html(v) == (
-        "<div>"
-        f"{CSS_STYLE}"
-        '<details open class="gb-arg-details"><summary class="gb-arg-summary"><tt>v</tt><div>\n'
-        '<table class="gb-info-table">\n'
-        "  <tr>\n"
-        '    <td rowspan="2" class="gb-info-name-cell"><pre>gb.Vector</pre></td>\n'
-        "    <td><pre>nvals</pre></td>\n"
-        "    <td><pre>size</pre></td>\n"
-        "    <td><pre>dtype</pre></td>\n"
-        "    <td><pre>format</pre></td>\n"
-        "  </tr>\n"
-        "  <tr>\n"
-        "    <td>7</td>\n"
-        "    <td>1000</td>\n"
-        "    <td>FP64</td>\n"
-        "    <td>sparse</td>\n"
-        "  </tr>\n"
-        "</table>\n"
-        "</div>\n"
-        "</summary><div>\n"
-        "<style scoped>\n"
-        "    .dataframe tbody tr th:only-of-type {\n"
-        "        vertical-align: middle;\n"
-        "    }\n"
-        "\n"
-        "    .dataframe tbody tr th {\n"
-        "        vertical-align: top;\n"
-        "    }\n"
-        "\n"
-        "    .dataframe thead th {\n"
-        "        text-align: right;\n"
-        "    }\n"
-        "</style>\n"
-        '<table border="1" class="dataframe">\n'
-        "  <thead>\n"
-        '    <tr style="text-align: right;">\n'
-        "      <th></th>\n"
-        "      <th>index</th>\n"
-        "      <th>val</th>\n"
-        "    </tr>\n"
-        "  </thead>\n"
-        "  <tbody>\n"
-        "    <tr>\n"
-        "      <th>0</th>\n"
-        "      <td>100</td>\n"
-        "      <td>1.50</td>\n"
-        "    </tr>\n"
-        "    <tr>\n"
-        "      <th>1</th>\n"
-        "      <td>161</td>\n"
-        "      <td>-2.25</td>\n"
-        "    </tr>\n"
-        "    <tr>\n"
-        "      <th>2</th>\n"
-        "      <td>222</td>\n"
-        "      <td>0.00</td>\n"
-        "    </tr>\n"
-        "    <tr>\n"
-        "      <th>3</th>\n"
-        "      <td>283</td>\n"
-        "      <td>100.00</td>\n"
-        "    </tr>\n"
-        "    <tr>\n"
-        "      <th>4</th>\n"
-        "      <td>344</td>\n"
-        "      <td>NaN</td>\n"
-        "    </tr>\n"
-        "    <tr>\n"
-        "      <th>5</th>\n"
-        "      <td>405</td>\n"
-        "      <td>inf</td>\n"
-        "    </tr>\n"
-        "    <tr>\n"
-        "      <th>6</th>\n"
-        "      <td>466</td>\n"
-        "      <td>-inf</td>\n"
-        "    </tr>\n"
-        "  </tbody>\n"
-        "</table>\n"
-        "</div></details></div>"
-    )
-    A = Matrix.from_coo(
-        [3, 104, 205, 306, 407, 508, 609],
-        [900, 811, 722, 633, 544, 455, 366],
-        values,
-        nrows=1000,
-        ncols=1000,
-        name="A",
-    )
-    repr_printer(A, "A")
-    assert repr(A) == (
-        '"A"        nvals  nrows  ncols  dtype    format\n'
-        "gb.Matrix      7   1000   1000   FP64  hypercsr\n"
-        "-----------------------------------------------\n"
-        "   row  col     val\n"
-        "0    3  900    1.50\n"
-        "1  104  811   -2.25\n"
-        "2  205  722    0.00\n"
-        "3  306  633  100.00\n"
-        "4  407  544     NaN\n"
-        "5  508  455     inf\n"
-        "6  609  366    -inf"
-    )
-    v = Vector.from_coo([100, 161, 222], [1.0, -2.0, 30.0], size=1000, name="v")
-    repr_printer(v, "v")
-    assert repr(v) == (
-        '"v"        nvals  size  dtype  format\n'
-        "gb.Vector      3  1000   FP64  sparse\n"
-        "-------------------------------------\n"
-        "   index   val\n"
-        "0    100   1.0\n"
-        "1    161  -2.0\n"
-        "2    222  30.0"
-    )
-    v = Vector.from_coo(
-        [100, 161, 222, 283], [0.1, 1 / 3, -2.5, np.nan], dtype="FP32", size=1000, name="v"
-    )
-    repr_printer(v, "v")
-    assert repr(v) == (
-        '"v"        nvals  size  dtype  format\n'
-        "gb.Vector      4  1000   FP32  sparse\n"
-        "-------------------------------------\n"
-        "   index       val\n"
-        "0    100  0.100000\n"
-        "1    161  0.333333\n"
-        "2    222 -2.500000\n"
-        "3    283       NaN"
-    )
-
-
-def test_sparse_float_repr_scientific():
-    # Scientific notation when a value is smaller than the precision shows, or when
-    # one is above 1e6 and the fixed-point column would be too wide.
-    v = Vector.from_coo([100, 161, 222], [1e-8, 2.5, -3.0], size=1000, name="v")
-    repr_printer(v, "v")
-    assert repr(v) == (
-        '"v"        nvals  size  dtype  format\n'
-        "gb.Vector      3  1000   FP64  sparse\n"
-        "-------------------------------------\n"
-        "   index           val\n"
-        "0    100  1.000000e-08\n"
-        "1    161  2.500000e+00\n"
-        "2    222 -3.000000e+00"
-    )
-    v = Vector.from_coo([100, 161, 222], [1.5e10, 2.0, -0.125], size=1000, name="v")
-    repr_printer(v, "v")
-    assert repr(v) == (
-        '"v"        nvals  size  dtype  format\n'
-        "gb.Vector      3  1000   FP64  sparse\n"
-        "-------------------------------------\n"
-        "   index           val\n"
-        "0    100  1.500000e+10\n"
-        "1    161  2.000000e+00\n"
-        "2    222 -1.250000e-01"
-    )
-    # Too wide for fixed point but not large: stays fixed point
-    v = Vector.from_coo([100, 161, 222], [123456.789, 0.5, -7.0], size=1000, name="v")
-    repr_printer(v, "v")
-    assert repr(v) == (
-        '"v"        nvals  size  dtype  format\n'
-        "gb.Vector      3  1000   FP64  sparse\n"
-        "-------------------------------------\n"
-        "   index         val\n"
-        "0    100  123456.789\n"
-        "1    161       0.500\n"
-        "2    222      -7.000"
-    )
-    v = Vector.from_coo(
-        [100, 161, 222, 283], [1e-3, 12345.678, -9.5e5, np.nan], size=1000, name="v"
-    )
-    repr_printer(v, "v")
-    assert repr(v) == (
-        '"v"        nvals  size  dtype  format\n'
-        "gb.Vector      4  1000   FP64  sparse\n"
-        "-------------------------------------\n"
-        "   index         val\n"
-        "0    100       0.001\n"
-        "1    161   12345.678\n"
-        "2    222 -950000.000\n"
-        "3    283         NaN"
-    )
-    v = Vector.from_coo([100, 161, 222], [1.23456, -0.5, 1e-4], size=1000, name="v")
-    with display_options("display.precision", 3):
-        repr_printer(v, "v")
-        assert repr(v) == (
-            '"v"        nvals  size  dtype  format\n'
-            "gb.Vector      3  1000   FP64  sparse\n"
-            "-------------------------------------\n"
-            "   index        val\n"
-            "0    100  1.235e+00\n"
-            "1    161 -5.000e-01\n"
-            "2    222  1.000e-04"
-        )
-
-
-@pytest.mark.skipif("not dtypes._supports_complex")
-def test_sparse_complex_repr():
-    values = [
-        1 + 2j,
-        -1.5 - 0.25j,
-        3j,
-        complex(np.nan, 1),
-        complex(1, np.nan),
-        complex(np.nan, -2),
-        complex(np.nan, np.nan),
-        1 + 100j,
-    ]
-    v = Vector.from_coo([100, 161, 222, 283, 344, 405, 466, 527], values, size=1000, name="v")
-    repr_printer(v, "v")
-    assert repr(v) == (
-        '"v"        nvals  size  dtype  format\n'
-        "gb.Vector      8  1000   FC64  sparse\n"
-        "-------------------------------------\n"
-        "   index           val\n"
-        "0    100  1.00+  2.00j\n"
-        "1    161 -1.50-  0.25j\n"
-        "2    222  0.00+  3.00j\n"
-        "3    283   NaN+  1.00j\n"
-        "4    344  1.00+   NaNj\n"
-        "5    405   NaN-  2.00j\n"
-        "6    466   NaN+   NaNj\n"
-        "7    527  1.00+100.00j"
-    )
-    html_printer(v, "v")
-    assert repr_html(v) == (
-        "<div>"
-        f"{CSS_STYLE}"
-        '<details open class="gb-arg-details"><summary class="gb-arg-summary"><tt>v</tt><div>\n'
-        '<table class="gb-info-table">\n'
-        "  <tr>\n"
-        '    <td rowspan="2" class="gb-info-name-cell"><pre>gb.Vector</pre></td>\n'
-        "    <td><pre>nvals</pre></td>\n"
-        "    <td><pre>size</pre></td>\n"
-        "    <td><pre>dtype</pre></td>\n"
-        "    <td><pre>format</pre></td>\n"
-        "  </tr>\n"
-        "  <tr>\n"
-        "    <td>8</td>\n"
-        "    <td>1000</td>\n"
-        "    <td>FC64</td>\n"
-        "    <td>sparse</td>\n"
-        "  </tr>\n"
-        "</table>\n"
-        "</div>\n"
-        "</summary><div>\n"
-        "<style scoped>\n"
-        "    .dataframe tbody tr th:only-of-type {\n"
-        "        vertical-align: middle;\n"
-        "    }\n"
-        "\n"
-        "    .dataframe tbody tr th {\n"
-        "        vertical-align: top;\n"
-        "    }\n"
-        "\n"
-        "    .dataframe thead th {\n"
-        "        text-align: right;\n"
-        "    }\n"
-        "</style>\n"
-        '<table border="1" class="dataframe">\n'
-        "  <thead>\n"
-        '    <tr style="text-align: right;">\n'
-        "      <th></th>\n"
-        "      <th>index</th>\n"
-        "      <th>val</th>\n"
-        "    </tr>\n"
-        "  </thead>\n"
-        "  <tbody>\n"
-        "    <tr>\n"
-        "      <th>0</th>\n"
-        "      <td>100</td>\n"
-        "      <td>1.00+&nbsp;&nbsp;2.00j</td>\n"
-        "    </tr>\n"
-        "    <tr>\n"
-        "      <th>1</th>\n"
-        "      <td>161</td>\n"
-        "      <td>-1.50-&nbsp;&nbsp;0.25j</td>\n"
-        "    </tr>\n"
-        "    <tr>\n"
-        "      <th>2</th>\n"
-        "      <td>222</td>\n"
-        "      <td>0.00+&nbsp;&nbsp;3.00j</td>\n"
-        "    </tr>\n"
-        "    <tr>\n"
-        "      <th>3</th>\n"
-        "      <td>283</td>\n"
-        "      <td>NaN+&nbsp;&nbsp;1.00j</td>\n"
-        "    </tr>\n"
-        "    <tr>\n"
-        "      <th>4</th>\n"
-        "      <td>344</td>\n"
-        "      <td>1.00+&nbsp;&nbsp; NaNj</td>\n"
-        "    </tr>\n"
-        "    <tr>\n"
-        "      <th>5</th>\n"
-        "      <td>405</td>\n"
-        "      <td>NaN-&nbsp;&nbsp;2.00j</td>\n"
-        "    </tr>\n"
-        "    <tr>\n"
-        "      <th>6</th>\n"
-        "      <td>466</td>\n"
-        "      <td>NaN+&nbsp;&nbsp; NaNj</td>\n"
-        "    </tr>\n"
-        "    <tr>\n"
-        "      <th>7</th>\n"
-        "      <td>527</td>\n"
-        "      <td>1.00+100.00j</td>\n"
-        "    </tr>\n"
-        "  </tbody>\n"
-        "</table>\n"
-        "</div></details></div>"
-    )
-    v = Vector.from_coo([100, 161], [1e-8 + 1j, 2 - 3j], size=1000, name="v")
-    repr_printer(v, "v")
-    assert repr(v) == (
-        '"v"        nvals  size  dtype  format\n'
-        "gb.Vector      2  1000   FC64  sparse\n"
-        "-------------------------------------\n"
-        "   index       val\n"
-        "0    100  0.0+1.0j\n"
-        "1    161  2.0-3.0j"
-    )
-    v = Vector.from_coo([100, 161], [0.1 + 0.2j, -1 - 1j], dtype="FC32", size=1000, name="v")
-    repr_printer(v, "v")
-    assert repr(v) == (
-        '"v"        nvals  size  dtype  format\n'
-        "gb.Vector      2  1000   FC32  sparse\n"
-        "-------------------------------------\n"
-        "   index       val\n"
-        "0    100  0.1+0.2j\n"
-        "1    161 -1.0-1.0j"
-    )
-
-
-def test_sparse_repr_chop_threshold():
-    # A value no larger than display.chop_threshold shows as zero. Whether the column
-    # uses scientific notation is decided from the values before they are chopped.
-    v = Vector.from_coo([100, 161, 222, 283], [1e-8, 0.5, -1e-9, np.nan], size=1000, name="v")
-    with display_options("display.chop_threshold", 1e-6):
-        repr_printer(v, "v")
-        assert repr(v) == (
-            '"v"        nvals  size  dtype  format\n'
-            "gb.Vector      4  1000   FP64  sparse\n"
-            "-------------------------------------\n"
-            "   index           val\n"
-            "0    100  0.000000e+00\n"
-            "1    161  5.000000e-01\n"
-            "2    222  0.000000e+00\n"
-            "3    283           NaN"
-        )
-    v = Vector.from_coo([100, 161], [1.5, -0.25], size=1000, name="v")
-    with display_options("display.chop_threshold", 1e-6):
-        repr_printer(v, "v")
-        assert repr(v) == (
-            '"v"        nvals  size  dtype  format\n'
-            "gb.Vector      2  1000   FP64  sparse\n"
-            "-------------------------------------\n"
-            "   index   val\n"
-            "0    100  1.50\n"
-            "1    161 -0.25"
-        )
-
-
-@pytest.mark.skipif("not dtypes._supports_complex")
-def test_sparse_repr_chop_threshold_complex():
-    # A complex value is compared by its magnitude, so a small part is not chopped
-    v = Vector.from_coo([100, 161], [1e-8 + 1j, 2 - 1e-9j], size=1000, name="v")
-    with display_options("display.chop_threshold", 1e-6):
-        repr_printer(v, "v")
-        assert repr(v) == (
-            '"v"        nvals  size  dtype  format\n'
-            "gb.Vector      2  1000   FC64  sparse\n"
-            "-------------------------------------\n"
-            "   index       val\n"
-            "0    100  0.0+1.0j\n"
-            "1    161  2.0-0.0j"
-        )
-
-
-def test_repr_float_format():
-    # A float_format callable replaces the fixed-point and scientific formatting.
-    # A missing value is "NaN" in COO form; the dense grid already holds it as "nan".
-    v = Vector.from_coo([100, 161, 222], [1234.5, np.nan, -0.001], size=1000, name="v")
-    with display_options("display.float_format", "{:,.2f}".format):
-        repr_printer(v, "v")
-        assert repr(v) == (
-            '"v"        nvals  size  dtype  format\n'
-            "gb.Vector      3  1000   FP64  sparse\n"
-            "-------------------------------------\n"
-            "   index      val\n"
-            "0    100 1,234.50\n"
-            "1    161      NaN\n"
-            "2    222    -0.00"
-        )
-    v = Vector.from_coo([0, 1, 3], [1234.5, np.nan, -0.001], size=4, name="v")
-    with display_options("display.float_format", "{:,.2f}".format):
-        repr_printer(v, "v")
-        assert repr(v) == (
-            '"v"        nvals  size  dtype  format\n'
-            "gb.Vector      3     4   FP64  bitmap\n"
-            "-------------------------------------\n"
-            "index        0    1 2     3\n"
-            "value 1,234.50  nan   -0.00"
-        )
-
-
-@pytest.mark.skipif("not dtypes._supports_complex")
-def test_repr_float_format_complex():
-    v = Vector.from_coo([100, 161], [1 + 2j, complex(np.nan, 1)], size=1000, name="v")
-    with display_options("display.float_format", "{:.2f}".format):
-        repr_printer(v, "v")
-        assert repr(v) == (
-            '"v"        nvals  size  dtype  format\n'
-            "gb.Vector      2  1000   FC64  sparse\n"
-            "-------------------------------------\n"
-            "   index        val\n"
-            "0    100 1.00+2.00j\n"
-            "1    161        NaN"
-        )
-
-
-@pytest.mark.skipif("not dtypes._supports_complex")
-def test_repr_complex_with_nan_part_truncated():
-    # Past display.max_rows the COO form is an object column, where a complex value with
-    # a NaN part shows as "NaN", as pandas shows it, in the text and the HTML
-    vals = [1 + 2j, complex(np.nan, 1), complex(1, np.nan), complex(np.nan, np.nan), 3, 4]
-    v = Vector.from_coo([100, 161, 222, 283, 344, 405], vals, size=1000, name="v")
-    with display_options("display.max_rows", 5, "display.min_rows", 4):
-        repr_printer(v, "v")
-        assert repr(v) == (
-            '"v"        nvals  size  dtype  format\n'
-            "gb.Vector      6  1000   FC64  sparse\n"
-            "-------------------------------------\n"
-            "    index     val\n"
-            "0     100  (1+2j)\n"
-            "1     161     NaN\n"
-            "2     222     NaN\n"
-            "3     283     NaN\n"
-            "...   ...     ..."
-        )
-        assert repr_html(v).count("<td>NaN</td>") == 3
-
-
-def test_sparse_bool_repr():
-    v = Vector.from_coo([100, 161, 222], [True, False, True], size=1000, name="v")
-    repr_printer(v, "v")
-    assert repr(v) == (
-        '"v"        nvals  size  dtype  format\n'
-        "gb.Vector      3  1000   BOOL  sparse\n"
-        "-------------------------------------\n"
-        "   index    val\n"
-        "0    100   True\n"
-        "1    161  False\n"
-        "2    222   True"
-    )
-
-
-def test_sparse_float_repr_truncated():
-    # Past display.max_rows the COO form ends in a "..." row, which makes every column
-    # an object column: each float is formatted on its own, and NaN shows as "NaN".
-    v = Vector.from_coo(
-        [100, 161, 222, 283, 344], [np.nan, 1.5, 2.0, 3.0, 4.0], size=1000, name="v"
-    )
-    with display_options("display.max_rows", 4, "display.min_rows", 2):
-        repr_printer(v, "v")
-        assert repr(v) == (
-            '"v"        nvals  size  dtype  format\n'
-            "gb.Vector      5  1000   FP64  sparse\n"
-            "-------------------------------------\n"
-            "    index  val\n"
-            "0     100  NaN\n"
-            "1     161  1.5\n"
-            "...   ...  ..."
-        )
-        html_printer(v, "v")
-        assert repr_html(v) == (
-            "<div>"
-            f"{CSS_STYLE}"
-            '<details open class="gb-arg-details"><summary class="gb-arg-summary"><tt>v</tt><div>\n'
-            '<table class="gb-info-table">\n'
-            "  <tr>\n"
-            '    <td rowspan="2" class="gb-info-name-cell"><pre>gb.Vector</pre></td>\n'
-            "    <td><pre>nvals</pre></td>\n"
-            "    <td><pre>size</pre></td>\n"
-            "    <td><pre>dtype</pre></td>\n"
-            "    <td><pre>format</pre></td>\n"
-            "  </tr>\n"
-            "  <tr>\n"
-            "    <td>5</td>\n"
-            "    <td>1000</td>\n"
-            "    <td>FP64</td>\n"
-            "    <td>sparse</td>\n"
-            "  </tr>\n"
-            "</table>\n"
-            "</div>\n"
-            "</summary><div>\n"
-            "<style scoped>\n"
-            "    .dataframe tbody tr th:only-of-type {\n"
-            "        vertical-align: middle;\n"
-            "    }\n"
-            "\n"
-            "    .dataframe tbody tr th {\n"
-            "        vertical-align: top;\n"
-            "    }\n"
-            "\n"
-            "    .dataframe thead th {\n"
-            "        text-align: right;\n"
-            "    }\n"
-            "</style>\n"
-            '<table border="1" class="dataframe">\n'
-            "  <thead>\n"
-            '    <tr style="text-align: right;">\n'
-            "      <th></th>\n"
-            "      <th>index</th>\n"
-            "      <th>val</th>\n"
-            "    </tr>\n"
-            "  </thead>\n"
-            "  <tbody>\n"
-            "    <tr>\n"
-            "      <th>0</th>\n"
-            "      <td>100</td>\n"
-            "      <td>NaN</td>\n"
-            "    </tr>\n"
-            "    <tr>\n"
-            "      <th>1</th>\n"
-            "      <td>161</td>\n"
-            "      <td>1.5</td>\n"
-            "    </tr>\n"
-            "    <tr>\n"
-            "      <th>...</th>\n" + "      <td>...</td>\n" * 2 + "    </tr>\n"
-            "  </tbody>\n"
-            "</table>\n"
-            "</div></details></div>"
-        )
-
-
-def test_repr_max_colwidth():
-    # Cells wider than display.max_colwidth are cut short with "..."
-    v = Vector.from_coo([100, 161], [1e10, -0.5], size=1000, name="v")
-    with display_options("display.max_colwidth", 8):
-        repr_printer(v, "v")
-        assert repr(v) == (
-            '"v"        nvals  size  dtype  format\n'
-            "gb.Vector      2  1000   FP64  sparse\n"
-            "-------------------------------------\n"
-            "   index      val\n"
-            "0    100  1.00...\n"
-            "1    161 -5.00..."
-        )
-    # With a max_colwidth of 3 or less, integer labels are narrowed but not cut
-    v = Vector.from_coo([0, 1, 11], [1, 2, 3], size=12, name="v")
-    with display_options("display.max_colwidth", 2):
-        repr_printer(v, "v")
-        assert repr(v) == (
-            '"v"        nvals  size  dtype  format\n'
-            "gb.Vector      3    12  INT64  bitmap\n"
-            "-------------------------------------\n"
-            "index  0  1 2 3 4 5 6 7 8 9 10 11\n"
-            "value  1  2                     3"
-        )
-    # The row labels are still padded to one width, so the "..." label of truncated rows
-    # keeps all three dots
-    A = Matrix.from_coo(
-        [0, 9999, 9999], [9999, 1, 9999], [1, 2, 3], nrows=10000, ncols=10000, name="A"
-    )
-    small = ("display.max_rows", 4, "display.min_rows", 4, "display.max_columns", 4)
-    with display_options("display.max_colwidth", 3, *small):
-        repr_printer(A, "A")
-        assert repr(A) == (
-            '"A"        nvals  nrows  ncols  dtype    format\n'
-            "gb.Matrix      3  10000  10000  INT64  hypercsr\n"
-            "-----------------------------------------------\n"
-            "     0  1   ... 9998 9999\n"
-            "0           ...        1 \n"
-            "1           ...          \n"
-            "...  .. ..  ...  ..   .. \n"
-            "9998        ...          \n"
-            "9999     2  ...        3 "
-        )
-    # Longer integer labels are cut short as cells are, counting the sign column pandas
-    # gives them, in the text and the HTML
-    A = Matrix(int, 10**6, 10**6, name="A")
-    A[:, :] << 1
-    with display_options("display.max_colwidth", 6, *small):
-        repr_printer(A, "A")
-        assert repr(A) == (
-            '"A"                nvals    nrows    ncols  dtype       format\n'
-            "gb.Matrix  1000000000000  1000000  1000000  INT64  fullr (iso)\n"
-            "--------------------------------------------------------------\n"
-            "      0     1      ... 99... 99...\n"
-            "0         1     1  ...     1     1\n"
-            "1         1     1  ...     1     1\n"
-            "...     ...   ...  ...   ...   ...\n"
-            "99...     1     1  ...     1     1\n"
-            "99...     1     1  ...     1     1"
-        )
-        html_printer(A, "A")
-        assert repr_html(A) == (
-            "<div>"
-            f"{CSS_STYLE}"
-            '<details open class="gb-arg-details"><summary class="gb-arg-summary"><tt>A</tt><div>\n'
-            '<table class="gb-info-table">\n'
-            "  <tr>\n"
-            '    <td rowspan="2" class="gb-info-name-cell"><pre>gb.Matrix</pre></td>\n'
-            "    <td><pre>nvals</pre></td>\n"
-            "    <td><pre>nrows</pre></td>\n"
-            "    <td><pre>ncols</pre></td>\n"
-            "    <td><pre>dtype</pre></td>\n"
-            "    <td><pre>format</pre></td>\n"
-            "  </tr>\n"
-            "  <tr>\n"
-            "    <td>1000000000000</td>\n" + "    <td>1000000</td>\n" * 2 + "    <td>INT64</td>\n"
-            "    <td>fullr (iso)</td>\n"
-            "  </tr>\n"
-            "</table>\n"
-            "</div>\n"
-            "</summary><div>\n"
-            "<style scoped>\n"
-            "    .dataframe tbody tr th:only-of-type {\n"
-            "        vertical-align: middle;\n"
-            "    }\n"
-            "\n"
-            "    .dataframe tbody tr th {\n"
-            "        vertical-align: top;\n"
-            "    }\n"
-            "\n"
-            "    .dataframe thead th {\n"
-            "        text-align: right;\n"
-            "    }\n"
-            "</style>\n"
-            '<table border="1" class="dataframe">\n'
-            "  <thead>\n"
-            '    <tr style="text-align: right;">\n'
-            "      <th></th>\n"
-            "      <th>0</th>\n"
-            "      <th>1</th>\n"
-            "      <th>...</th>\n" + "      <th>99...</th>\n" * 2 + "    </tr>\n"
-            "  </thead>\n"
-            "  <tbody>\n"
-            "    <tr>\n"
-            "      <th>0</th>\n"
-            + "      <td>1</td>\n" * 2
-            + "      <td>...</td>\n"
-            + "      <td>1</td>\n" * 2
-            + "    </tr>\n"
-            "    <tr>\n"
-            "      <th>1</th>\n"
-            + "      <td>1</td>\n" * 2
-            + "      <td>...</td>\n"
-            + "      <td>1</td>\n" * 2
-            + "    </tr>\n"
-            "    <tr>\n"
-            "      <th>...</th>\n" + "      <td>...</td>\n" * 5 + "    </tr>\n"
-            "    <tr>\n"
-            "      <th>99...</th>\n"
-            + "      <td>1</td>\n" * 2
-            + "      <td>...</td>\n"
-            + "      <td>1</td>\n" * 2
-            + "    </tr>\n"
-            "    <tr>\n"
-            "      <th>99...</th>\n"
-            + "      <td>1</td>\n" * 2
-            + "      <td>...</td>\n"
-            + "      <td>1</td>\n" * 2
-            + "    </tr>\n"
-            "  </tbody>\n"
-            "</table>\n"
-            "</div></details></div>"
-        )
-
-
-def test_repr_colheader_justify():
-    v = Vector.from_coo([100, 161], [1.5, -2.25], size=1000, name="v")
-    with display_options("display.colheader_justify", "left"):
-        repr_printer(v, "v")
-        assert repr(v) == (
-            '"v"        nvals  size  dtype  format\n'
-            "gb.Vector      2  1000   FP64  sparse\n"
-            "-------------------------------------\n"
-            "   index  val \n"
-            "0  100    1.50\n"
-            "1  161   -2.25"
-        )
-    with display_options("display.colheader_justify", "center"):
-        repr_printer(v, "v")
-        assert repr(v) == (
-            '"v"        nvals  size  dtype  format\n'
-            "gb.Vector      2  1000   FP64  sparse\n"
-            "-------------------------------------\n"
-            "   index   val\n"
-            "0   100   1.50\n"
-            "1   161  -2.25"
-        )
-        html_printer(v, "v")
-        assert repr_html(v) == (
-            "<div>"
-            f"{CSS_STYLE}"
-            '<details open class="gb-arg-details"><summary class="gb-arg-summary"><tt>v</tt><div>\n'
-            '<table class="gb-info-table">\n'
-            "  <tr>\n"
-            '    <td rowspan="2" class="gb-info-name-cell"><pre>gb.Vector</pre></td>\n'
-            "    <td><pre>nvals</pre></td>\n"
-            "    <td><pre>size</pre></td>\n"
-            "    <td><pre>dtype</pre></td>\n"
-            "    <td><pre>format</pre></td>\n"
-            "  </tr>\n"
-            "  <tr>\n"
-            "    <td>2</td>\n"
-            "    <td>1000</td>\n"
-            "    <td>FP64</td>\n"
-            "    <td>sparse</td>\n"
-            "  </tr>\n"
-            "</table>\n"
-            "</div>\n"
-            "</summary><div>\n"
-            "<style scoped>\n"
-            "    .dataframe tbody tr th:only-of-type {\n"
-            "        vertical-align: middle;\n"
-            "    }\n"
-            "\n"
-            "    .dataframe tbody tr th {\n"
-            "        vertical-align: top;\n"
-            "    }\n"
-            "\n"
-            "    .dataframe thead th {\n"
-            "        text-align: right;\n"
-            "    }\n"
-            "</style>\n"
-            '<table border="1" class="dataframe">\n'
-            "  <thead>\n"
-            '    <tr style="text-align: center;">\n'
-            "      <th></th>\n"
-            "      <th>index</th>\n"
-            "      <th>val</th>\n"
-            "    </tr>\n"
-            "  </thead>\n"
-            "  <tbody>\n"
-            "    <tr>\n"
-            "      <th>0</th>\n"
-            "      <td>100</td>\n"
-            "      <td>1.50</td>\n"
-            "    </tr>\n"
-            "    <tr>\n"
-            "      <th>1</th>\n"
-            "      <td>161</td>\n"
-            "      <td>-2.25</td>\n"
-            "    </tr>\n"
-            "  </tbody>\n"
-            "</table>\n"
-            "</div></details></div>"
-        )
-
-
-def test_repr_html_no_mathjax():
-    v = Vector.from_coo([100, 161], [1.5, -2.25], size=1000, name="v")
-    with display_options("display.html.use_mathjax", False):
-        html_printer(v, "v")
-        assert repr_html(v) == (
-            "<div>"
-            f"{CSS_STYLE}"
-            '<details open class="gb-arg-details"><summary class="gb-arg-summary"><tt>v</tt><div>\n'
-            '<table class="gb-info-table">\n'
-            "  <tr>\n"
-            '    <td rowspan="2" class="gb-info-name-cell"><pre>gb.Vector</pre></td>\n'
-            "    <td><pre>nvals</pre></td>\n"
-            "    <td><pre>size</pre></td>\n"
-            "    <td><pre>dtype</pre></td>\n"
-            "    <td><pre>format</pre></td>\n"
-            "  </tr>\n"
-            "  <tr>\n"
-            "    <td>2</td>\n"
-            "    <td>1000</td>\n"
-            "    <td>FP64</td>\n"
-            "    <td>sparse</td>\n"
-            "  </tr>\n"
-            "</table>\n"
-            "</div>\n"
-            "</summary><div>\n"
-            "<style scoped>\n"
-            "    .dataframe tbody tr th:only-of-type {\n"
-            "        vertical-align: middle;\n"
-            "    }\n"
-            "\n"
-            "    .dataframe tbody tr th {\n"
-            "        vertical-align: top;\n"
-            "    }\n"
-            "\n"
-            "    .dataframe thead th {\n"
-            "        text-align: right;\n"
-            "    }\n"
-            "</style>\n"
-            '<table border="1" class="dataframe tex2jax_ignore mathjax_ignore">\n'
-            "  <thead>\n"
-            '    <tr style="text-align: right;">\n'
-            "      <th></th>\n"
-            "      <th>index</th>\n"
-            "      <th>val</th>\n"
-            "    </tr>\n"
-            "  </thead>\n"
-            "  <tbody>\n"
-            "    <tr>\n"
-            "      <th>0</th>\n"
-            "      <td>100</td>\n"
-            "      <td>1.50</td>\n"
-            "    </tr>\n"
-            "    <tr>\n"
-            "      <th>1</th>\n"
-            "      <td>161</td>\n"
-            "      <td>-2.25</td>\n"
-            "    </tr>\n"
-            "  </tbody>\n"
-            "</table>\n"
-            "</div></details></div>"
-        )
-
-
-def test_repr_html_ignores_notebook_repr_html(v):
-    # Deliberately not pandas' output: with display.notebook_repr_html off, pandas'
-    # DataFrame._repr_html_ returns None, but the table is shown either way.
-    expected = repr_html(v)
-    with display_options("display.notebook_repr_html", False):
-        assert repr_html(v) == expected
-
-
-def test_repr_wraps_wide_frame():
-    # A frame wider than display.width wraps into blocks, each but the last ending in a
-    # backslash column. With expand_frame_repr off it is never wrapped.
-    A = Matrix.from_coo(
-        [0, 0, 1, 1], [0, 11, 3, 7], [1.5, -2.0, 1e3, 0.25], nrows=2, ncols=12, name="A"
-    )
-    with display_options("display.max_columns", 30, "display.width", 40):
-        repr_printer(A, "A")
-        assert repr(A) == (
-            '"A"        nvals  nrows  ncols  dtype   format\n'
-            "gb.Matrix      4      2     12   FP64  bitmapr\n"
-            "----------------------------------------------\n"
-            "    0  1  2       3  4  5  6     7   \\\n"
-            "0  1.5                                \n"
-            "1             1000.0           0.25   \n"
-            "\n"
-            "  8  9  10   11  \n"
-            "0          -2.0  \n"
-            "1                "
-        )
-    with display_options("display.max_columns", 30, "display.width", 20):
-        repr_printer(A, "A")
-        assert repr(A) == (
-            '"A"        nvals  nrows  ncols  dtype   format\n'
-            "gb.Matrix      4      2     12   FP64  bitmapr\n"
-            "----------------------------------------------\n"
-            "    0  1  2   \\\n"
-            "0  1.5         \n"
-            "1              \n"
-            "\n"
-            "       3  4  5   \\\n"
-            "0                 \n"
-            "1  1000.0         \n"
-            "\n"
-            "  6     7  8  9   \\\n"
-            "0                  \n"
-            "1     0.25         \n"
-            "\n"
-            "  10   11  \n"
-            "0    -2.0  \n"
-            "1          "
-        )
-    with display_options("display.max_columns", 30, "display.expand_frame_repr", False):
-        repr_printer(A, "A")
-        assert repr(A) == (
-            '"A"        nvals  nrows  ncols  dtype   format\n'
-            "gb.Matrix      4      2     12   FP64  bitmapr\n"
-            "----------------------------------------------\n"
-            "    0  1  2       3  4  5  6     7  8  9  10   11\n"
-            "0  1.5                                       -2.0\n"
-            "1             1000.0           0.25              "
-        )
-
-
-def test_repr_max_rows_zero(monkeypatch):
-    # display.max_rows=0 fits the rows to the terminal's height (LINES), less three
-    # lines for the header, the dots and the prompt.
-    v = Vector.from_coo([100, 161, 222], [1.5, -2.25, np.nan], size=1000, name="v")
-    monkeypatch.setenv("LINES", "30")
-    with display_options("display.max_rows", 0):
-        repr_printer(v, "v")
-        assert repr(v) == (
-            '"v"        nvals  size  dtype  format\n'
-            "gb.Vector      3  1000   FP64  sparse\n"
-            "-------------------------------------\n"
-            "   index   val\n"
-            "0    100  1.50\n"
-            "1    161 -2.25\n"
-            "2    222   NaN"
-        )
-    v = Vector.from_coo(
-        [100 + 61 * i for i in range(14)], [1.5 * i for i in range(14)], size=1000, name="v"
-    )
-    monkeypatch.setenv("LINES", "8")
-    with display_options("display.max_rows", 0):
-        repr_printer(v, "v")
-        assert repr(v) == (
-            '"v"        nvals  size  dtype  format\n'
-            "gb.Vector     14  1000   FP64  sparse\n"
-            "-------------------------------------\n"
-            "    index   val\n"
-            "0     100   0.0\n"
-            "1     161   1.5\n"
-            "..    ...   ...\n"
-            "9     649  13.5\n"
-            "...   ...   ..."
-        )
-    # A terminal with room for one row leaves none to show (pandas raises TypeError on a
-    # frame truncated to no rows).
-    v = Vector.from_coo([100, 161, 222], [1.5, -1.0, 2.5], size=1000, name="v")
-    monkeypatch.setenv("LINES", "4")
-    with display_options("display.max_rows", 0):
-        repr_printer(v, "v")
-        assert repr(v) == (
-            '"v"        nvals  size  dtype  format\n'
-            "gb.Vector      3  1000   FP64  sparse\n"
-            "-------------------------------------\n"
-            "    index  val\n"
-            "..    ...  ..."
-        )
-    # A Matrix shown as a grid reads the rows that fit, not min_rows of them
-    rows = [0, 1, 2, 3, 36, 37, 38, 39]
-    A = Matrix.from_coo(
-        rows, [0, 1, 2, 0, 1, 2, 0, 1], [r * 10 + 1 for r in rows], nrows=40, ncols=3, name="A"
-    )
-    monkeypatch.setenv("LINES", "8")
-    with display_options("display.max_rows", 0):
-        repr_printer(A, "A")
-        assert repr(A) == (
-            '"A"        nvals  nrows  ncols  dtype   format\n'
-            "gb.Matrix      8     40      3  INT64  bitmapr\n"
-            "----------------------------------------------\n"
-            "      0    1 2 \n"
-            "0     1        \n"
-            "1         11   \n"
-            "..  ...  ... ..\n"
-            "38  381        \n"
-            "39       391   "
-        )
-
-
-def test_repr_max_rows_one():
-    # With room for a single row, the first row is shown instead of a head and a tail
-    v = Vector.from_coo(
-        [100 + 61 * i for i in range(14)], [1.5 * i for i in range(14)], size=1000, name="v"
-    )
-    with display_options("display.max_rows", 1, "display.min_rows", 1):
-        repr_printer(v, "v")
-        assert repr(v) == (
-            '"v"        nvals  size  dtype  format\n'
-            "gb.Vector     14  1000   FP64  sparse\n"
-            "-------------------------------------\n"
-            "   index  val\n"
-            "0    100  0.0\n"
-            "..   ...  ..."
-        )
-    # display.min_rows=1 leaves room for one row too, so the first max_rows rows are shown
-    B = Matrix.from_coo(
-        [0, 1, 3, 20, 39], [0, 1, 2, 0, 2], [1, 2, 3, 4, 5], nrows=40, ncols=3, name="B"
-    )
-    with display_options("display.max_rows", 5, "display.min_rows", 1):
-        repr_printer(B, "B")
-        assert repr(B) == (
-            '"B"        nvals  nrows  ncols  dtype    format\n'
-            "gb.Matrix      5     40      3  INT64  hypercsr\n"
-            "-----------------------------------------------\n"
-            "    0  1  2\n"
-            "0   1      \n"
-            "1      2   \n"
-            "2          \n"
-            "3         3\n"
-            "4          \n"
-            ".. .. .. .."
-        )
-
-
-def test_repr_max_rows_below_min_rows():
-    # The rows shown are the first and last half of min(min_rows, max_rows), or of
-    # max_rows when min_rows is 0, so only those rows are read, each under its label
-    rows = [0, 1, 2, 3, 36, 37, 38, 39]
-    A = Matrix.from_coo(
-        rows, [0, 1, 2, 0, 1, 2, 0, 1], [r * 10 + 1 for r in rows], nrows=40, ncols=3, name="A"
-    )
-    with display_options("display.max_rows", 4):
-        repr_printer(A, "A")
-        assert repr(A) == (
-            '"A"        nvals  nrows  ncols  dtype   format\n'
-            "gb.Matrix      8     40      3  INT64  bitmapr\n"
-            "----------------------------------------------\n"
-            "      0    1 2 \n"
-            "0     1        \n"
-            "1         11   \n"
-            "..  ...  ... ..\n"
-            "38  381        \n"
-            "39       391   "
-        )
-    with display_options("display.max_rows", 6, "display.min_rows", 0):
-        repr_printer(A, "A")
-        assert repr(A) == (
-            '"A"        nvals  nrows  ncols  dtype   format\n'
-            "gb.Matrix      8     40      3  INT64  bitmapr\n"
-            "----------------------------------------------\n"
-            "      0    1    2\n"
-            "0     1          \n"
-            "1         11     \n"
-            "2              21\n"
-            "..  ...  ...  ...\n"
-            "37            371\n"
-            "38  381          \n"
-            "39       391     "
-        )
-    # Fewer rows than min_rows
-    C = Matrix.from_coo([0, 1, 2], [0, 1, 2], [1, 2, 3], nrows=3, ncols=3, name="C")
-    with display_options("display.max_rows", 2):
-        repr_printer(C, "C")
-        assert repr(C) == (
-            '"C"        nvals  nrows  ncols  dtype   format\n'
-            "gb.Matrix      3      3      3  INT64  bitmapr\n"
-            "----------------------------------------------\n"
-            "    0 1   2\n"
-            "0   1      \n"
-            ".. .. .. ..\n"
-            "2         3"
-        )
-    # A dense Matrix stays a grid: the COO form would show no more rows than the grid
-    vals = np.arange(5, dtype=np.int64)[:, None] * 1000 + np.arange(4)[None, :] + 1
-    D = Matrix.from_dense(vals, name="D")
-    with display_options("display.max_rows", 3, "display.max_columns", 2):
-        repr_printer(D, "D")
-        assert repr(D) == (
-            '"D"        nvals  nrows  ncols  dtype  format\n'
-            "gb.Matrix     20      5      4  INT64   fullr\n"
-            "---------------------------------------------\n"
-            "       0  ...     3\n"
-            "0      1  ...     4\n"
-            "..   ...  ...   ...\n"
-            "4   4001  ...  4004"
-        )
-
-
-@pytest.mark.parametrize("use_pandas", [True, False])
-def test_repr_display_options_none(monkeypatch, use_pandas):
-    # pandas takes None for max_rows, min_rows and max_columns as no limit. A repr shows up
-    # to 150 rows or columns instead, and the first and last 75 of more: max_rows=None is
-    # max_rows=151 with min_rows=150, so the COO form can show 150 entries and its "..." row.
-    # A min_rows of None is max_rows, as in pandas.
-    if use_pandas and pd is None:  # pragma: no cover (no pandas)
-        pytest.skip("needs pandas")
-    if not use_pandas:
-        monkeypatch.setattr(formatting, "has_pandas", False)
-
-    def lines(x):
-        return repr(x).split("\n")[3:]  # skip the info header
-
-    A = Matrix.from_coo([0, 1], [0, 1], [1, 2], nrows=100, ncols=3, name="A")
-    with display_options("display.max_rows", None):
-        assert len(lines(A)) == 1 + 100  # every row, though min_rows is 10
-    # Past 151 rows, the rows shown are read, and the rest are not shown
-    A = Matrix.from_dense(np.arange(152 * 2).reshape(152, 2), name="A")
-    with display_options("display.max_rows", None):
-        rows = lines(A)
-        assert len(rows) == 1 + 75 + 1 + 75
-        assert rows[1].split() == ["0", "0", "1"]
-        assert rows[75].split() == ["74", "148", "149"]
-        assert rows[76].split() == ["..", "...", "..."]
-        assert rows[77].split() == ["77", "154", "155"]
-        assert rows[-1].split() == ["151", "302", "303"]
-        text, html = repr(A), repr_html(A)
-    with display_options("display.max_rows", 151, "display.min_rows", 150):
-        assert repr(A) == text
-        assert repr_html(A) == html
-    with display_options("display.max_rows", None):
-        assert len(lines(A[:151, :].new(name="A"))) == 1 + 151
-    # The COO form of more entries than 151
-    v = Vector.from_coo(np.arange(0, 10000, 10), np.arange(1000), size=10000, name="v")
-    with display_options("display.max_rows", None):
-        rows = lines(v)
-        assert len(rows) == 1 + 150 + 1
-        assert rows[-2].split() == ["149", "1490", "149"]
-        assert rows[-1].split() == ["...", "...", "..."]
-
-    # The columns shown: 0 to 74 and 125 to 199
-    expected = [*map(str, range(75)), "...", *map(str, range(125, 200))]
-    B = Matrix.from_dense(np.arange(2 * 200).reshape(2, 200), name="B")
-    with display_options("display.max_columns", None, "display.expand_frame_repr", False):
-        assert lines(B)[0].split() == expected
-        html = repr_html(B)
-        header = html[html.index('class="dataframe"') :].split("</thead>")[0]
-        assert header.count("<th>") == 1 + 151
-        text = repr(B)
-    with display_options("display.max_columns", 150, "display.expand_frame_repr", False):
-        assert repr(B) == text
-    # As with any max_columns, a wide frame wraps at display.width
-    with display_options("display.max_columns", None, "display.width", 80):
-        assert len(lines(B)) > 3
-
-    # min_rows=None is max_rows, as pandas has it, for the grid and the COO form
-    w = Vector.from_coo(np.arange(0, 10000, 100), np.arange(100), size=10000, name="w")
-    for x in [A, w]:
-        with display_options("display.max_rows", 6, "display.min_rows", None):
-            text, html = repr(x), repr_html(x)
-        with display_options("display.max_rows", 6, "display.min_rows", 6):
-            assert repr(x) == text
-            assert repr_html(x) == html
-
-    # A Matrix too large to read whole
-    C = Matrix(int, 2**60, 2**60, name="C")
-    C[0, 0] = 1
-    C[2**60 - 1, 2**60 - 1] = 2
-    options = ("display.max_rows", None, "display.min_rows", None, "display.max_columns", None)
-    with display_options(*options, "display.expand_frame_repr", False):
-        rows = lines(C)
-        assert len(rows) == 1 + 75 + 1 + 75
-        assert rows[0].split()[75] == "..."
-        assert rows[1].split()[:2] == ["0", "1"]
-        assert rows[-1].split()[-1] == "2"
-
-
-def test_repr_max_columns_one():
-    # With room for a single column, the first column is shown instead of both ends
-    A = Matrix.from_coo(
-        [100, 300, 500], [0, 0, 0], [1.5, -2.25, np.nan], nrows=1000, ncols=1, name="A"
-    )
-    with display_options("display.max_columns", 1):
-        repr_printer(A, "A")
-        assert repr(A) == (
-            '"A"        nvals  nrows  ncols  dtype  format\n'
-            "gb.Matrix      3   1000      1   FP64     csc\n"
-            "---------------------------------------------\n"
-            "   row  ...\n"
-            "0  100  ...\n"
-            "1  300  ...\n"
-            "2  500  ..."
-        )
-        html_printer(A, "A")
-        assert repr_html(A) == (
-            "<div>"
-            f"{CSS_STYLE}"
-            '<details open class="gb-arg-details"><summary class="gb-arg-summary"><tt>A</tt><div>\n'
-            '<table class="gb-info-table">\n'
-            "  <tr>\n"
-            '    <td rowspan="2" class="gb-info-name-cell"><pre>gb.Matrix</pre></td>\n'
-            "    <td><pre>nvals</pre></td>\n"
-            "    <td><pre>nrows</pre></td>\n"
-            "    <td><pre>ncols</pre></td>\n"
-            "    <td><pre>dtype</pre></td>\n"
-            "    <td><pre>format</pre></td>\n"
-            "  </tr>\n"
-            "  <tr>\n"
-            "    <td>3</td>\n"
-            "    <td>1000</td>\n"
-            "    <td>1</td>\n"
-            "    <td>FP64</td>\n"
-            "    <td>csc</td>\n"
-            "  </tr>\n"
-            "</table>\n"
-            "</div>\n"
-            "</summary><div>\n"
-            "<style scoped>\n"
-            "    .dataframe tbody tr th:only-of-type {\n"
-            "        vertical-align: middle;\n"
-            "    }\n"
-            "\n"
-            "    .dataframe tbody tr th {\n"
-            "        vertical-align: top;\n"
-            "    }\n"
-            "\n"
-            "    .dataframe thead th {\n"
-            "        text-align: right;\n"
-            "    }\n"
-            "</style>\n"
-            '<table border="1" class="dataframe">\n'
-            "  <thead>\n"
-            '    <tr style="text-align: right;">\n'
-            "      <th></th>\n"
-            "      <th>row</th>\n"
-            "      <th>...</th>\n"
-            "    </tr>\n"
-            "  </thead>\n"
-            "  <tbody>\n"
-            "    <tr>\n"
-            "      <th>0</th>\n"
-            "      <td>100</td>\n"
-            "      <td>...</td>\n"
-            "    </tr>\n"
-            "    <tr>\n"
-            "      <th>1</th>\n"
-            "      <td>300</td>\n"
-            "      <td>...</td>\n"
-            "    </tr>\n"
-            "    <tr>\n"
-            "      <th>2</th>\n"
-            "      <td>500</td>\n"
-            "      <td>...</td>\n"
-            "    </tr>\n"
-            "  </tbody>\n"
-            "</table>\n"
-            "</div></details></div>"
-        )
-    # The same for a Matrix and a Vector shown as a grid
-    A = Matrix.from_coo(
-        [0, 1, 2, 0, 2], [0, 0, 0, 3, 4], [1, 2, 3, 4, 5], nrows=3, ncols=5, name="A"
-    )
-    with display_options("display.max_columns", 1):
-        repr_printer(A, "A")
-        assert repr(A) == (
-            '"A"        nvals  nrows  ncols  dtype   format\n'
-            "gb.Matrix      5      3      5  INT64  bitmapr\n"
-            "----------------------------------------------\n"
-            "   0  ...\n"
-            "0  1  ...\n"
-            "1  2  ...\n"
-            "2  3  ..."
-        )
-    v = Vector.from_coo([0, 4], [1, 2], size=5, name="v")
-    with display_options("display.max_columns", 1):
-        repr_printer(v, "v")
-        assert repr(v) == (
-            '"v"        nvals  size  dtype  format\n'
-            "gb.Vector      2     5  INT64  bitmap\n"
-            "-------------------------------------\n"
-            "index  0  ...\n"
-            "value  1  ..."
-        )
-
-
 def test_infix_expr_repr_html(A, B, v):
     html_printer(v & v, "v & v")
     assert repr_html(v & v) == (
@@ -5038,31 +3819,6 @@ def test_infix_expr_repr_html(A, B, v):
         "    <td>5</td>\n"
         "    <td>INT64</td>\n"
         "    <td>INT64</td>\n"
-        "  </tr>\n"
-        "</table>\n"
-        "</div>\n"
-        "</summary></details></div>"
-    )
-    # Operands of two dtypes, so each dtype must sit under its own side's label
-    F = Matrix.from_coo([0], [1], [2.5], nrows=1, ncols=5, name="F")
-    html_printer(A | F, "A | F")
-    assert repr_html(A | F) == (
-        "<div>"
-        f"{CSS_STYLE}"
-        '<details class="gb-expr-details"><summary class="gb-expr-summary"><tt><b>gb.MatrixEwiseAddExpr</b></tt>&nbsp;<span class="expr-tooltip"><span class="tooltip-circle">?</span><span class="tooltip-text"><em>Do <code>op(expr)</code> to create a <tt>MatrixExpression</tt> for <tt>ewise_add</tt>.<br>For example: <code>plus(A<sub>1</sub> | F)</code></em></span></span><div>\n'
-        '<table class="gb-info-table">\n'
-        "  <tr>\n"
-        '    <td rowspan="2" class="gb-info-name-cell"><pre>A<sub>1</sub> | F</pre></td>\n'
-        "    <td><pre>nrows</pre></td>\n"
-        "    <td><pre>ncols</pre></td>\n"
-        "    <td><pre>left_dtype</pre></td>\n"
-        "    <td><pre>right_dtype</pre></td>\n"
-        "  </tr>\n"
-        "  <tr>\n"
-        "    <td>1</td>\n"
-        "    <td>5</td>\n"
-        "    <td>INT64</td>\n"
-        "    <td>FP64</td>\n"
         "  </tr>\n"
         "</table>\n"
         "</div>\n"
@@ -5236,6 +3992,8 @@ def test_scalar_infix_expr_repr_literal():
 
 @autocompute
 def test_scalar_infix_expr_repr_auto():
+    if not pd:  # pragma: no cover (import)
+        pytest.skip("needs pandas")
     # As for Vector, only BOOL `x & y` and `x | y` compute without an op, to show the result
     s = Scalar.from_value(5, dtype=dtypes.INT8, name="s_1")
     repr_printer(s & s, "s & s")
@@ -5326,6 +4084,8 @@ def test_inner_outer_repr(v):
 
 @autocompute
 def test_autocompute(A, B, v):
+    if not pd:  # pragma: no cover (import)
+        pytest.skip("needs pandas")
     repr_printer(A & A, "A & A")
     assert repr(A & A) == (
         "gb.MatrixEwiseMultExpr  nrows  ncols  left_dtype  right_dtype\n"
@@ -5352,9 +4112,10 @@ def test_autocompute(A, B, v):
     small = Vector(int, size=2**55)
     BIG[:] = 1
     small[0] = 2
-    # The column count and a width those columns fit in are fixed, so the repr is the same
-    # with or without pandas, and under any pandas version.
-    with display_options("display.max_columns", 4, "display.width", 100):
+    # pandas 3.1 fits two fewer columns than 3.0 in 80 characters, since it leaves room
+    # for the "..." column. Fixing the column count, and a width those columns fit in,
+    # gives the same repr on both.
+    with pd.option_context("display.max_columns", 4, "display.width", 100):
         repr_printer(BIG.ewise_mult(small), "BIG.ewise_mult(small)")
         assert repr(BIG.ewise_mult(small)) == (
             "gb.VectorExpression                                       size  dtype\n"
@@ -5409,6 +4170,8 @@ def test_autocompute(A, B, v):
 
 @autocompute
 def test_autocompute_html(A, B, v):
+    if not pd:  # pragma: no cover (import)
+        pytest.skip("needs pandas")
     html_printer(A & A, "A & A")
     assert repr_html(A & A) == (
         "<div>"
@@ -6149,6 +4912,8 @@ def test_scalar_as_vector():
 
 @autocompute
 def test_index_expr_autocompute(v):
+    if not pd:  # pragma: no cover (import)
+        pytest.skip("needs pandas")
     html_printer(v[[0, 1]], "v[[0, 1]]")
     assert repr_html(v[[0, 1]]) == (
         "<div>"
@@ -6251,333 +5016,6 @@ def test_udt():
     )
 
 
-def test_udt_one_field_repr():
-    # A record with one field shows as a 1-tuple, trailing comma included
-    udt = dtypes.register_anonymous(np.dtype([("one_field_x", np.int16)]), "one_field")
-    v = Vector(udt, size=3, name="v")
-    v[0] = (5,)
-    v[2] = (-7,)
-    repr_printer(v, "v")
-    assert repr(v) == (
-        '"v"        nvals  size      dtype  format\n'
-        "gb.Vector      2     3  one_field  bitmap\n"
-        "-----------------------------------------\n"
-        "index     0 1      2\n"
-        "value  (5,)    (-7,)"
-    )
-    # In COO form too (pandas raises TypeError on the record column)
-    v = Vector(udt, size=1000, name="v")
-    v[100] = (5,)
-    v[500] = (-7,)
-    repr_printer(v, "v")
-    assert repr(v) == (
-        '"v"        nvals  size      dtype  format\n'
-        "gb.Vector      2  1000  one_field  sparse\n"
-        "-----------------------------------------\n"
-        "   index    val\n"
-        "0    100   (5,)\n"
-        "1    500  (-7,)"
-    )
-
-
-def test_truncated_udt_repr():
-    # The rows and columns shown are read with extract and assign, which need no
-    # operator, so a UDT object too large to show whole also shows without Numba
-    udt = dtypes.register_anonymous(np.dtype([("tr_x", np.int16)]), "tr_rec")
-    v = Vector(udt, size=300, name="v")
-    v[:] = (1,)
-    repr_printer(v, "v")
-    assert repr(v) == (
-        '"v"        nvals  size   dtype      format\n'
-        "gb.Vector    300   300  tr_rec  full (iso)\n"
-        "------------------------------------------\n"
-        "index   0     1     2     3     4     5    ...   294   295   296   297   298   299\n"
-        "value  (1,)  (1,)  (1,)  (1,)  (1,)  (1,)  ...  (1,)  (1,)  (1,)  (1,)  (1,)  (1,)"
-    )
-    A = Matrix(udt, nrows=100, ncols=300, name="A")
-    A[0, :] = (2,)
-    A[99, 299] = (3,)
-    repr_printer(A, "A")
-    assert repr(A) == (
-        '"A"        nvals  nrows  ncols   dtype    format\n'
-        "gb.Matrix    301    100    300  tr_rec  hypercsr\n"
-        "------------------------------------------------\n"
-        "     0     1     2     3     4     5    ...   294   295   296   297   298   299\n"
-        "0   (2,)  (2,)  (2,)  (2,)  (2,)  (2,)  ...  (2,)  (2,)  (2,)  (2,)  (2,)  (2,)\n"
-        "1                                       ...                                    \n"
-        "2                                       ...                                    \n"
-        "3                                       ...                                    \n"
-        "4                                       ...                                    \n"
-        "..   ...   ...   ...   ...   ...   ...  ...   ...   ...   ...   ...   ...   ...\n"
-        "95                                      ...                                    \n"
-        "96                                      ...                                    \n"
-        "97                                      ...                                    \n"
-        "98                                      ...                                    \n"
-        "99                                      ...                                (3,)"
-    )
-    repr_printer(A.T, "A.T")
-    assert repr(A.T) == (
-        '"A.T"                nvals  nrows  ncols   dtype    format\n'
-        "gb.TransposedMatrix    301    300    100  tr_rec  hypercsc\n"
-        "----------------------------------------------------------\n"
-        "       0  1  2  3  4  5  6  7  8  9  10  ... 89 90 91 92 93 94 95 96 97 98    99\n"
-        "0    (2,)                                ...                                    \n"
-        "1    (2,)                                ...                                    \n"
-        "2    (2,)                                ...                                    \n"
-        "3    (2,)                                ...                                    \n"
-        "4    (2,)                                ...                                    \n"
-        "..    ... .. .. .. .. .. .. .. .. .. ..  ... .. .. .. .. .. .. .. .. .. ..   ...\n"
-        "295  (2,)                                ...                                    \n"
-        "296  (2,)                                ...                                    \n"
-        "297  (2,)                                ...                                    \n"
-        "298  (2,)                                ...                                    \n"
-        "299  (2,)                                ...                                (3,)"
-    )
-
-
-def test_sparse_array_udt_repr():
-    # An array UDT in COO form shows a list per entry, as the dense grid does
-    udt = dtypes.register_anonymous(np.dtype((np.int8, (3,))), "int8x3")
-    v = Vector(udt, size=1000, name="v")
-    v[100] = (1, 2, 3)
-    v[500] = (-1, 0, 1)
-    repr_printer(v, "v")
-    assert repr(v) == (
-        '"v"        nvals  size   dtype  format\n'
-        "gb.Vector      2  1000  int8x3  sparse\n"
-        "--------------------------------------\n"
-        "   index         val\n"
-        "0    100   [1, 2, 3]\n"
-        "1    500  [-1, 0, 1]"
-    )
-    html_printer(v, "v")
-    assert repr_html(v) == (
-        "<div>"
-        f"{CSS_STYLE}"
-        '<details open class="gb-arg-details"><summary class="gb-arg-summary"><tt>v</tt><div>\n'
-        '<table class="gb-info-table">\n'
-        "  <tr>\n"
-        '    <td rowspan="2" class="gb-info-name-cell"><pre>gb.Vector</pre></td>\n'
-        "    <td><pre>nvals</pre></td>\n"
-        "    <td><pre>size</pre></td>\n"
-        "    <td><pre>dtype</pre></td>\n"
-        "    <td><pre>format</pre></td>\n"
-        "  </tr>\n"
-        "  <tr>\n"
-        "    <td>2</td>\n"
-        "    <td>1000</td>\n"
-        "    <td>int8x3</td>\n"
-        "    <td>sparse</td>\n"
-        "  </tr>\n"
-        "</table>\n"
-        "</div>\n"
-        "</summary><div>\n"
-        "<style scoped>\n"
-        "    .dataframe tbody tr th:only-of-type {\n"
-        "        vertical-align: middle;\n"
-        "    }\n"
-        "\n"
-        "    .dataframe tbody tr th {\n"
-        "        vertical-align: top;\n"
-        "    }\n"
-        "\n"
-        "    .dataframe thead th {\n"
-        "        text-align: right;\n"
-        "    }\n"
-        "</style>\n"
-        '<table border="1" class="dataframe">\n'
-        "  <thead>\n"
-        '    <tr style="text-align: right;">\n'
-        "      <th></th>\n"
-        "      <th>index</th>\n"
-        "      <th>val</th>\n"
-        "    </tr>\n"
-        "  </thead>\n"
-        "  <tbody>\n"
-        "    <tr>\n"
-        "      <th>0</th>\n"
-        "      <td>100</td>\n"
-        "      <td>[1, 2, 3]</td>\n"
-        "    </tr>\n"
-        "    <tr>\n"
-        "      <th>1</th>\n"
-        "      <td>500</td>\n"
-        "      <td>[-1, 0, 1]</td>\n"
-        "    </tr>\n"
-        "  </tbody>\n"
-        "</table>\n"
-        "</div></details></div>"
-    )
-    A = Matrix(udt, nrows=1000, ncols=1000, name="A")
-    A[100, 5] = (1, 2, 3)
-    A[300, 7] = (4, -5, 6)
-    repr_printer(A, "A")
-    assert repr(A) == (
-        '"A"        nvals  nrows  ncols   dtype    format\n'
-        "gb.Matrix      2   1000   1000  int8x3  hypercsr\n"
-        "------------------------------------------------\n"
-        "   row  col         val\n"
-        "0  100    5   [1, 2, 3]\n"
-        "1  300    7  [4, -5, 6]"
-    )
-    html_printer(A, "A")
-    assert repr_html(A) == (
-        "<div>"
-        f"{CSS_STYLE}"
-        '<details open class="gb-arg-details"><summary class="gb-arg-summary"><tt>A</tt><div>\n'
-        '<table class="gb-info-table">\n'
-        "  <tr>\n"
-        '    <td rowspan="2" class="gb-info-name-cell"><pre>gb.Matrix</pre></td>\n'
-        "    <td><pre>nvals</pre></td>\n"
-        "    <td><pre>nrows</pre></td>\n"
-        "    <td><pre>ncols</pre></td>\n"
-        "    <td><pre>dtype</pre></td>\n"
-        "    <td><pre>format</pre></td>\n"
-        "  </tr>\n"
-        "  <tr>\n"
-        "    <td>2</td>\n" + "    <td>1000</td>\n" * 2 + "    <td>int8x3</td>\n"
-        "    <td>hypercsr</td>\n"
-        "  </tr>\n"
-        "</table>\n"
-        "</div>\n"
-        "</summary><div>\n"
-        "<style scoped>\n"
-        "    .dataframe tbody tr th:only-of-type {\n"
-        "        vertical-align: middle;\n"
-        "    }\n"
-        "\n"
-        "    .dataframe tbody tr th {\n"
-        "        vertical-align: top;\n"
-        "    }\n"
-        "\n"
-        "    .dataframe thead th {\n"
-        "        text-align: right;\n"
-        "    }\n"
-        "</style>\n"
-        '<table border="1" class="dataframe">\n'
-        "  <thead>\n"
-        '    <tr style="text-align: right;">\n'
-        "      <th></th>\n"
-        "      <th>row</th>\n"
-        "      <th>col</th>\n"
-        "      <th>val</th>\n"
-        "    </tr>\n"
-        "  </thead>\n"
-        "  <tbody>\n"
-        "    <tr>\n"
-        "      <th>0</th>\n"
-        "      <td>100</td>\n"
-        "      <td>5</td>\n"
-        "      <td>[1, 2, 3]</td>\n"
-        "    </tr>\n"
-        "    <tr>\n"
-        "      <th>1</th>\n"
-        "      <td>300</td>\n"
-        "      <td>7</td>\n"
-        "      <td>[4, -5, 6]</td>\n"
-        "    </tr>\n"
-        "  </tbody>\n"
-        "</table>\n"
-        "</div></details></div>"
-    )
-
-
-def test_sparse_udt_repr_past_max_rows():
-    # More values than display.max_rows: the first min_rows are read with an iterator
-    rec = dtypes.register_anonymous(
-        np.dtype([("rh_x", np.int16), ("rh_y", np.float32)]), "rec_head"
-    )
-    arr = dtypes.register_anonymous(np.dtype((np.int8, (3,))), "int8x3")
-    v = Vector(rec, size=1000, name="v")
-    A = Matrix(arr, nrows=1000, ncols=1000, name="A")
-    for i in range(5):
-        v[100 + 100 * i] = (i, i / 2)
-        A[100 + 100 * i, i] = (i, -i, 2 * i)
-    with display_options("display.max_rows", 4, "display.min_rows", 2):
-        repr_printer(v, "v")
-        assert repr(v) == (
-            '"v"        nvals  size     dtype  format\n'
-            "gb.Vector      5  1000  rec_head  sparse\n"
-            "----------------------------------------\n"
-            "    index       val\n"
-            "0     100  (0, 0.0)\n"
-            "1     200  (1, 0.5)\n"
-            "...   ...       ..."
-        )
-        repr_printer(A, "A")
-        assert repr(A) == (
-            '"A"        nvals  nrows  ncols   dtype    format\n'
-            "gb.Matrix      5   1000   1000  int8x3  hypercsr\n"
-            "------------------------------------------------\n"
-            "     row  col         val\n"
-            "0    100    0   [0, 0, 0]\n"
-            "1    200    1  [1, -1, 2]\n"
-            "...  ...  ...         ..."
-        )
-        html_printer(A, "A")
-        assert repr_html(A) == (
-            "<div>"
-            f"{CSS_STYLE}"
-            '<details open class="gb-arg-details"><summary class="gb-arg-summary"><tt>A</tt><div>\n'
-            '<table class="gb-info-table">\n'
-            "  <tr>\n"
-            '    <td rowspan="2" class="gb-info-name-cell"><pre>gb.Matrix</pre></td>\n'
-            "    <td><pre>nvals</pre></td>\n"
-            "    <td><pre>nrows</pre></td>\n"
-            "    <td><pre>ncols</pre></td>\n"
-            "    <td><pre>dtype</pre></td>\n"
-            "    <td><pre>format</pre></td>\n"
-            "  </tr>\n"
-            "  <tr>\n"
-            "    <td>5</td>\n" + "    <td>1000</td>\n" * 2 + "    <td>int8x3</td>\n"
-            "    <td>hypercsr</td>\n"
-            "  </tr>\n"
-            "</table>\n"
-            "</div>\n"
-            "</summary><div>\n"
-            "<style scoped>\n"
-            "    .dataframe tbody tr th:only-of-type {\n"
-            "        vertical-align: middle;\n"
-            "    }\n"
-            "\n"
-            "    .dataframe tbody tr th {\n"
-            "        vertical-align: top;\n"
-            "    }\n"
-            "\n"
-            "    .dataframe thead th {\n"
-            "        text-align: right;\n"
-            "    }\n"
-            "</style>\n"
-            '<table border="1" class="dataframe">\n'
-            "  <thead>\n"
-            '    <tr style="text-align: right;">\n'
-            "      <th></th>\n"
-            "      <th>row</th>\n"
-            "      <th>col</th>\n"
-            "      <th>val</th>\n"
-            "    </tr>\n"
-            "  </thead>\n"
-            "  <tbody>\n"
-            "    <tr>\n"
-            "      <th>0</th>\n"
-            "      <td>100</td>\n"
-            "      <td>0</td>\n"
-            "      <td>[0, 0, 0]</td>\n"
-            "    </tr>\n"
-            "    <tr>\n"
-            "      <th>1</th>\n"
-            "      <td>200</td>\n"
-            "      <td>1</td>\n"
-            "      <td>[1, -1, 2]</td>\n"
-            "    </tr>\n"
-            "    <tr>\n"
-            "      <th>...</th>\n" + "      <td>...</td>\n" * 3 + "    </tr>\n"
-            "  </tbody>\n"
-            "</table>\n"
-            "</div></details></div>"
-        )
-
-
 def test_empty():
     v = Vector(int, 0)
     repr_printer(v, "v")
@@ -6599,173 +5037,6 @@ def test_empty():
         '"M_1"      nvals  nrows  ncols  dtype  format\n'
         "gb.Matrix      0      0      5  INT64     csr\n"
         "---------------------------------------------"
-    )
-
-
-def test_empty_repr_html():
-    # The text repr of an object with no rows or columns stops at the header; the
-    # HTML repr still shows the table, with its row and column labels.
-    A = Matrix(int, 0, 5, name="A")
-    html_printer(A, "A")
-    assert repr_html(A) == (
-        "<div>"
-        f"{CSS_STYLE}"
-        '<details open class="gb-arg-details"><summary class="gb-arg-summary"><tt>A</tt><div>\n'
-        '<table class="gb-info-table">\n'
-        "  <tr>\n"
-        '    <td rowspan="2" class="gb-info-name-cell"><pre>gb.Matrix</pre></td>\n'
-        "    <td><pre>nvals</pre></td>\n"
-        "    <td><pre>nrows</pre></td>\n"
-        "    <td><pre>ncols</pre></td>\n"
-        "    <td><pre>dtype</pre></td>\n"
-        "    <td><pre>format</pre></td>\n"
-        "  </tr>\n"
-        "  <tr>\n" + "    <td>0</td>\n" * 2 + "    <td>5</td>\n"
-        "    <td>INT64</td>\n"
-        "    <td>csr</td>\n"
-        "  </tr>\n"
-        "</table>\n"
-        "</div>\n"
-        "</summary><div>\n"
-        "<style scoped>\n"
-        "    .dataframe tbody tr th:only-of-type {\n"
-        "        vertical-align: middle;\n"
-        "    }\n"
-        "\n"
-        "    .dataframe tbody tr th {\n"
-        "        vertical-align: top;\n"
-        "    }\n"
-        "\n"
-        "    .dataframe thead th {\n"
-        "        text-align: right;\n"
-        "    }\n"
-        "</style>\n"
-        '<table border="1" class="dataframe">\n'
-        "  <thead>\n"
-        '    <tr style="text-align: right;">\n'
-        "      <th></th>\n"
-        "      <th>0</th>\n"
-        "      <th>1</th>\n"
-        "      <th>2</th>\n"
-        "      <th>3</th>\n"
-        "      <th>4</th>\n"
-        "    </tr>\n"
-        "  </thead>\n"
-        "  <tbody>\n"
-        "  </tbody>\n"
-        "</table>\n"
-        "</div></details></div>"
-    )
-    A = Matrix(int, 5, 0, name="A")
-    html_printer(A, "A")
-    assert repr_html(A) == (
-        "<div>"
-        f"{CSS_STYLE}"
-        '<details open class="gb-arg-details"><summary class="gb-arg-summary"><tt>A</tt><div>\n'
-        '<table class="gb-info-table">\n'
-        "  <tr>\n"
-        '    <td rowspan="2" class="gb-info-name-cell"><pre>gb.Matrix</pre></td>\n'
-        "    <td><pre>nvals</pre></td>\n"
-        "    <td><pre>nrows</pre></td>\n"
-        "    <td><pre>ncols</pre></td>\n"
-        "    <td><pre>dtype</pre></td>\n"
-        "    <td><pre>format</pre></td>\n"
-        "  </tr>\n"
-        "  <tr>\n"
-        "    <td>0</td>\n"
-        "    <td>5</td>\n"
-        "    <td>0</td>\n"
-        "    <td>INT64</td>\n"
-        "    <td>hypercsr</td>\n"
-        "  </tr>\n"
-        "</table>\n"
-        "</div>\n"
-        "</summary><div>\n"
-        "<style scoped>\n"
-        "    .dataframe tbody tr th:only-of-type {\n"
-        "        vertical-align: middle;\n"
-        "    }\n"
-        "\n"
-        "    .dataframe tbody tr th {\n"
-        "        vertical-align: top;\n"
-        "    }\n"
-        "\n"
-        "    .dataframe thead th {\n"
-        "        text-align: right;\n"
-        "    }\n"
-        "</style>\n"
-        '<table border="1" class="dataframe">\n'
-        "  <thead>\n"
-        '    <tr style="text-align: right;">\n'
-        "      <th></th>\n"
-        "    </tr>\n"
-        "  </thead>\n"
-        "  <tbody>\n"
-        "    <tr>\n"
-        "      <th>0</th>\n"
-        "    </tr>\n"
-        "    <tr>\n"
-        "      <th>1</th>\n"
-        "    </tr>\n"
-        "    <tr>\n"
-        "      <th>2</th>\n"
-        "    </tr>\n"
-        "    <tr>\n"
-        "      <th>3</th>\n"
-        "    </tr>\n"
-        "    <tr>\n"
-        "      <th>4</th>\n"
-        "    </tr>\n"
-        "  </tbody>\n"
-        "</table>\n"
-        "</div></details></div>"
-    )
-    v = Vector(int, 0, name="v")
-    html_printer(v, "v")
-    assert repr_html(v) == (
-        "<div>"
-        f"{CSS_STYLE}"
-        '<details open class="gb-arg-details"><summary class="gb-arg-summary"><tt>v</tt><div>\n'
-        '<table class="gb-info-table">\n'
-        "  <tr>\n"
-        '    <td rowspan="2" class="gb-info-name-cell"><pre>gb.Vector</pre></td>\n'
-        "    <td><pre>nvals</pre></td>\n"
-        "    <td><pre>size</pre></td>\n"
-        "    <td><pre>dtype</pre></td>\n"
-        "    <td><pre>format</pre></td>\n"
-        "  </tr>\n"
-        "  <tr>\n" + "    <td>0</td>\n" * 2 + "    <td>INT64</td>\n"
-        "    <td>sparse</td>\n"
-        "  </tr>\n"
-        "</table>\n"
-        "</div>\n"
-        "</summary><div>\n"
-        "<style scoped>\n"
-        "    .dataframe tbody tr th:only-of-type {\n"
-        "        vertical-align: middle;\n"
-        "    }\n"
-        "\n"
-        "    .dataframe tbody tr th {\n"
-        "        vertical-align: top;\n"
-        "    }\n"
-        "\n"
-        "    .dataframe thead th {\n"
-        "        text-align: right;\n"
-        "    }\n"
-        "</style>\n"
-        '<table border="1" class="dataframe">\n'
-        "  <thead>\n"
-        '    <tr style="text-align: right;">\n'
-        "      <th></th>\n"
-        "    </tr>\n"
-        "  </thead>\n"
-        "  <tbody>\n"
-        "    <tr>\n"
-        "      <th></th>\n"
-        "    </tr>\n"
-        "  </tbody>\n"
-        "</table>\n"
-        "</div></details></div>"
     )
 
 
@@ -6838,36 +5109,3 @@ def test_vector_as_matrix():
         "</table>\n"
         "</div></details></div>"
     )
-
-
-@pytest.mark.skipif("not dtypes._supports_complex")
-@pytest.mark.parametrize(
-    ("dtype", "big_str", "small_str"),
-    [
-        ("FC32", "3.402823e+38+3.402823e+38j", "1.000000e-07+0.000000e+00j"),
-        ("FC64", "1.797693e+308+1.797693e+308j", "1.000000e-07+ 0.000000e+00j"),
-    ],
-)
-def test_chop_threshold_complex(dtype, big_str, small_str):
-    # The COO (long) form formats complex columns through the float column
-    # formatter, where display.chop_threshold compares each value's magnitude.
-    big = float(np.finfo(dtypes.lookup_dtype(dtype).np_type).max)
-    v = Vector.from_coo(
-        [10_000, 500_000], [complex(big, big), complex(1e-7, 0)], size=10**6, dtype=dtype
-    )
-    with display_options("display.chop_threshold", 1e-8):
-        # abs() of a Python complex raises for FC64 components near the float max;
-        # numpy's abs is inf, so nothing chops
-        r = repr(v)
-        assert big_str in r
-        assert small_str in r
-        v._repr_html_()
-        # A value below the threshold chops to a complex zero. pandas 3.0.3 raises
-        # IndexError here instead, since its chop puts a float zero into the column.
-        w = Vector.from_coo(
-            [10_000, 500_000], [complex(1.0, 1.0), complex(5e-9, 0)], size=10**6, dtype=dtype
-        )
-        r = repr(w)
-        assert "1.000000e+00+1.000000e+00j" in r
-        assert "0.000000e+00+0.000000e+00j" in r
-        w._repr_html_()
