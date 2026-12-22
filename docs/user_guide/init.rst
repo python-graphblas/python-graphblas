@@ -49,6 +49,9 @@ Several threads may read the same Matrix or Vector at once, each computing into 
 own. A thread that changes an object while other threads use it must be kept apart from them,
 for example with a lock.
 
+Use graphblas once before you start the threads, for example ``gb.Matrix``. The first use
+imports and initializes it, and can raise an error if several threads do that at once.
+
 SuiteSparse:GraphBLAS defers some work on an object. In nonblocking mode, entries set one at a
 time are inserted later and the indices of a result may be left unsorted; in either mode, deleted
 entries are removed later, and a lookup table for a very sparse Matrix is built later, even if the
