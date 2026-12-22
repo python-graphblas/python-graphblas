@@ -1049,6 +1049,15 @@ def test_reduce_agg_count_exists_outputs(v):
     assert w.reduce(agg.mean).new() == 1
 
 
+@pytest.mark.parametrize(("dtype", "big"), [("FP32", 2.0**65), ("FP64", 2.0**511)])
+def test_sample_variance_of_large_values(dtype, big):
+    """The square of the sum overflows here, and the sum of the squares does not."""
+    v = Vector.from_coo(range(4), [big, 0, big, 0], dtype=dtype)
+    assert v.reduce(agg.stds).new().isclose(big / 3**0.5, rel_tol=1e-6)
+    A = v._as_matrix()
+    assert A.reduce_columnwise(agg.stds).new()[0].new().isclose(big / 3**0.5, rel_tol=1e-6)
+
+
 def test_reduce_agg_logaddexp2_integers():
     """logaddexp2 on integers computes 2**x in floating point, as on floats."""
     v = Vector.from_coo([0, 1], [-1, -1])
@@ -2054,15 +2063,6 @@ def test_python_int_beyond_64_bit_element_compares_exactly():
     assert (Scalar.from_value(2**64 - 1, dtype=dtypes.UINT64) == 2**64) is False
     # A float element compares with the int as a float, as numpy 2 does.
     assert (Vector.from_coo([0], [2.0**63]) == 2**63 + 1).new().to_coo()[1].tolist() == [True]
-
-
-@pytest.mark.parametrize(("dtype", "big"), [("FP32", 2.0**65), ("FP64", 2.0**511)])
-def test_sample_variance_of_large_values(dtype, big):
-    """The square of the sum overflows here, and the sum of the squares does not."""
-    v = Vector.from_coo(range(4), [big, 0, big, 0], dtype=dtype)
-    assert v.reduce(agg.stds).new().isclose(big / 3**0.5, rel_tol=1e-6)
-    A = v._as_matrix()
-    assert A.reduce_columnwise(agg.stds).new()[0].new().isclose(big / 3**0.5, rel_tol=1e-6)
 
 
 def test_select_value_thunk_of_another_type():
