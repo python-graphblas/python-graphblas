@@ -21,3 +21,13 @@ Scalar
 .. autoclass:: graphblas.Scalar
     :members:
     :special-members: __eq__, __bool__
+
+Tensor
+~~~~~~
+
+Experimental. See :ref:`the user guide <tensor>`.
+
+.. autoclass:: graphblas.Tensor
+    :members:
+
+.. autofunction:: graphblas.einsum
