@@ -1,17 +1,8 @@
-"""Small-operand op overhead.
+"""Time operations on small objects, which is mostly what Python adds to each call."""
 
-On ~100-element objects the C kernels are trivially fast, so these times isolate
-the Python-side cost of building an expression and resolving operators. The
-``time_build_*`` benchmarks stop at the expression object (no ``.new()``) to
-separate expression construction from evaluation.
-"""
+from graphblas import Matrix, Vector, binary, monoid, semiring, unary
 
-from graphblas import binary, monoid, semiring, unary
-
-try:
-    from . import common
-except ImportError:
-    import common
+from .common import make_dense
 
 
 class SmallVector:
@@ -19,16 +10,12 @@ class SmallVector:
     param_names = ["size"]
 
     def setup(self, size):
-        # Dense vectors so every op touches ``size`` elements.
-        self.v = common.make_dense_vector(size, seed=20)
-        self.u = common.make_dense_vector(size, seed=21)
-        # The target of time_assign_into. It starts as the result, so every call writes
-        # the same values; assigning into v would feed back, and v would decay toward 0.
-        self.w = self.v.ewise_mult(self.u, binary.times).new()
+        self.v = Vector.from_dense(make_dense(size, seed=1))
+        self.u = Vector.from_dense(make_dense(size, seed=2))
+        self.w = Vector(float, size)
 
     def time_build_ewise_mult(self, size):
-        # Expression only, not evaluated: pure construction overhead.
-        self.v.ewise_mult(self.u, binary.times)
+        self.v.ewise_mult(self.u, binary.times)  # Not computed
 
     def time_ewise_mult(self, size):
         self.v.ewise_mult(self.u, binary.times).new()
@@ -45,8 +32,7 @@ class SmallVector:
     def time_reduce(self, size):
         self.v.reduce(monoid.plus).new()
 
-    def time_assign_into(self, size):
-        # The `<<` update path: evaluate into an existing object with no mask/accum.
+    def time_update(self, size):
         self.w << self.v.ewise_mult(self.u, binary.times)
 
 
@@ -55,9 +41,8 @@ class SmallMatrix:
     param_names = ["dim"]
 
     def setup(self, dim):
-        # Dense dim x dim (dim**2 entries): 100 or 10000 nonzeros.
-        self.A = common.make_dense_matrix(dim=dim, seed=22)
-        self.B = common.make_dense_matrix(dim=dim, seed=23)
+        self.A = Matrix.from_dense(make_dense(dim, dim, seed=3))
+        self.B = Matrix.from_dense(make_dense(dim, dim, seed=4))
 
     def time_ewise_mult(self, dim):
         self.A.ewise_mult(self.B, binary.times).new()

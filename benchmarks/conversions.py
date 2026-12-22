@@ -1,98 +1,55 @@
-"""Import/export conversions between graphblas objects and numpy/scipy formats.
+"""Time conversions of about a million values to and from numpy and scipy."""
 
-Sparse conversions (from_coo/to_coo, scipy interop) run on ~1e6 nonzeros. Dense
-conversions use a separate fully dense 1000x1000 matrix so nothing materializes a
-1e6 x 1e6 dense array.
-"""
+import scipy.sparse as sp
 
-import numpy as np
+from graphblas import Matrix, Vector, binary, io
 
-from graphblas import Matrix, Vector, io
-
-try:
-    from . import common
-except ImportError:
-    import common
+from .common import LARGE_N, LargeBenchmark, make_coo, make_dense, make_matrix, make_vector
 
 
-class MatrixCoo:
-    number = 1
-    repeat = 5
-    warmup_time = 0
-    timeout = 300
-
+class MatrixConvert(LargeBenchmark):
     def setup(self):
-        self.rows, self.cols, self.vals = common.make_coo(common.LARGE_N, common.LARGE_NNZ, seed=40)
-        self.M = common.make_matrix(seed=40)
+        self.coo = make_coo(seed=1)
+        self.A = make_matrix(seed=1)
+        self.dense = make_dense(1000, 1000, seed=2)
+        self.D = Matrix.from_dense(self.dense)
+        self.scipy = sp.random(10_000, 10_000, density=0.01, format="csr", random_state=3)
+        self.S = io.from_scipy_sparse(self.scipy)
 
     def time_from_coo(self):
-        Matrix.from_coo(
-            self.rows,
-            self.cols,
-            self.vals,
-            nrows=common.LARGE_N,
-            ncols=common.LARGE_N,
-            dup_op="plus",
-        )
+        Matrix.from_coo(*self.coo, nrows=LARGE_N, ncols=LARGE_N, dup_op=binary.plus)
 
     def time_to_coo(self):
-        self.M.to_coo()
-
-
-class MatrixDense:
-    number = 1
-    repeat = 5
-    warmup_time = 0
-    timeout = 300
-
-    def setup(self):
-        self.dense = np.random.default_rng(41).random((common.DENSE_DIM, common.DENSE_DIM))
-        self.M = Matrix.from_dense(self.dense)
+        self.A.to_coo()
 
     def time_from_dense(self):
         Matrix.from_dense(self.dense)
 
     def time_to_dense(self):
-        self.M.to_dense()
-
-
-class MatrixScipy:
-    number = 1
-    repeat = 5
-    warmup_time = 0
-    timeout = 300
-
-    def setup(self):
-        self.sp = common.make_scipy(seed=42)
-        self.M = io.from_scipy_sparse(self.sp)
+        self.D.to_dense()
 
     def time_from_scipy_sparse(self):
-        io.from_scipy_sparse(self.sp)
+        io.from_scipy_sparse(self.scipy)
 
     def time_to_scipy_sparse(self):
-        io.to_scipy_sparse(self.M, format="csr")
+        io.to_scipy_sparse(self.S, format="csr")
 
 
-class VectorConvert:
-    number = 1
-    repeat = 5
-    warmup_time = 0
-    timeout = 300
-
+class VectorConvert(LargeBenchmark):
     def setup(self):
-        self.v = common.make_vector(seed=43)
-        self.idx, self.vals = self.v.to_coo()
-        self.dense_arr = np.random.default_rng(44).random(common.LARGE_N)
-        self.dv = Vector.from_dense(self.dense_arr)
+        self.v = make_vector(seed=4)
+        self.coo = self.v.to_coo()
+        self.dense = make_dense(LARGE_N, seed=5)
+        self.d = Vector.from_dense(self.dense)
 
     def time_from_coo(self):
-        Vector.from_coo(self.idx, self.vals, size=common.LARGE_N, dup_op="plus")
+        Vector.from_coo(*self.coo, size=LARGE_N)
 
     def time_to_coo(self):
         self.v.to_coo()
 
     def time_from_dense(self):
-        Vector.from_dense(self.dense_arr)
+        Vector.from_dense(self.dense)
 
     def time_to_dense(self):
-        self.dv.to_dense()
+        self.d.to_dense()
