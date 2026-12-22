@@ -129,6 +129,10 @@ def _check_keys(keys, size, size_name):
         raise IndexOutOfBound(f"key {key} is out of range for {size_name}={size}")
 
 
+def _reposition(updater, indices, chunk):
+    updater[indices] = chunk
+
+
 def _check_repeats(A, indptr, indices):
     """Return ``A``, or raise ValueError if an index repeats within a row (or column).
 
@@ -153,10 +157,6 @@ def _check_repeats(A, indptr, indices):
         if repeats:
             raise ValueError("Duplicate indices found within a row or column")
     return A
-
-
-def _reposition(updater, indices, chunk):
-    updater[indices] = chunk
 
 
 def _power(updater, A, n, op):
