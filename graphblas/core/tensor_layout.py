@@ -109,7 +109,10 @@ def move(M, shape, layout, rows, cols):
     """``(M, layout)`` with the axes ``rows`` in the rows and ``cols`` in the columns.
 
     A tuple of axes must be in that order. The order of the axes in a set does not matter, and
-    ``move`` uses one that costs least. There are two ways to move the entries:
+    ``move`` uses one that costs least. An axis may be in both groups, as in ``contract``: then
+    an entry at ``i`` along this axis is at ``i`` in the rows and in the columns.
+
+    There are two ways to move the entries:
 
     - Rotate the order of the axes. ``(0|1,2)`` becomes ``(1|2,0)`` by a transpose to
       ``(1,2|0)`` and a reshape. A reshape may also come before the transpose. One transpose
@@ -227,3 +230,31 @@ def reduce(M, shape, layout, axes, op, opts, *, by_position=False):
     M, layout = move(M, shape, layout, kept, axes)
     result = M.reduce_rowwise(op).new(**opts)
     return result._as_matrix().dup(), Layout(layout.rows, ())
+
+
+def contract(A, a_layout, B, b_layout, shape, output, op):
+    """``(expr, layout)`` of the product of two Tensors with a semiring.
+
+    The operands share one numbering of axes, and ``shape`` has the size of each axis. An axis of
+    both operands that is not in ``output`` is summed. The result has every other axis, also
+    those of one operand that are not in ``output``.
+    """
+    a_axes, b_axes = set(a_layout.rows + a_layout.cols), set(b_layout.rows + b_layout.cols)
+    shared, a_only, b_only = a_axes & b_axes, a_axes - b_axes, b_axes - a_axes
+    if not a_only and not b_only:
+        B, _ = move(B, shape, b_layout, *a_layout)
+        return A.ewise_mult(B, op.binaryop), a_layout
+    # One Matrix product. A shared axis that stays in the output is a batch axis: it is among
+    # the summed axes, so that entries meet only at the same index, and once more on the other
+    # side of one operand, so that it is in the result. That operand has to be built again.
+    # So this is the one with fewer entries, which also follows the axis order of the other.
+    batch = tuple(sorted(shared & output))
+    if A.nvals >= B.nvals:
+        A, a_layout = move(A, shape, a_layout, a_only, shared)
+        cols = (*batch, *sorted(b_only)) if batch else b_only
+        B, b_layout = move(B, shape, b_layout, a_layout.cols, cols)
+    else:
+        B, b_layout = move(B, shape, b_layout, shared, b_only)
+        rows = (*batch, *sorted(a_only)) if batch else a_only
+        A, a_layout = move(A, shape, a_layout, rows, b_layout.rows)
+    return A.mxm(B, op), Layout(a_layout.rows, b_layout.cols)

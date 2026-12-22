@@ -91,6 +91,7 @@ _SPECIAL_ATTRS = {
     "binary",
     "core",
     "dtypes",
+    "einsum",  # Experimental
     "exceptions",
     "indexbinary",
     "indexunary",
@@ -314,8 +315,10 @@ def _load(name):
     if name in {"Matrix", "Vector", "Scalar", "Recorder"}:
         module = _import_module(f".core.{name.lower()}", __name__)
         globals()[name] = getattr(module, name)
-    elif name == "Tensor":
-        module = _import_module(".core.tensor", __name__)
+    elif name in {"Tensor", "einsum"}:
+        module = _import_module(
+            f".core.{'tensor_einsum' if name == 'einsum' else 'tensor'}", __name__
+        )
         globals()[name] = getattr(module, name)
     elif name == "MAX_SIZE":
         from .core import lib

@@ -5,10 +5,23 @@ import numpy as np
 import pytest
 
 import graphblas as gb
-from graphblas import Matrix, Scalar, Tensor, Vector, agg, binary, dtypes, monoid, semiring
+from graphblas import (
+    Matrix,
+    Scalar,
+    Tensor,
+    Vector,
+    agg,
+    binary,
+    dtypes,
+    indexbinary,
+    monoid,
+    semiring,
+)
 from graphblas.core import _supports_udfs as supports_udfs
+from graphblas.core import tensor_einsum
 from graphblas.core import tensor_layout as tl
-from graphblas.exceptions import IndexOutOfBound
+from graphblas.core.operator.indexbinary import _has_idxbinop
+from graphblas.exceptions import DimensionMismatch, IndexOutOfBound
 
 from .conftest import autocompute
 
@@ -419,3 +432,160 @@ def test_autocompute(X):
     assert expr.reduce().to_scalar().value == 6
     assert expr.new().isequal(expr)
     assert expr.new(int).dtype == dtypes.INT64
+
+
+# Each kind of index: free, summed, in both operands and the output, or in one operand only
+EINSUMS = [
+    "ijk,kl->ijl", "ij,jk->ki", "ij,jk", "bij,bjk->bik", "abij,abjk->iakb", "ij,ij->ij",
+    "ij,ji->i", "ijk,kji->", "i,j->ij", "ij,kl->ljik", "ijk,j->i", "ijk,l->kj", "ib,jb->ijb",
+    ",ij->ji", "ijk->kj", "ijk->", "ij->ji", "ji", ",->",
+]  # fmt: skip
+
+
+@pytest.mark.parametrize("subscripts", EINSUMS)
+def test_einsum(subscripts):
+    """The same values as numpy, with an entry wherever two entries meet."""
+    sizes = dict(zip("abijkl", (2, 3, 3, 4, 2, 5), strict=True))
+    terms = subscripts.split("->")[0].split(",")
+    for density in [(0.2, 0.9), (0.9, 0.2)]:
+        arrays = [
+            random_array([sizes[x] for x in term], density=d, dtype=int)
+            for term, d in zip(terms, density, strict=False)
+        ]
+        tensors = [to_tensor(x, random_layout(x.ndim)) for x in arrays]
+        expr = gb.einsum(subscripts, *tensors)
+        expected = np.einsum(subscripts, *arrays)
+        assert expr.shape == expected.shape
+        check(expr.new(), expected)  # the values are positive, so no sum is 0
+        n_products = np.einsum(subscripts, *(x != 0 for x in arrays), dtype=int)
+        if len(terms) == 2:
+            check(gb.einsum(subscripts, *tensors, op=semiring.plus_pair).new(), n_products)
+
+
+@pytest.mark.parametrize(
+    ("op", "a_dtype", "b_dtype", "first"),
+    [
+        (semiring.plus_times, "INT8", "INT8", True),
+        (semiring.plus_times, "INT8", "FP64", True),
+        (semiring.lor_land, "INT8", "FP64", True),
+        (semiring.min_plus, "FP64", "INT8", True),
+        (semiring.max_plus, "FP64", "FP64", True),
+        (semiring.min_plus, "INT8", "INT8", False),
+        (semiring.max_plus, "INT8", "INT8", False),
+        (semiring.plus_pair, "FP64", "FP64", False),
+    ],
+)
+def test_einsum_sums_first(op, a_dtype, b_dtype, first, monkeypatch):
+    """An index of one operand is summed before the product where the result is the same."""
+    values = np.random.default_rng(0)  # all of INT8, so that some sums wrap around
+    A = Tensor.from_dense(values.integers(-128, 128, (3, 4, 2)), dtype=a_dtype)
+    B = Tensor.from_dense(values.integers(-128, 128, (4, 5)), dtype=b_dtype)
+    contract, layouts = tl.contract, []
+
+    def spy(M, m_layout, N, n_layout, *args):
+        layouts.append(sorted(sum((*m_layout, *n_layout), ())))
+        return contract(M, m_layout, N, n_layout, *args)
+
+    monkeypatch.setattr(tl, "contract", spy)
+    result = gb.einsum("ija,jk->i", A, B, op=op).new()
+    monkeypatch.setattr(tensor_einsum, "_can_sum_first", lambda op: False)
+    assert result.isequal(gb.einsum("ija,jk->i", A, B, op=op).new(), check_dtype=True)
+    every_axis = [0, 1, 1, 2, 3]
+    assert layouts == [[0, 1, 1] if first else every_axis, every_axis]
+
+
+def test_einsum_semirings():
+    """The multiply keeps the order of the operands, whichever of them has more entries."""
+    x, y = random_array((2, 3, 4), density=0.3), random_array((2, 4, 5), density=0.9)
+    for subscripts, a, b, a_wide, b_wide in [
+        ("bij,bjk->bik", x, y, x[:, :, :, None], y[:, None]),
+        ("bjk,bij->bik", y, x, y[:, None], x[:, :, :, None]),
+    ]:
+        found = (a_wide != 0) & (b_wide != 0)
+        for op, func in [
+            (semiring.min_plus, np.add),
+            (semiring.min_first, lambda a, b: a + 0 * b),
+            (semiring.min_second, lambda a, b: b + 0 * a),
+            (semiring.min_minus, np.subtract),
+        ]:
+            result = gb.einsum(subscripts, to_tensor(a), to_tensor(b), op=op).new()
+            expected = np.where(found, func(a_wide, b_wide), np.inf).min(axis=2)
+            np.testing.assert_array_equal(result.to_dense(fill_value=np.inf), expected)
+    # The multiply does not distribute over the sum, so a sum by hand gives another result
+    T = Tensor.from_dense([[1, 1], [0, 1]], missing_value=0)
+    v = T.reduce(axis=0).new()
+    assert gb.einsum("ij,j->", T, v, op="plus_pair").new().to_scalar().value == 3
+
+
+def test_einsum_operands(X):
+    x = X.to_dense(fill_value=0)
+    a = random_array((4, 5))
+    A = Matrix.from_dense(a, missing_value=0)
+    v = Vector.from_dense([1.0, 2.0, 3.0])
+    check(gb.einsum("ijk,kl->ijl", X, A).new(), np.einsum("ijk,kl->ijl", x, a))
+    check(gb.einsum("ijk,lk->ijl", X, A.T).new(), np.einsum("ijk,lk->ijl", x, a.T))
+    check(gb.einsum("ijk,j->ik", X, v).new(), np.einsum("ijk,j->ik", x, [1, 2, 3]))
+    half = Matrix.from_dense(a / 2, missing_value=0)
+    check(gb.einsum("ijk,kl->ijl", X.dup(int), half).new(), np.einsum("ijk,kl->ijl", x, a / 2))
+    # Every element of an array is an entry
+    assert gb.einsum("ijk,kl->il", X, a).new().nvals == 10
+    assert gb.einsum("ij,jk->ik", A, A.T, op=semiring.lor_land).new().dtype == dtypes.BOOL
+    assert gb.einsum("ij->i", A.dup(bool), op=semiring.lor_land).new().dtype == dtypes.BOOL
+    expr = gb.einsum("ijk,kl->ijl", X, A)
+    assert repr(expr).startswith("gb.TensorExpression  shape (2, 3, 5)  dtype FP64\neinsum('ijk")
+    assert ", X, " in repr(expr)
+    n = 2**40
+    T = Tensor.from_coo([[1, n - 1], [5, 6]], [2, 3], shape=(n, n))
+    assert gb.einsum("ij,ij->ij", T, T).new().to_coo()[1].tolist() == [4, 9]
+    assert gb.einsum("ij,ij->", T, T).new().to_scalar().value == 13
+    with pytest.raises(ValueError, match=r"2\*\*60"):
+        gb.einsum("bi,bj->bij", T, T).new()
+
+
+@pytest.mark.parametrize(
+    ("subscripts", "n", "error", "match"),
+    [
+        ("ij,jk->ik", 1, ValueError, "1 operands"),
+        ("ij,jk,kl->il", 3, NotImplementedError, "one or two"),
+        ("...i,ij->j", 2, NotImplementedError, "..."),
+        ("ii->i", 1, NotImplementedError, "repeated"),
+        ("ijk->i", 1, ValueError, "does not name"),
+        ("i1->i", 1, ValueError, "does not name"),
+        ("ij->ii", 1, ValueError, "bad output"),
+        ("ij->k", 1, ValueError, "bad output"),
+        ("ij,jk->ik", 2, DimensionMismatch, "sizes 3 and 2"),
+        (5, 1, TypeError, "subscripts"),
+    ],
+)
+def test_einsum_errors(subscripts, n, error, match):
+    T = Tensor.from_dense(np.ones((2, 3)))
+    with pytest.raises(error, match=match):
+        gb.einsum(subscripts, *[T] * n)
+
+
+@pytest.mark.parametrize("op", [semiring.plus_pair, semiring.any_pair, semiring.lor_land])
+def test_einsum_one_operand_keeps_dtype(op):
+    """One operand is not multiplied, so a semiring that returns another dtype would cast it."""
+    T = Tensor.from_coo([[0, 0, 1], [0, 1, 0]], [1.5, 2.5, -3.7], shape=(2, 2))
+    for subscripts in ["ij->i", "ij->ji"]:
+        with pytest.raises(TypeError, match="does not multiply"):
+            gb.einsum(subscripts, T, op=op)
+    check(gb.einsum("ij->i", T, op=semiring.max_first).new(), [2.5, -3.7])
+
+
+@pytest.mark.skipif(not supports_udfs or not _has_idxbinop, reason="needs an IndexBinaryOp")
+def test_einsum_index_binary_op(X):
+    """An IndexBinaryOp would read the row and column numbers of the stored Matrix."""
+    op = indexbinary.register_anonymous(lambda x, ix, jx, y, iy, jy, theta: ix + jy, "row_plus_col")
+    with pytest.raises(NotImplementedError, match="row and column numbers"):
+        gb.einsum("ijk,ijl->kl", X, X, op=semiring.register_anonymous(monoid.max, op(0)))
+
+
+def test_einsum_bad_operators(X):
+    with pytest.raises(TypeError, match="needs a Semiring"):
+        gb.einsum("ijk,ijk->", X, X, op=monoid.plus)
+    with pytest.raises(TypeError, match="einsum needs a Tensor"):
+        gb.einsum("ijk,->", X, 5)
+    if suitesparse:
+        with pytest.raises(NotImplementedError, match="row and column numbers"):
+            gb.einsum("ijk,ijk->", X, X, op=semiring.ss.min_firsti)

@@ -21,6 +21,7 @@ from . import automethods
 from . import tensor_layout as tl
 from .base import BaseExpression, BaseType
 from .matrix import Matrix, TransposedMatrix
+from .operator.indexbinary import _BoundIndexBinaryOp
 from .scalar import Scalar
 from .tensor_layout import Layout
 from .utils import _output_types
@@ -473,6 +474,14 @@ class TensorExpression(BaseExpression):
 
 _output_types[Tensor] = Tensor
 _output_types[TensorExpression] = Tensor
+
+
+def _check_not_positional(op):
+    if op.is_positional or isinstance(getattr(op, "binaryop", op), _BoundIndexBinaryOp):
+        raise NotImplementedError(
+            f"A Tensor does not support {op}: it would use row and column numbers of the stored "
+            "Matrix, not indices of the Tensor"
+        )
 
 
 def _unpickle(M, shape, layout, name):
