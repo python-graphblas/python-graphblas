@@ -300,8 +300,8 @@ def _get_chunk(length, max_length, num_shown):
 
 
 def _to_str(val):
-    """Like ``str(val)``, but NumPy scalars in a list or tuple show as plain numbers."""
-    if isinstance(val, list):
+    """Like ``str(val)``, but NumPy scalars in a list, tuple or array show as plain numbers."""
+    if isinstance(val, (list, np.ndarray)):
         return f"[{', '.join(map(_to_str, val))}]"
     if isinstance(val, tuple):
         return f"({', '.join(map(_to_str, val))}{',' * (len(val) == 1)})"
@@ -368,8 +368,8 @@ def _format_inexact(vals):
 
 
 def _make_column(header, cells):
-    if (max_width := _display_option("max_colwidth")) is not None:
-        max_width = max(max_width, 3)
+    max_width = _display_option("max_colwidth")
+    if max_width is not None and max_width > 3:
         cells = [s if len(s) <= max_width else f"{s[: max_width - 3]}..." for s in cells]
     return [header, *cells]
 

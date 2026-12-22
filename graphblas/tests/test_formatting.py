@@ -228,6 +228,8 @@ def test_repr_display_options(monkeypatch):
     assert get_table(w) == ["   index  val", "0    500 1.5!", "1    600  NaN"]
     set_options(monkeypatch, max_colwidth=5, precision=3)
     assert get_table(v)[1].split()[:3] == ["value", "1...", "2.0"]
+    set_options(monkeypatch, max_colwidth=3)  # Too short to shorten to
+    assert get_table(v)[1].split()[:3] == ["value", "1.23456", "2.0"]
     set_options(monkeypatch, max_colwidth=None)
     w = Vector.from_coo(np.arange(70) * 10 + 500, np.nan, size=10**6)
     assert [line.split() for line in get_table(w)[-2:]] == [["9", "590", "NaN"], ["..."] * 3]
@@ -269,6 +271,7 @@ def test_repr_html_escapes_text():
     [
         ([("x", np.int16), ("y", np.float32)], (1, 2.5), "(1, 2.5)"),
         ((np.int32, (2,)), (3, 4), "[3, 4]"),
+        ([("x", np.int8, (2, 1))], (((3,), (4,)),), "([[3], [4]],)"),
     ],
 )
 def test_repr_udt_large(np_type, values, text):
