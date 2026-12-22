@@ -4,6 +4,7 @@ from operator import methodcaller
 import numpy as np
 
 from ..dtypes import lookup_dtype
+from ._scipy import _same_bits
 
 
 def from_networkx(G, nodelist=None, dtype=None, weight="weight", name=None):
@@ -16,8 +17,7 @@ def from_networkx(G, nodelist=None, dtype=None, weight="weight", name=None):
     nodelist : list, optional
         List of nodes in the nx.Graph. If not provided, all nodes will be used.
     dtype : optional
-        A built-in data type (bool, int, float or complex). If not provided, it
-        is inferred from the weights.
+        A built-in data type. If not provided, it is inferred from the weights.
     weight : str or None, default="weight"
         Edge attribute that gives the value of an edge; an edge without it is 1.
         If None, every edge is 1. Parallel edges of a multigraph are summed.
@@ -34,8 +34,9 @@ def from_networkx(G, nodelist=None, dtype=None, weight="weight", name=None):
         If the graph has no nodes, or ``nodelist`` is empty, repeats a node, or
         names one the graph does not have.
     ValueError
-        If a weight is not a bool, int (at most 64 bits), float or complex scalar,
-        or ``dtype`` is a user-defined type.
+        If the weights do not have a built-in data type: bool, int (at most 64 bits),
+        float, or, with the ``suitesparse`` backend, complex. Or if ``dtype`` is a
+        user-defined type.
 
     Notes
     -----
@@ -52,9 +53,7 @@ def from_networkx(G, nodelist=None, dtype=None, weight="weight", name=None):
         dtype = lookup_dtype(dtype)
         if dtype._is_udt:
             # numpy would read the weights as the fields or elements of one UDT value
-            raise ValueError(
-                f"dtype must be a built-in bool, int, float or complex type, not the UDT {dtype}"
-            )
+            raise ValueError(f"dtype must be a built-in data type, not the UDT {dtype}")
         dtype = dtype.np_type
 
     # These checks and errors are the same as in nx.to_scipy_sparse_array
@@ -79,7 +78,7 @@ def from_networkx(G, nodelist=None, dtype=None, weight="weight", name=None):
     if values.size == 0:
         # There is no weight to infer a dtype from. nx.to_scipy_sparse_array uses float64 too.
         return Matrix(np.float64 if dtype is None else dtype, n, n, name=name)
-    if (values == values[0]).all():
+    if _same_bits(values):
         # from_coo stores a single value as iso
         A = Matrix.from_coo(rows, cols, values[0], nrows=n, ncols=n, name=name)
         if A.nvals == values.size:  # no parallel edges to sum
@@ -159,13 +158,13 @@ def _to_values(weights, dtype, weight):
         # Sequences of one length, which from_coo would read as a UDT
         got = f"arrays of shape {values.shape[1:]}"
     elif values.size > 0 and _builtin_dtype(values.dtype) is None:
-        # Strings, objects (such as ints beyond 64 bits), or a numpy type like float16
+        # Strings, objects (such as ints beyond 64 bits), or a numpy type that is not built
+        # in, such as float16, or complex128 with the suitesparse-vanilla backend
         got = f"dtype {values.dtype}"
     else:
         return values
     raise ValueError(
-        "edge weights must be bool, int (at most 64 bits), float or complex scalars; "
-        f"attribute {weight!r} gives {got}"
+        f"edge weights must have a built-in data type; attribute {weight!r} gives {got}"
     )
 
 

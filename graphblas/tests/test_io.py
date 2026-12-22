@@ -280,6 +280,14 @@ def test_from_networkx_undirected_selfloop_keeps_its_weight(wt, dtype):
 
 
 @pytest.mark.skipif("not nx")
+def test_from_networkx_keeps_the_sign_of_zero():
+    # -0.0 equals 0.0, but they must not be stored as one iso value
+    G = nx.DiGraph()
+    G.add_weighted_edges_from([(0, 1, 0.0), (1, 2, -0.0)])
+    assert np.signbit(gb.io.from_networkx(G).to_coo()[2]).tolist() == [False, True]
+
+
+@pytest.mark.skipif("not nx")
 def test_from_networkx_int_and_float_nodes():
     # The node 2.5 is not the node 2, and the neighbor 2.0 is
     G = nx.Graph()
