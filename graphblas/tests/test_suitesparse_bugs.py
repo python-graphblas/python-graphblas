@@ -1,10 +1,24 @@
 """Updates that are wrong, or crash, without the workarounds in core/suitesparse_bugs.py."""
 
+import itertools
+
 import numpy as np
 import pytest
 from numpy.testing import assert_array_equal
 
-from graphblas import Matrix, Scalar, Vector, agg, backend, binary, dtypes, monoid, semiring
+from graphblas import (
+    Matrix,
+    Scalar,
+    Vector,
+    agg,
+    backend,
+    binary,
+    dtypes,
+    indexunary,
+    monoid,
+    semiring,
+    unary,
+)
 from graphblas.exceptions import DimensionMismatch, DomainMismatch, EmptyObject
 
 from .conftest import op_items
@@ -171,3 +185,90 @@ def test_combine_vectors_over_empty_dimension():
     w = Vector.from_coo([0], [7], dtype="UINT8", size=4)
     w(binary.plus) << v @ A
     assert w.isequal(Vector.from_coo([0], [7], dtype="UINT8", size=4))
+
+
+def test_apply_does_not_change_its_input():
+    """``C(M.S) << A.apply(op)`` leaves A alone when its indices are unsorted.
+
+    Those of a new product can be, but not in blocking mode, so this imports them.
+    """
+    A = Matrix.from_dcsr([0], [0, 3], [2, 0, 4], [-4, 1, 1], nrows=99, ncols=99)
+    C = Matrix.from_coo([0, 0, 1], [0, 2, 3], 7, nrows=99, ncols=99)
+    M = Matrix.from_coo([0, 0], [0, 1], True, nrows=99, ncols=99)
+    C(M.S) << A.apply(unary.ainv)
+    assert A.isequal(Matrix.from_coo([0, 0, 0], [0, 2, 4], [1, -4, 1], nrows=99, ncols=99))
+    assert C.isequal(Matrix.from_coo([0, 0, 1], [0, 2, 3], [-1, 7, 7], nrows=99, ncols=99))
+
+
+def test_masked_apply_with_udt_cscalar():
+    udt = dtypes.register_anonymous(np.dtype([("masked_apply", np.int32)]))
+    v = Vector.from_dense(np.ones(3, udt.np_type), dtype=udt)
+    w = Vector(udt, 3)
+    right = v[0].new(is_cscalar=True)
+    w(Vector.from_coo([1], [True], size=3).S) << v.apply(binary.second, right=right)
+    assert w.nvals == 1
+    assert w[1].new().isequal(v[1].new())
+
+
+def test_apply_and_transpose_of_unsorted_input():
+    """A masked or accumulated apply or transpose is right when its input's indices are unsorted.
+
+    It also leaves the input as it was.
+    """
+    # Large enough that every Matrix here is stored as sparse or hypersparse, not bitmap
+    A = Matrix.from_coo([0, 0, 0], [2, 0, 4], [-4, 1, 1], nrows=99, ncols=99)
+    unsorted = Matrix.from_dcsr([0], [0, 3], [2, 0, 4], [-4, 1, 1], nrows=99, ncols=99)
+    M = Matrix.from_coo([0, 0, 2], [0, 1, 0], True, nrows=99, ncols=99)
+    exprs = [
+        lambda X: X.apply(unary.ainv),
+        lambda X: X.apply(binary.times, right=2),
+        lambda X: X.apply(binary.minus, left=10),
+        lambda X: X.apply(indexunary.colindex),
+        lambda X: X.T.apply(unary.ainv),
+        lambda X: X.T,
+    ]
+    updates = [
+        lambda C, X, expr: X(M.S) << expr(X),
+        lambda C, X, expr: X(~M.S) << expr(X),
+        lambda C, X, expr: X(binary.plus) << expr(X),
+        lambda C, X, expr: C(M.S) << expr(X),
+        lambda C, X, expr: C(X.S) << expr(X),
+        lambda C, X, expr: C(binary.plus) << expr(X),
+        lambda C, X, expr: C(M.S, binary.plus) << expr(X),
+    ]
+    for expr, update, orientation in itertools.product(exprs, updates, ["by_row", "by_col"]):
+        results = []
+        for X in [A.dup(), unsorted.dup()]:
+            C = Matrix.from_coo([0, 0, 1], [0, 2, 3], 7, nrows=99, ncols=99)
+            if suitesparse:
+                C.ss.config["format"] = orientation
+            update(C, X, expr)
+            results.append((C, X))
+        (C1, X1), (C2, X2) = results
+        assert C1.isequal(C2)
+        assert X1.isequal(X2)
+
+
+@pytest.mark.skipif("not suitesparse")
+def test_apply_of_unsorted_input():
+    """As ``test_apply_and_transpose_of_unsorted_input``, for a Vector."""
+    v = Vector.from_coo([2, 0, 4], [-4, 1, 1], size=5)
+    unsorted = Vector.ss.import_sparse(size=5, indices=[2, 0, 4], values=[-4, 1, 1])
+    m = Vector.from_coo([0, 1], True, size=5)
+    updates = [
+        lambda w, x: x(m.S) << x.apply(unary.ainv),
+        lambda w, x: x(binary.plus) << x.apply(binary.times, right=2),
+        lambda w, x: w(m.S) << x.apply(unary.ainv),
+        lambda w, x: w(x.S) << x.apply(unary.ainv),
+        lambda w, x: w(binary.plus) << x.apply(unary.ainv),
+    ]
+    for update in updates:
+        results = []
+        for x in [v.dup(), unsorted.dup()]:
+            w = Vector.from_coo([0, 2, 3], 7, size=5)
+            w.ss.config["sparsity_control"] = "sparse"
+            update(w, x)
+            results.append((w, x))
+        (w1, x1), (w2, x2) = results
+        assert w1.isequal(w2)
+        assert x1.isequal(x2)

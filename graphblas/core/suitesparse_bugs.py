@@ -12,6 +12,8 @@ _clear_iso_output      ``w[:] = 0; w << u + v`` gives wrong values or crashes   
 _without_full_mask     ``C(M.S, accum) << A`` crashes if M has every entry      10.6.0
 _is_empty_sum          ``A.reduce_rowwise()`` has entries if A has 0 columns;   10.6.0
                        the same for ``A @ B``
+_sort_indices          ``C(M.S) << A.apply(op)`` changes A, or ``A(M.S) <<``    not yet
+                       is wrong, if A is a new product such as ``B @ B``
 =====================  =======================================================  ========
 
 A workaround is skipped in versions that have the fix. Once we support only those, remove it and
@@ -46,6 +48,8 @@ def avoid_bugs(output, expr, mask, accum, replace, opts):
             mask = _without_full_mask(mask)
         elif mask is accum is None and "_eWise" in expr.cfunc_name and not output._is_scalar:
             _clear_iso_output(output, expr, opts)
+    if expr.method_name in {"apply", "transpose"} and not (mask is accum is None):
+        _sort_indices(args)
     return args, mask, opts
 
 
@@ -107,3 +111,15 @@ def _is_empty_sum(expr):
     dense output.
     """
     return expr.method_name in _SUMS and 0 in expr.args[0].shape
+
+
+def _sort_indices(args):
+    """Sort the indices of the inputs of a masked or accumulated apply or transpose.
+
+    Products and some imports leave them unsorted. SuiteSparse:GraphBLAS shares the indices of
+    the input with the result, and then sorts them for the mask or accumulator. Values of the
+    input then belong to the wrong indices. Or the update fails with GxB_OUTPUT_IS_READONLY.
+    """
+    for arg in args:
+        if getattr(arg, "ndim", 0) > 0:  # a C scalar of a UDT has no ndim
+            arg.wait()
