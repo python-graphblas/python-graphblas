@@ -232,7 +232,7 @@ def __imul__(self, other):
 
 def __pow__(self, other):
     if type(other) is int and other == 2 and self.dtype.np_type.kind in "iuf":
-        # As numpy does. This is faster than `pow`, which also computes integers in FP64.
+        # As numpy does. `pow` is slower, and it computes integers in FP64.
         return call_op(self, self, binary.times)
     return call_op(self, other, binary.pow)
 
@@ -358,6 +358,13 @@ def _main():
     union = {
         "sub",
     }
+    shortcuts = {
+        "pow": (
+            '    if type(other) is int and other == 2 and self.dtype.np_type.kind in "iuf":\n'
+            "        # As numpy does. `pow` is slower, and it computes integers in FP64.\n"
+            "        return call_op(self, self, binary.times)\n"
+        ),
+    }
     custom = {
         "abs",
         "divmod",
@@ -387,6 +394,7 @@ def _main():
             out = ""
         lines.append(
             f"def __{method}__(self, other):\n"
+            f"{shortcuts.get(method, '')}"
             f"    return call_op(self, other, binary.{op}{out})\n\n"
         )
         lines.append(
