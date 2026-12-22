@@ -25,6 +25,7 @@ from ..utils import (
 from ._utils import (
     _pack_securely,
     _resolve_serialized_dtype,
+    _retype,
     _serialized_udt,
     _unclaim_taken,
     njit,
@@ -1809,10 +1810,8 @@ class ss:
         )
         rv = gb.Vector._from_obj(gb_obj, dtype, -1, name=name)
         rv._size = rv.size
-        if dtype._is_udt:
-            # Move the arrays, without a copy, to a Vector of ``dtype``
-            info = rv.ss.export(give_ownership=True, raw=True)
-            rv = cls.import_any(take_ownership=True, name=name, **info)
+        if type_carg != dtype._carg:
+            rv = _retype(rv, name)
         return rv
 
 

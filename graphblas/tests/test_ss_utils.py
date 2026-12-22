@@ -868,6 +868,9 @@ def test_deserialize_udt_with_another_c_name(cls, name):
             old = gb.dtypes.register_new(name, np_type)
         x = cls(old, *[3] * cls.ndim)
         x[(1, 1) if cls is Matrix else 1] = (7, 2.5)
+        x.ss.config.update(bitmap_switch=0.25, sparsity_control="bitmap")
+        if cls is Matrix:
+            x.ss.config.update(hyper_switch=0.5, format="by_col")
         data = x.ss.serialize()
         # Forget the dtype, so that it gets a new C name
         del registry[np_type]
@@ -877,6 +880,7 @@ def test_deserialize_udt_with_another_c_name(cls, name):
             assert new.jit_c_name != old.jit_c_name
             assert y.dtype is new
             assert (y.name, y.shape) == ("y", x.shape)
+            assert dict(y.ss.config) == dict(x.ss.config)
             assert y.to_coo()[-1].tolist() == [(7, 2.5)]
             # It is of the new type in GraphBLAS too
             z = cls(new, *x.shape)

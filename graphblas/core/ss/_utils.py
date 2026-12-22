@@ -84,10 +84,12 @@ def _serialized_name(data_obj, data_nbytes, obj_kind):
 
 
 def _serialized_udt(dtype, data_obj, data_nbytes, obj_kind):
-    """Return a new ``GrB_Type*`` to deserialize a UDT into. It is freed when collected.
+    """Return the ``GrB_Type*`` to deserialize a UDT into: that of ``dtype``, or a temporary one.
 
     SuiteSparse deserializes a UDT only into a type of the C name in the data. ``dtype`` can
-    have another C name here than it had in the process that serialized the object.
+    have another C name here than it had in the process that serialized the object. Then this
+    returns a new type of that name, which is freed when collected, and the caller must pass
+    the object to :func:`_retype`.
 
     SuiteSparse checks nothing else but the size, so this raises DomainMismatch if the data
     names another dtype. The data has only a registered name, or none, for a UDT whose string
@@ -105,10 +107,21 @@ def _serialized_udt(dtype, data_obj, data_nbytes, obj_kind):
                 f"{obj_kind} deserialize: the data holds {name}, not {dtype} ({dtype.np_type})"
             )
     c_name = _serialized_c_name(data_obj, data_nbytes, obj_kind)
+    if ffi.string(c_name).decode() == (dtype.jit_c_name or ""):
+        return dtype.gb_obj
     gb_type = ffi.new("GrB_Type*")
     info = lib.GxB_Type_new(gb_type, dtype.np_type.itemsize, c_name, ffi.NULL)
     check_status_carg(info, "Type", gb_type[0])
     return ffi.gc(gb_type, lib.GrB_Type_free)
+
+
+def _retype(x, name):
+    """Move the arrays and settings of ``x`` to a new object whose GrB_Type is ``x.dtype``'s."""
+    settings = {key: val for key, val in x.ss.config.items() if key != "sparsity_status"}
+    info = x.ss.export(give_ownership=True, raw=True)
+    rv = type(x).ss.import_any(take_ownership=True, name=name, **info)
+    rv.ss.config.update(settings)
+    return rv
 
 
 def _jit_c_source(name, funcname, jit_c_definition, types=()):
