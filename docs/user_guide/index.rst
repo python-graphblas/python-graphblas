@@ -22,9 +22,9 @@ Topics
     types
     operators
     operations
-    recipes
     init
     io
     udf
     udt
     recorder
+    recipes

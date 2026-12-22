@@ -90,4 +90,5 @@ row with ``Matrix.ss.sort``. It breaks ties by index, smaller first. Then take t
 For the ``k`` smallest values, use ``how="smallest"`` or ``binary.lt``. For each column
 instead of each row, pass ``order="columnwise"`` to either method, take ``P[:2, :]``, and
 unpack ``_, cols, rows`` from ``to_coo()``. For a Vector, ``v.ss.selectk("largest", k)``
-keeps its ``k`` largest values in place, breaking ties arbitrarily.
+returns a Vector with only its ``k`` largest values, at their indices, breaking ties
+arbitrarily.
