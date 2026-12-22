@@ -189,6 +189,32 @@ def _concat_mn(tiles, *, is_matrix=None):
     return new_tiles, m, n, is_matrix
 
 
+def _check_sort_op(op):
+    """Raise unless ``op``, the typed comparator for ``ss.sort``, may be a strict ordering.
+
+    SuiteSparse:GraphBLAS 10.5.3 compares with op(a, b) and op(b, a) and breaks a tie by
+    index only when both are false. An op that is true for equal values (le, ge, eq) makes
+    its partition run past the array, and the process crashes or hangs; one that is true
+    both ways for unequal values (ne, lxor) gives an arbitrary order. Of the built-in ops
+    that return BOOL, only lt and gt (numpy's less and greater, and islt and isgt, which
+    return BOOL for BOOL values) order values strictly; SuiteSparse rejects an op that does
+    not return BOOL itself. An op of the user's own cannot be checked, and is the user's to
+    get right.
+    """
+    from ... import _STANDARD_OPERATOR_NAMES
+
+    if (
+        op.return_type.name == "BOOL"
+        and f"binary.{op.parent.name}" in _STANDARD_OPERATOR_NAMES
+        and op.name not in {"lt", "gt", "numpy.less", "numpy.greater", "islt", "isgt"}
+    ):
+        raise ValueError(
+            f"ss.sort needs a strict ordering as op, such as binary.lt (ascending) or "
+            f"binary.gt (descending); binary.{op.name} is not one, and SuiteSparse:GraphBLAS "
+            "may crash or hang with it, or return an arbitrary order"
+        )
+
+
 def _as_matrix(x):
     return x._as_matrix() if hasattr(x, "_as_matrix") else x
 
@@ -4678,32 +4704,6 @@ def indptr_to_indices(indptr):  # pragma: no cover (numba)
         for j in range(indptr[i], indptr[i + 1]):
             indices[j] = i
     return indices
-
-
-def _check_sort_op(op):
-    """Raise unless ``op``, the typed comparator for ``ss.sort``, may be a strict ordering.
-
-    SuiteSparse:GraphBLAS 10.5.3 compares with op(a, b) and op(b, a) and breaks a tie by
-    index only when both are false. An op that is true for equal values (le, ge, eq) makes
-    its partition run past the array, and the process crashes or hangs; one that is true
-    both ways for unequal values (ne, lxor) gives an arbitrary order. Of the built-in ops
-    that return BOOL, only lt and gt (numpy's less and greater, and islt and isgt, which
-    return BOOL for BOOL values) order values strictly; SuiteSparse rejects an op that does
-    not return BOOL itself. An op of the user's own cannot be checked, and is the user's to
-    get right.
-    """
-    from ... import _STANDARD_OPERATOR_NAMES
-
-    if (
-        op.return_type.name == "BOOL"
-        and f"binary.{op.parent.name}" in _STANDARD_OPERATOR_NAMES
-        and op.name not in {"lt", "gt", "numpy.less", "numpy.greater", "islt", "isgt"}
-    ):
-        raise ValueError(
-            f"ss.sort needs a strict ordering as op, such as binary.lt (ascending) or "
-            f"binary.gt (descending); binary.{op.name} is not one, and SuiteSparse:GraphBLAS "
-            "may crash or hang with it, or return an arbitrary order"
-        )
 
 
 # Imported last, so this module can be the first one imported: each leads back here
