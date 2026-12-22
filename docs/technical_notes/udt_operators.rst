@@ -179,8 +179,7 @@ pair of built-in types:
      - Converted as numpy assigns it to an element, so, unlike a literal that an operator
        makes an element, it need not fit: ``1.5`` in an integer field truncates, text too
        long for its field is cut, and a datetime in a date field loses its time of day. An
-       ``int`` out of an integer field's range raises ``OverflowError``, where an INT8
-       Vector wraps it.
+       ``int`` out of an integer field's range raises ``OverflowError``.
    * - Between a UDT and a built-in type, or layouts that do not correspond
      - ``DomainMismatch``.
 
