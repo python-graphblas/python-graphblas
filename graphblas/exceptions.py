@@ -212,4 +212,7 @@ def check_status_carg(response_code, type_name, carg):
         string = _ffi.new("char**")
         error_func(string, carg)
         text = _ffi.string(string[0]).decode()
-    raise _error_code_lookup[response_code](text)
+    exc_class = _error_code_lookup[response_code]
+    if exc_class is OutputIsReadonly and not text:
+        text = f"The {type_name} reads arrays it does not own, so it cannot change; its dup() can"
+    raise exc_class(text)

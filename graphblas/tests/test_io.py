@@ -570,7 +570,7 @@ def test_from_scipy_sparse_in_place_is_read_only():
         lambda: A.ss.export("csr", give_ownership=True),
         lambda: A.ss.export("coor", give_ownership=True),
     ]:
-        with pytest.raises(OutputIsReadonly):
+        with pytest.raises(OutputIsReadonly, match="reads arrays it does not own"):
             write()
         assert (gb.io.to_scipy_sparse(A) != original).nnz == 0
         assert (a != original).nnz == 0
