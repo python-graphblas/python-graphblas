@@ -44,25 +44,28 @@ def _pack_securely(import_, obj, format, opts, **kwargs):
     return obj
 
 
+# The C names of built-in types that do not name the right dtype to ``lookup_dtype``, which
+# reads "float" as Python's float (FP64)
+_DTYPE_OF_C_NAME = {"float": "FP32", "GxB_FC32_t": "FC32", "GxB_FC64_t": "FC64"}
+
+
 def _resolve_serialized_dtype(data_obj, data_nbytes, obj_kind):
     """Return the dtype of a serialized Matrix or Vector.
 
-    The blob's type code names a built-in type (``_serialized_builtin_dtype``); for a UDT,
-    ``GxB_deserialize_type_name`` gives its ``jit_c_name``. A UDT's C name usually names
+    ``GxB_deserialize_type_name`` gives the type's C name: ``'int64_t'`` for a
+    built-in type, the ``jit_c_name`` for a UDT. A UDT's C name usually names
     no dtype (``gbudt_Edge``), so this falls back to the object's ``GrB_NAME``,
     where ``serialize`` stores the UDT's numpy dtype as a string.
 
     ``obj_kind`` is ``"Matrix"`` or ``"Vector"``, for error messages.
     """
-    if (dtype := _serialized_builtin_dtype(data_obj, data_nbytes, obj_kind)) is not None:
-        return dtype
     cname = ffi.new(f"char[{lib.GxB_MAX_NAME_LEN}]")
     info = lib.GxB_deserialize_type_name(cname, data_obj, data_nbytes)
     if info != lib.GrB_SUCCESS:
         raise _error_code_lookup[info](f"{obj_kind} deserialize failed to get the dtype name")
     if dtype_name := b"".join(itertools.takewhile(b"\x00".__ne__, cname)).decode():
         try:
-            return _string_to_dtype(dtype_name)
+            return _string_to_dtype(_DTYPE_OF_C_NAME.get(dtype_name, dtype_name))
         except (ValueError, TypeError, SyntaxError):
             pass
     dtype_size = ffi.new("size_t*")
@@ -122,38 +125,3 @@ else:
         return njit
 
     prange = range
-
-
-_BUILTIN_DTYPE_NAMES = (
-    "BOOL",
-    "INT8",
-    "UINT8",
-    "INT16",
-    "UINT16",
-    "INT32",
-    "UINT32",
-    "INT64",
-    "UINT64",
-    "FP32",
-    "FP64",
-    "FC32",
-    "FC64",
-)
-
-
-def _serialized_builtin_dtype(data_obj, data_nbytes, obj_kind):
-    """The built-in dtype of a serialized Matrix or Vector, from its type code; None for a UDT.
-
-    The C names that ``GxB_deserialize_type_name`` gives for built-in types do not all name a
-    dtype (``float`` is FP32, not Python's float, and ``GxB_FC64_t`` names none), so the
-    blob's ``GrB_EL_TYPE_CODE`` decides for them.
-    """
-    code = ffi.new("int32_t*")
-    info = lib.GxB_Serialized_get_INT32(data_obj, code, lib.GrB_EL_TYPE_CODE, data_nbytes)
-    if info != lib.GrB_SUCCESS:
-        raise _error_code_lookup[info](f"{obj_kind} deserialize failed to get the dtype code")
-    for name in _BUILTIN_DTYPE_NAMES:
-        prefix = "GxB" if name.startswith("FC") else "GrB"
-        if code[0] == getattr(lib, f"{prefix}_{name}_CODE", None):
-            return _string_to_dtype(name)
-    return None
