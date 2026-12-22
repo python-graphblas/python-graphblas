@@ -237,6 +237,10 @@ def _literal_store_dtype(dtype, value):
     return None
 
 
+# The kinds of numpy dtype that may not hold a Python number of each type
+_KINDS_TO_CHECK = {int: "iu", float: "iu", complex: "iuf"}
+
+
 def _check_stored_number(dtype, value):
     """Raise as numpy does if Python number ``value`` does not convert into built-in ``dtype``.
 
@@ -250,16 +254,10 @@ def _check_stored_number(dtype, value):
     A C scalar (``is_cscalar=True``) takes its value through cffi, which raises for these too,
     and also for any float stored into an integer type.
     """
-    value_type = type(value)
-    if value_type is int and 0 <= value < 128:
+    if type(value) is int and 0 <= value < 128:
         return  # fits every type
     np_type = dtype.np_type
-    if (
-        np_type.kind in "iu"
-        and value_type in {int, float, complex}
-        or np_type.kind == "f"
-        and value_type is complex
-    ):
+    if np_type.kind in _KINDS_TO_CHECK.get(type(value), ()):
         np_type.type(value)
 
 
