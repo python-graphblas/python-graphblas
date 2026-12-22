@@ -26,10 +26,6 @@ def _is_recording():
     return _recorder.get(_prev_recorder) is not None
 
 
-# The dtype of a Python number, as ``lookup_dtype`` gives it
-_LITERAL_DTYPE_NAMES = {bool: "BOOL", int: "INT64", float: "FP64"}
-
-
 def call(cfunc_name, args):
     call_args = [getattr(x, "_carg", x) if x is not None else NULL for x in args]
     cfunc = libget(cfunc_name)
@@ -62,6 +58,10 @@ def call(cfunc_name, args):
     if rec is not None:
         rec.record(cfunc_name, args)
     return rv
+
+
+# The dtype of a Python number, as ``lookup_dtype`` gives it
+_LITERAL_DTYPE_NAMES = {bool: "BOOL", int: "INT64", float: "FP64"}
 
 
 def _assign_literal(output, value, mask, accum, replace, opts):
