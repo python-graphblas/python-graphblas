@@ -1,4 +1,6 @@
 import pathlib
+import subprocess
+import sys
 import tomllib
 
 import pytest
@@ -9,6 +11,13 @@ try:
     import setuptools
 except ImportError:  # pragma: no cover (import)
     setuptools = None
+
+
+def test_star_import():
+    # This imports graphblas.ss, even on the vanilla backend. Run it in a subprocess,
+    # because the import sets ``gb.ss``, which should not exist on vanilla.
+    code = f"import graphblas; graphblas.init({gb.backend!r}); from graphblas import *; Matrix"
+    subprocess.run([sys.executable, "-c", code], check=True, timeout=120)
 
 
 def test_import_special_attrs():

@@ -1,5 +1,6 @@
 import threading
 
+from ... import backend
 from ...exceptions import InvalidValue, check_status, check_status_carg
 from .. import ffi, lib
 from .config import BaseConfig
@@ -132,8 +133,9 @@ class GlobalContext(Context):
 
 
 global_context = GlobalContext._from_obj(lib.GxB_CONTEXT_WORLD)
-# The setting from when GraphBLAS was initialized, since python-graphblas has not changed it yet
-default_nthreads = global_context["nthreads"]
+# The setting from when GraphBLAS was initialized, since python-graphblas has not changed it yet.
+# Vanilla cannot read it, but ``from graphblas import *`` imports this module there too.
+default_nthreads = global_context["nthreads"] if backend == "suitesparse" else None
 
 
 class ThreadLocal(threading.local):
