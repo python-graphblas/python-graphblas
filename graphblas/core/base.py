@@ -2,7 +2,7 @@ from contextvars import ContextVar
 
 from .. import backend, config
 from .. import replace as replace_singleton
-from ..exceptions import NotImplementedException, check_status
+from ..exceptions import DomainMismatch, NotImplementedException, check_status
 from . import NULL
 from .descriptor import lookup as descriptor_lookup
 from .expr import AmbiguousAssignOrExtract, Updater
@@ -550,17 +550,16 @@ class BaseType:
         # Make the GraphBLAS call
         try:
             call(cfunc_name, args)
-        except NotImplementedException:
-            if cfunc_name != "GrB_Matrix_reduce_BinaryOp":
+        except (DomainMismatch, NotImplementedException) as exc:
+            if cfunc_name != "GrB_Matrix_reduce_BinaryOp" or str(exc):
                 raise
-            # SuiteSparse returns GrB_NOT_IMPLEMENTED with no error text. It accepts the
-            # BinaryOps it matches to a Monoid, which include some that ``op.monoid`` does not
-            # name (BOOL iseq), so this is checked here and not when the expression is built.
-            raise NotImplementedException(
-                f"{expr.method_name} with {expr.op} is not implemented: SuiteSparse:GraphBLAS "
-                "reduces a Matrix to a Vector only with a Monoid, or with a BinaryOp it treats "
-                f"as one, and {expr.op} is neither. Use a Monoid, such as monoid.plus, or an "
-                "Aggregator, such as agg.first."
+            # SuiteSparse 10 gives no error text for a BinaryOp it cannot use as a Monoid. It
+            # can use some that have no ``op.monoid`` (such as BOOL iseq), so this is checked
+            # here and not when the expression is built.
+            raise type(exc)(
+                f"{expr.method_name} does not work with {expr.op}: SuiteSparse:GraphBLAS needs a "
+                "Monoid, or a BinaryOp that it can use as one. Use a Monoid, such as "
+                "monoid.plus, or an Aggregator, such as agg.first."
             ) from None
         if self._is_scalar:
             if expr._scalar_as_vector:
