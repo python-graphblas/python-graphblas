@@ -479,71 +479,50 @@ agg.exists = Aggregator(
 )
 
 
-def _logaddexp(agg, updater, expr, opts, *, in_composite, fast, exp, log, np_log, low):
-    """Reduce with ``fast``, then redo the results that ``exp`` put out of range.
+def _logaddexp(agg, updater, expr, opts, *, in_composite, exp, log):
+    """Reduce as ``m + log(sum(exp(x - m)))``, with ``m`` the largest value of each group.
 
-    ``fast`` takes the log of the sum of ``exp(x)``. That sum overflows to infinity past 709
-    (1023 for ``exp2``), and below -708 (-1022) it loses precision until it rounds to 0.
-    Where a result is infinite or below ``low``, the values are reduced again as
-    ``m + log(sum(exp(x - m)))``, with ``m`` the largest value (0 when that is not finite),
-    as ``scipy.special.logsumexp`` computes it, so the results match
-    ``np.logaddexp.reduce``. Complex values, which have no largest, keep ``fast``'s result.
+    ``scipy.special.logsumexp`` does the same. Without ``m``, ``exp(x)`` is infinite past
+    709 (1023 for ``exp2``) and 0 below -745 (-1074). ``m`` is 0 where the largest value is
+    not finite, and for complex values, which have no largest.
     """
-    if agg.type.np_type.kind == "c":
-        return fast[agg.type]._new(updater, expr, in_composite=in_composite)
+    x = expr.args[0]
     dtype = agg.return_type
-    result = fast[agg.type]._new(expr.construct_output(dtype)(**opts), expr, in_composite=True)
-    # A NaN result comes only from a NaN value, as numpy's would, so it is not checked
+    has_max = dtype.np_type.kind != "c"
     if expr.cfunc_name == "GrB_Matrix_reduce_Aggregator":
-        # Two reduces to a Scalar find a result to redo without copying the results out;
-        # max and min skip NaN
-        top = result.reduce(monoid.max).new().value
-        redo = top is not None and (top == np.inf or result.reduce(monoid.min).new().value < low)
-    else:
-        values = result.to_coo(indices=False)[1]  # one value at most
-        redo = values.size > 0 and (values[0] == np.inf or values[0] < low)
-    if redo:
-        result = _logaddexp_shifted(expr, dtype, opts, exp, log, np_log)
-    if expr.cfunc_name == "GrB_Matrix_reduce_Aggregator":
-        updater << result
+        # Matrix -> Vector
+        rowwise = expr.method_name == "reduce_rowwise"
+        if has_max:
+            m = getattr(x, expr.method_name)(monoid.max).new(dtype, **opts)
+            # A mask of the finite entries, complemented, would also write 0 into every empty
+            # group, and a hypersparse Matrix can have 2**60 of them.
+            not_finite = unary.lnot(unary.isfinite(m).new(**opts)).new(**opts)
+            m(mask=not_finite.V, **opts) << 0.0
+            D = _scaling_diag(expr, unary.ainv(m).new(**opts), opts)
+            x = semiring.any_plus(D @ x if rowwise else x @ D).new(dtype, **opts)
+        y = exp(x).new(dtype, **opts)
+        total = getattr(y, expr.method_name)(monoid.plus).new(**opts)
+        result = log(total).new(**opts)
+        updater << (binary.plus(result & m) if has_max else result)
         return updater.parent if in_composite else None
+    # Vector or Matrix -> Scalar
+    m = 0.0
+    if has_max:
+        m = getattr(x, expr.method_name)(monoid.max).new(dtype, **opts).value
+        if m is None or not np.isfinite(m):
+            m = 0.0
+        x = x.apply(binary.minus, right=m).new(dtype, **opts)
+    y = exp(x).new(dtype, **opts)
+    result = expr._new_vector(dtype, size=1)
+    total = getattr(y, expr.method_name)(monoid.plus).new(**opts)
+    if not total.is_empty:
+        result[0] = total
+        result(**opts) << log(result)
+        result(**opts) << binary.plus(result, m)
     if in_composite:
         return result
     _store_element(updater, result[0], opts)
     return None
-
-
-def _logaddexp_shifted(expr, dtype, opts, exp, log, np_log):
-    """Return ``m + log(sum(exp(x - m)))`` of each group of values, as a Vector.
-
-    The Vector has size 1 for a Vector or a whole Matrix. ``m`` is the group's largest
-    value, or 0 when that is not finite.
-    """
-    x = expr.args[0]
-    if expr.cfunc_name == "GrB_Matrix_reduce_Aggregator":
-        rowwise = expr.method_name == "reduce_rowwise"
-        reduce = x.reduce_rowwise if rowwise else x.reduce_columnwise
-        shift = reduce(monoid.max).new(dtype, **opts)
-        # Set the maxima that are not finite to 0 through a mask of those entries. The
-        # complement of a mask of the finite ones would also write 0 into every empty
-        # group, and a hypersparse Matrix can have 2**60 of them.
-        not_finite = unary.lnot(unary.isfinite(shift).new(**opts)).new(**opts)
-        shift(mask=not_finite.V, **opts) << 0.0
-        D = _scaling_diag(expr, unary.ainv(shift).new(**opts), opts)
-        y = semiring.any_plus(D @ x if rowwise else x @ D).new(dtype, **opts)
-        y << exp(y)
-        total = (y.reduce_rowwise if rowwise else y.reduce_columnwise)(monoid.plus)
-        return binary.plus(log(total.new(**opts)).new(**opts) & shift).new(**opts)
-    whole = x.reduce if expr.cfunc_name.startswith("GrB_Vector_reduce") else x.reduce_scalar
-    m = whole(monoid.max).new(dtype).value
-    m = m if np.isfinite(m) else 0.0
-    y = x.apply(binary.minus, right=m).new(dtype, **opts)
-    y << exp(y)
-    total = (y.reduce if y.ndim == 1 else y.reduce_scalar)(monoid.plus).new().value
-    result = expr._new_vector(dtype, size=1)
-    with np.errstate(divide="ignore"):  # the log of 0 is -inf, as numpy's is
-        result[0] = np_log(total) + m
-    return result
 
 
 # Semiring and finalize
@@ -555,29 +534,18 @@ agg.hypot = Aggregator(
     finalize=unary.sqrt,
     vector_apply=True,
 )
-
-
-def _logaddexp_aggregator(name, base, log, **kwargs):
-    """``log(sum(base ** x))``: a semiring aggregator computes it, and ``_logaddexp`` checks it."""
-    fast = Aggregator(
-        name,
-        initval=base,
-        semiring=semiring.plus_pow,
-        switch=True,
-        semiring2=semiring.plus_first,
-        finalize=log,
-        vector_apply=True,
-    )
-    custom = partial(_logaddexp, fast=fast, log=log, **kwargs)
-    return Aggregator(name, custom=custom, types=[fast])
-
-
-agg.logaddexp = _logaddexp_aggregator(
-    "logaddexp", np.e, unary.log, exp=unary.exp, np_log=np.log, low=-700.0
+agg.logaddexp = Aggregator(
+    "logaddexp",
+    initval=np.e,
+    custom=partial(_logaddexp, exp=unary.exp, log=unary.log),
+    types=[semiring.plus_pow, unary.log],
 )
-# 2.0, not 2, so that `pow` is FP64 on integers too: `pow(2, -1)` in INT64 is 0
-agg.logaddexp2 = _logaddexp_aggregator(
-    "logaddexp2", 2.0, unary.log2, exp=unary.exp2, np_log=np.log2, low=-1000.0
+# 2.0, not 2, so that the result is FP64 on integers too
+agg.logaddexp2 = Aggregator(
+    "logaddexp2",
+    initval=2.0,
+    custom=partial(_logaddexp, exp=unary.exp2, log=unary.log2),
+    types=[semiring.plus_pow, unary.log2],
 )
 # Alternatives
 # logaddexp = Aggregator('logaddexp', monoid=semiring.numpy.logaddexp)

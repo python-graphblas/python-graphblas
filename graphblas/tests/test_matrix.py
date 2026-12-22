@@ -1946,9 +1946,9 @@ def test_reduce_agg_logaddexp_past_the_range_of_exp():
 
 
 def test_reduce_agg_logaddexp_past_the_range_of_exp_hypersparse():
-    """The second logaddexp pass over a hypersparse Matrix touches only its nonempty rows.
+    """Reducing a hypersparse Matrix with logaddexp leaves its empty rows empty.
 
-    The test hangs if the pass gives every empty row an entry (2**60 of them).
+    The test hangs if every empty row gets an entry (2**60 of them).
     """
     A = Matrix.from_coo([0, 0, 5], [0, 1, 3], [710.0, 710.0, 1.0], nrows=2**60, ncols=2**60)
     want = [np.logaddexp.reduce([710.0, 710.0]), 1.0]
