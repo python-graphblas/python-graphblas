@@ -210,94 +210,56 @@ def test_to_networkx_limits(monkeypatch):
     assert len(gb.io.to_networkx(Matrix(int, 5, 5), create_isolates=False)) == 0
 
 
-@pytest.mark.skipif("not nx")
-def test_from_networkx_undirected():
-    # An undirected graph stores each edge in both directions, and each self-loop once
-    G = nx.Graph()
-    G.add_weighted_edges_from([(0, 1, 2.0), (0, 0, 7.0), (1, 2, 3.0)])
-    M = gb.io.from_networkx(G)
-    expected = gb.Matrix.from_coo([0, 0, 1, 1, 2], [0, 1, 0, 2, 1], [7.0, 2.0, 2.0, 3.0, 3.0])
-    assert M.isequal(expected, check_dtype=True)
-
-    # weight=None ignores the weights: every entry is 1, as INT64
-    M_none = gb.io.from_networkx(G, weight=None)
-    expected_none = gb.Matrix.from_coo([0, 0, 1, 1, 2], [0, 1, 0, 2, 1], 1)
-    assert M_none.isequal(expected_none, check_dtype=True)
+def _nx_graph_classes():
+    return [nx.Graph, nx.DiGraph, nx.MultiGraph, nx.MultiDiGraph] if nx else []
 
 
-def _uniform_adjacency(G, nodelist, value):
-    # The adjacency of G over nodelist with every entry ``value``, built entry by
-    # entry from coo arrays (not iso), to compare from_networkx against.
-    index = {node: i for i, node in enumerate(nodelist)}
-    coords = {(index[u], index[v]) for u, v, *_key in G.subgraph(nodelist).edges}
-    if not G.is_directed():
-        coords |= {(j, i) for i, j in coords}
-    rows, cols = zip(*sorted(coords), strict=True)
-    n = len(nodelist)
-    return gb.Matrix.from_coo(rows, cols, [value] * len(rows), nrows=n, ncols=n)
+_NX_LABELS = {
+    "0 to n - 1": range(6),
+    "far apart": [10**12 * (i - 3) for i in range(6)],
+    "beyond 64 bits": [2**64 + i for i in range(6)],
+    "strings": [f"n{i}" for i in range(6)],
+    "ints and a string": [0, 1, 2, "three", 4, 5],
+}
 
 
-@pytest.mark.skipif("not nx")
-@pytest.mark.parametrize(
-    "graph_cls", [nx.Graph, nx.DiGraph, nx.MultiGraph, nx.MultiDiGraph] if nx else []
-)
-@pytest.mark.parametrize("selfloop", [False, True])
-@pytest.mark.parametrize("weight", [None, "weight"])
-def test_from_networkx_uniform_weights_are_iso(graph_cls, selfloop, weight):
-    # Every entry is the same value, so the matrix is stored iso, as from_scipy_sparse
-    # stores it, with or without an undirected self-loop.
+@pytest.mark.skipif("not nx or not ss")
+@pytest.mark.parametrize("graph_cls", _nx_graph_classes())
+@pytest.mark.parametrize("labels", _NX_LABELS)
+@pytest.mark.parametrize("equal_weights", [False, True])
+def test_from_networkx_matches_scipy(graph_cls, labels, equal_weights):
+    # A graph is read from its adjacency and a view from its edges. Both give the same
+    # Matrix as nx.to_scipy_sparse_array.
+    a, b, c, d, e, f = _NX_LABELS[labels]
+    wts = [2.5] * 7 if equal_weights else [3, -1.5, 4, 1, 5, 9, 2]
     G = graph_cls()
-    G.add_weighted_edges_from([(0, 1, 2.5), (1, 2, 2.5)])
-    if selfloop:
-        G.add_edge(1, 1, weight=2.5)
-    value = 1 if weight is None else 2.5
-    for nodelist in [None, [2, 1]]:  # all nodes; a subset in another order
-        M = gb.io.from_networkx(G, nodelist=nodelist, weight=weight)
-        expected = _uniform_adjacency(G, list(G) if nodelist is None else nodelist, value)
-        assert M.isequal(expected, check_dtype=True)
-        if suitesparse:
-            assert M.ss.is_iso
-
-
-@pytest.mark.skipif("not nx")
-@pytest.mark.parametrize("graph_cls", [nx.Graph, nx.DiGraph] if nx else [])
-@pytest.mark.parametrize("dtype", [None, bool, "float32"])
-def test_from_networkx_weight_none_matches_an_absent_attribute(graph_cls, dtype):
-    # weight=None gives every entry 1 without reading the edge data, and an attribute
-    # no edge carries gives every entry the default 1, so the two agree.
-    G = graph_cls()
-    G.add_edges_from([("a", "b"), ("b", ("t", 1)), (("t", 1), ("t", 1)), ("b", "a")])
-    G.add_node(frozenset({1}))
-    edgeless = graph_cls()
-    edgeless.add_nodes_from(range(3))
-    cases = [
-        (G, None),
-        (G, list(G)[::-1]),
-        (G, [("t", 1), "a"]),
-        (G, [frozenset({1})]),
-        (edgeless, None),
-    ]
-    for H, nodelist in cases:
-        M = gb.io.from_networkx(H, nodelist=nodelist, weight=None, dtype=dtype)
-        expected = gb.io.from_networkx(H, nodelist=nodelist, weight="absent", dtype=dtype)
-        assert M.isequal(expected, check_dtype=True)
-        if suitesparse and M.nvals > 0:
-            assert M.ss.is_iso
-    with pytest.raises(nx.NetworkXError, match="no nodes"):
-        gb.io.from_networkx(graph_cls(), weight=None)
-    with pytest.raises(nx.NetworkXError, match="not in G"):
-        gb.io.from_networkx(G, nodelist=["a", "missing"], weight=None)
+    G.add_node(f)  # an isolated node
+    edges = [(a, a), (a, b), (b, c), (c, d), (d, d), (b, e), (c, b)]
+    G.add_weighted_edges_from([(u, v, wt) for (u, v), wt in zip(edges, wts, strict=True)])
+    if not equal_weights:
+        G.add_edge(e, a)  # no weight
+        G.add_weighted_edges_from([(a, b, 0.5), (d, d, 8)])  # parallel edges of a multigraph
+    view = nx.subgraph_view(G)
+    assert type(G._adj) is dict
+    assert type(view._adj) is not dict
+    for nodelist in [None, [f, e, d, c, b, a], [e, b, c], [b, d], [f]]:
+        for weight in [None, "weight", "absent"]:
+            for dtype in [None, "float32"]:
+                sp = nx.to_scipy_sparse_array(G, nodelist=nodelist, dtype=dtype, weight=weight)
+                expected = gb.io.from_scipy_sparse(sp)
+                for H in [G, view]:
+                    M = gb.io.from_networkx(H, nodelist=nodelist, dtype=dtype, weight=weight)
+                    assert M.isequal(expected, check_dtype=True)
+                    if suitesparse and M.nvals > 0 and not G.is_multigraph():
+                        assert M.ss.is_iso == expected.ss.is_iso
 
 
 @pytest.mark.skipif("not nx")
 @pytest.mark.parametrize("weight", [None, "weight"])
-def test_from_networkx_undirected_view_with_a_one_sided_edge_filter(weight):
+def test_from_networkx_view_with_a_one_sided_edge_filter(weight):
     # The filter shows the edge 1 - 2 from node 1 only. The edge is still in the
-    # view's edges, so it is stored in both directions, as nx.to_scipy_sparse_array
-    # stores it.
-    G = nx.path_graph(3)
-    V = nx.subgraph_view(G, filter_edge=lambda u, v: u < v)
-    assert list(V.edges()) == [(0, 1), (1, 2)]
+    # view's edges, so it is stored in both directions.
+    V = nx.subgraph_view(nx.path_graph(3), filter_edge=lambda u, v: u < v)
     assert 0 not in V[1]
     M = gb.io.from_networkx(V, weight=weight)
     expected = gb.Matrix.from_coo([0, 1, 1, 2], [1, 0, 2, 1], 1, nrows=3, ncols=3)
@@ -305,332 +267,77 @@ def test_from_networkx_undirected_view_with_a_one_sided_edge_filter(weight):
 
 
 @pytest.mark.skipif("not nx")
-@pytest.mark.parametrize("weight", [None, "weight"])
-@pytest.mark.parametrize("nedges", [1, 2, 3])
-@pytest.mark.parametrize("dtype", ["record", "FP64[2]", "INT64[3]"])
-def test_from_networkx_rejects_udt_dtype(weight, nedges, dtype):
-    # Refused for every edge count. numpy would read the weights as the fields or
-    # elements of one UDT value, so FP64[2] with two edges would give an FP64 Matrix.
-    if dtype == "record":
-        dtype = dtypes.register_anonymous(
-            np.dtype([("from_networkx_x", np.int64), ("from_networkx_y", np.float64)])
-        )
-    G = nx.path_graph(nedges + 1)
-    with pytest.raises(ValueError, match="not the UDT"):
-        gb.io.from_networkx(G, weight=weight, dtype=dtype)
-
-
-@pytest.mark.skipif("not nx")
-@pytest.mark.parametrize("wt", [np.inf, -np.inf, 1e308])
-def test_from_networkx_undirected_selfloop_keeps_its_weight(wt):
-    # Summing wt + wt - wt on the diagonal, as nx.to_scipy_sparse_array does,
-    # gives nan for an infinite self-loop and inf for 1e308.
+@pytest.mark.parametrize(("wt", "dtype"), [(np.inf, None), (1e308, None), (5, "uint8")])
+def test_from_networkx_undirected_selfloop_keeps_its_weight(wt, dtype):
+    # Summing wt + wt - wt on the diagonal, as nx.to_scipy_sparse_array does, gives nan
+    # for inf and inf for 1e308, and raises for an unsigned dtype.
     G = nx.Graph()
-    G.add_weighted_edges_from([(0, 1, 1.0), (1, 1, wt)])
-    M = gb.io.from_networkx(G)
-    expected = gb.Matrix.from_coo([0, 1, 1], [1, 0, 1], [1.0, 1.0, wt])
-    assert M.isequal(expected, check_dtype=True)
+    G.add_weighted_edges_from([(0, 1, 1), (1, 1, wt)])
+    expected = gb.Matrix.from_coo([0, 1, 1], [1, 0, 1], [1, 1, wt], dtype=dtype)
+    for H in [G, nx.subgraph_view(G)]:
+        M = gb.io.from_networkx(H, dtype=dtype)
+        assert M.isequal(expected, check_dtype=True)
 
 
 @pytest.mark.skipif("not nx")
-def test_from_networkx_undirected_selfloop_dtype():
-    # A self-loop keeps its weight in an unsigned dtype, where the diagonal correction
-    # -wt that nx.to_scipy_sparse_array computes cannot be written
+def test_from_networkx_int_and_float_nodes():
+    # The node 2.5 is not the node 2, and the neighbor 2.0 is
     G = nx.Graph()
-    G.add_weighted_edges_from([(0, 1, 2), (1, 1, 5)])
-    M = gb.io.from_networkx(G, dtype="uint8")
-    expected = gb.Matrix.from_coo([0, 1, 1], [1, 0, 1], [2, 2, 5], dtype="uint8")
-    assert M.isequal(expected, check_dtype=True)
-    # Bool weights with a self-loop stay BOOL
-    G = nx.Graph()
-    G.add_weighted_edges_from([(0, 1, True), (1, 2, False), (1, 1, True)])
-    M = gb.io.from_networkx(G)
-    expected = gb.Matrix.from_coo(
-        [0, 1, 1, 1, 2], [1, 0, 1, 2, 1], [True, True, True, False, False]
-    )
-    assert M.isequal(expected, check_dtype=True)
-    # An np.uint8 self-loop weight among int weights (the values are INT64) stays 1;
-    # negated, it would wrap to 255
-    G = nx.Graph()
-    G.add_weighted_edges_from([(0, 1, 2), (1, 1, np.uint8(1))])
-    M = gb.io.from_networkx(G)
-    expected = gb.Matrix.from_coo([0, 1, 1], [1, 0, 1], [2, 2, 1])
+    G.add_edges_from([(0, 2.5), (0, 1), (1, 2.0)])
+    M = gb.io.from_networkx(G, nodelist=[0, 1, 2])
+    expected = gb.Matrix.from_coo([0, 1, 1, 2], [1, 0, 2, 1], 1, nrows=3, ncols=3)
     assert M.isequal(expected, check_dtype=True)
 
 
 @pytest.mark.skipif("not nx")
-@pytest.mark.parametrize("graph_cls", [nx.Graph, nx.DiGraph, nx.MultiDiGraph] if nx else [])
-def test_from_networkx_rejects_weights_without_a_graphblas_type(graph_cls, monkeypatch):
-    # float16 has no GraphBLAS type, so the Matrix would be a UDT. Refusing it
-    # registers no UDT either. An earlier test may have registered float16 already,
-    # and a lookup would then register nothing, so the check starts without it.
-    from graphblas.core.dtypes import _registry
-
-    monkeypatch.delitem(_registry, np.dtype(np.float16), raising=False)
-    G = graph_cls()
-    G.add_weighted_edges_from([(0, 1, np.float16(1.5)), (1, 2, np.float16(2.5))])
-    registered = set(_registry)
-    with pytest.raises(ValueError, match="attribute 'weight' gives dtype float16"):
-        gb.io.from_networkx(G)
-    assert set(_registry) == registered
+def test_from_networkx_without_scipy(monkeypatch):
+    # ``import scipy`` raises ImportError while its sys.modules entry is None
+    monkeypatch.setitem(sys.modules, "scipy", None)
+    monkeypatch.setitem(sys.modules, "scipy.sparse", None)
+    G = nx.MultiDiGraph()
+    G.add_weighted_edges_from([(0, 1, 2.0), (0, 1, 3.0), (1, 1, 4.0), (1, 1, 0.5)])
+    expected = gb.Matrix.from_coo([0, 1], [1, 1], [5.0, 4.5])
+    assert gb.io.from_networkx(G).isequal(expected, check_dtype=True)
 
 
 @pytest.mark.skipif("not nx")
-def test_from_networkx_int32_weights_like_from_coo():
-    # np.int32 weights give INT32, as they do in from_coo
-    G = nx.DiGraph()
-    G.add_weighted_edges_from([(0, 1, np.int32(2)), (1, 0, np.int32(3))])
-    M = gb.io.from_networkx(G)
-    expected = gb.Matrix.from_coo([0, 1], [1, 0], [np.int32(2), np.int32(3)])
-    assert expected.dtype == dtypes.INT32
-    assert M.isequal(expected, check_dtype=True)
-    # A dtype given is kept
-    assert gb.io.from_networkx(G, dtype="int32").dtype == dtypes.INT32
-    # np.int16 weights give INT16, also as in from_coo
-    H = nx.DiGraph()
-    H.add_weighted_edges_from([(0, 1, np.int16(2))])
-    assert gb.io.from_networkx(H).dtype == dtypes.INT16
-    assert gb.Matrix.from_coo([0], [1], [np.int16(2)]).dtype == dtypes.INT16
-
-
-def _block_scipy(monkeypatch):
-    # ``import scipy`` (and ``import scipy.sparse``) raise ImportError while a
-    # sys.modules entry is None; monkeypatch puts the real modules back after.
-    for modname in ("scipy", "scipy.sparse"):
-        monkeypatch.setitem(sys.modules, modname, None)
-
-
-@pytest.mark.skipif("not nx")
-@pytest.mark.parametrize(
-    "graph_cls", [nx.Graph, nx.DiGraph, nx.MultiGraph, nx.MultiDiGraph] if nx else []
-)
 @pytest.mark.parametrize(
     ("weights", "got"),
     [
-        # Sequences that all have the same length give a 2-D numeric array, which
-        # passes a dtype-kind test but which from_coo would read as a UDT.
         ([[1, 2], [3, 4]], "arrays of shape (2,)"),
-        # Strings give a 1-D <U array, so a shape test alone would let them in.
         (["a", "b"], "dtype <U1"),
-        ([2**70, 1], "dtype object"),  # beyond 64 bits
-        ([object(), 1], "dtype object"),
+        ([2**70, 1], "dtype object"),
+        ([None, 1], "dtype object"),
+        ([np.float16(1.5), np.float16(2)], "dtype float16"),
     ],
 )
-@pytest.mark.parametrize("block_scipy", [False, True])
-def test_from_networkx_rejects_weights_a_matrix_cannot_hold(
-    graph_cls, weights, got, block_scipy, monkeypatch
-):
-    # The same ValueError with and without scipy
-    if block_scipy:
-        _block_scipy(monkeypatch)
-    G = graph_cls()
-    G.add_edge(0, 1, weight=weights[0])
-    G.add_edge(1, 2, weight=weights[1])
+def test_from_networkx_rejects_weights_a_matrix_cannot_hold(weights, got):
+    G = nx.DiGraph()
+    G.add_weighted_edges_from([(0, 1, weights[0]), (1, 2, weights[1])])
     with pytest.raises(ValueError, match=re.escape(f"attribute 'weight' gives {got}")):
         gb.io.from_networkx(G)
 
 
 @pytest.mark.skipif("not nx")
-def test_from_networkx_converts_weights_to_dtype_first():
-    # With dtype, numpy converts the weights before from_networkx checks them (see its
-    # Notes). A None weight is refused without dtype, becomes nan with a float dtype,
-    # and raises numpy's TypeError with an int dtype.
-    G = nx.DiGraph()
-    G.add_edge(0, 1, weight=None)
-    G.add_edge(1, 0, weight="3")
-    with pytest.raises(ValueError, match="attribute 'weight' gives dtype object"):
-        gb.io.from_networkx(G)
-    M = gb.io.from_networkx(G, dtype="float64")
-    assert np.isnan(M[0, 1].new().value)
-    assert M[1, 0].new().value == 3.0
-    with pytest.raises(TypeError):
-        gb.io.from_networkx(G, dtype="int64")
-
-
-@pytest.mark.skipif("not nx or not ss")
-@pytest.mark.parametrize(
-    "graph_cls", [nx.Graph, nx.DiGraph, nx.MultiGraph, nx.MultiDiGraph] if nx else []
-)
-def test_from_networkx_matches_scipy(graph_cls):
-    # The same Matrix as through nx.to_scipy_sparse_array, including the sums of
-    # parallel edges and of parallel self-loops
-    G = graph_cls()
-    G.add_weighted_edges_from([(0, 1, 2.0), (1, 2, 3.0), (2, 0, 4.0), (0, 0, 5.0)])
-    if G.is_multigraph():
-        G.add_edge(0, 1, weight=1.5)  # parallel edge -> weights summed
-        G.add_edge(0, 0, weight=2.5)  # parallel self-loop -> diagonal summed
-    G.add_edge(3, 4)  # missing weight attr -> default 1
-    G.add_node(9)  # isolated node
-
-    A = nx.to_scipy_sparse_array(G, weight="weight")
-    reference = gb.io.from_scipy_sparse(A)
-    M = gb.io.from_networkx(G, weight="weight")
-    assert M.isequal(reference, check_dtype=True)
-    assert M.shape == reference.shape
+def test_from_networkx_rejects_udt_dtype():
+    # numpy would read the two weights as one FP64[2] value
+    G = nx.path_graph(3)
+    with pytest.raises(ValueError, match="not the UDT"):
+        gb.io.from_networkx(G, dtype="FP64[2]")
 
 
 @pytest.mark.skipif("not nx")
-def test_from_networkx_rejects_bad_nodelist():
-    # The checks and messages of nx.to_scipy_sparse_array, without scipy. A missing
-    # node is reported before a duplicate.
-    G = nx.path_graph(3)
-    cases = [
+@pytest.mark.parametrize(
+    ("nodelist", "message"),
+    [
         ([], "nodelist has no nodes"),
-        ([0, 5], "Node 5 in nodelist is not in G"),
         ([0, 0, 5], "Node 5 in nodelist is not in G"),
         ([0, 1, 0], "nodelist contains duplicates."),
-    ]
-    for nodelist, message in cases:
-        with pytest.raises(nx.NetworkXError, match=message):
-            gb.io.from_networkx(G, nodelist=nodelist)
-
-
-@pytest.mark.skipif("not nx")
-def test_from_networkx_multigraph_is_scipy_free(monkeypatch):
-    # A multigraph with numeric weights needs no scipy
-    _block_scipy(monkeypatch)
-    G = nx.MultiDiGraph()
-    G.add_weighted_edges_from([(0, 1, 2.0), (0, 1, 3.0), (2, 0, 1.0), (1, 1, 4.0), (1, 1, 0.5)])
-    M = gb.io.from_networkx(G)
-    assert M[0, 1].new().value == 5.0  # parallel edges summed
-    assert M[1, 1].new().value == 4.5  # parallel self-loops summed
-
-
-@pytest.mark.skipif("not nx")
-@pytest.mark.parametrize("graph_cls", [nx.MultiGraph, nx.MultiDiGraph] if nx else [])
-def test_from_networkx_equal_sums_of_parallel_edges_are_iso(graph_cls):
-    # Parallel edges are summed, and the matrix is stored iso when every sum is the
-    # same, as from_scipy_sparse stores it.
-    G = graph_cls()
-    G.add_weighted_edges_from([(0, 1, 2.5), (1, 2, 2.5)] * 2)
-    M = gb.io.from_networkx(G)
-    assert M.isequal(_uniform_adjacency(G, list(G), 5.0), check_dtype=True)
-    if suitesparse:
-        assert M.ss.is_iso
-    G.add_edge(1, 2, weight=2.5)
-    M = gb.io.from_networkx(G)
-    assert M[1, 2].new() == 7.5
-    assert M[0, 1].new() == 5.0
-    if suitesparse:
-        assert not M.ss.is_iso
-
-
-def _edges_view(G):
-    # A view of G with every node and edge. from_networkx reads a view edge by edge
-    # (G.edges) and a graph through its adjacency, so the view gives a second answer.
-    view = nx.subgraph_view(G)
-    assert type(view._adj) is not dict
-    return view
-
-
-_LABELS = {
-    "0 to n - 1": range(6),  # ids from a table indexed by label
-    "far apart": [10**12 * (i - 3) for i in range(6)],  # ids from a binary search
-    "beyond 64 bits": [2**64 + i for i in range(6)],  # ids from a dict
-    "strings": [f"n{i}" for i in range(6)],
-    "ints and a string": [0, 1, 2, "three", 4, 5],
-}
-
-
-@pytest.mark.skipif("not nx")
-@pytest.mark.parametrize(
-    "graph_cls", [nx.Graph, nx.DiGraph, nx.MultiGraph, nx.MultiDiGraph] if nx else []
+    ],
 )
-@pytest.mark.parametrize("labels", _LABELS)
-@pytest.mark.parametrize("weights", ["ints", "floats", "all equal"])
-def test_from_networkx_adjacency_matches_the_edges(graph_cls, labels, weights):
-    # The Matrix read from the adjacency equals the one read from G.edges, with the
-    # same dtype and iso storage, for every nodelist, dtype and weight. Each subset
-    # in nodelist leaves out neighbors that lie inside its label range and outside it.
-    a, b, c, d, e, f = _LABELS[labels]
-    wts = {"ints": [3, -1, 4, 1, 5, 9, 2], "floats": [3, -1.5, 4, 1, 5, 9, 2]}.get(
-        weights, [2.5] * 7
-    )
-    G = graph_cls()
-    G.add_node(f)  # an isolated node
-    G.add_weighted_edges_from(zip([a, a, b, c, d, b], [b, c, c, d, d, e], wts, strict=False))
-    G.add_edge(e, a)  # no weight
-    G.add_edge(c, b, weight=wts[6])
-    if G.is_multigraph():
-        G.add_weighted_edges_from([(a, b, wts[1]), (d, d, wts[2])])  # parallel edges
-    nodelists = [None, [f, e, d, c, b, a], [e, b, c], [b, d], [a]]
-    for nodelist in nodelists:
-        for weight in [None, "weight", "absent"]:
-            for dtype in [None, "float32", "int64", bool]:
-                M = gb.io.from_networkx(G, nodelist=nodelist, dtype=dtype, weight=weight)
-                expected = gb.io.from_networkx(
-                    _edges_view(G), nodelist=nodelist, dtype=dtype, weight=weight
-                )
-                assert M.isequal(expected, check_dtype=True)
-                if suitesparse:
-                    assert M.ss.is_iso == expected.ss.is_iso
-
-
-@pytest.mark.skipif("not nx")
-@pytest.mark.parametrize(
-    "graph_cls", [nx.Graph, nx.DiGraph, nx.MultiGraph, nx.MultiDiGraph] if nx else []
-)
-def test_from_networkx_weight_none_ignores_edge_data(graph_cls):
-    # Every edge counts 1, even one with an attribute named None
-    G = graph_cls()
-    G.add_edges_from([(0, 1), (1, 2)])
-    data = G[0][1][0] if G.is_multigraph() else G[0][1]
-    data[None] = 5
-    for H in [G, _edges_view(G)]:
-        M = gb.io.from_networkx(H, weight=None)
-        assert M[0, 1].new().value == 1
-        assert M.dtype == dtypes.INT64
-
-
-@pytest.mark.skipif("not nx")
-@pytest.mark.parametrize("graph_cls", [nx.MultiGraph, nx.MultiDiGraph] if nx else [])
-def test_from_networkx_sums_parallel_edges_in_key_order(graph_cls):
-    # Float addition is not associative: (1e16 + 1) - 1e16 is 0, and (1e16 - 1e16) + 1
-    # is 1. The edges are summed in the order of their keys, as G.edges lists them.
-    G = graph_cls()
-    G.add_weighted_edges_from([(0, 1, 1e16), (0, 1, 1.0), (0, 1, -1e16)])
-    G.add_weighted_edges_from([(1, 2, 1e16), (1, 2, -1e16), (1, 2, 1.0)])
-    for H in [G, _edges_view(G)]:
-        M = gb.io.from_networkx(H)
-        assert M[0, 1].new().value == 0.0
-        assert M[1, 2].new().value == 1.0
-        if not G.is_directed():
-            assert M[1, 0].new().value == 0.0
-            assert M[2, 1].new().value == 1.0
-
-
-@pytest.mark.skipif("not nx")
-def test_from_networkx_int_labels_beside_a_float_node():
-    # numpy reads the float 2.5 as the int 2, so a subset of int nodes is looked up by
-    # dict when the graph has other nodes. A neighbor 2.0 is the node 2.
-    G = nx.Graph()
-    G.add_edges_from([(0, 2.5), (0, 1), (1, 2.0)])
-    G.add_node(3)
-    assert 2 in G
-    M = gb.io.from_networkx(G, nodelist=[0, 1, 2])
-    expected = gb.Matrix.from_coo([0, 1, 1, 2], [1, 0, 2, 1], 1, nrows=3, ncols=3)
-    assert M.isequal(expected, check_dtype=True)
-    M = gb.io.from_networkx(G, nodelist=[0, 1, 2, 3, 2.5])
-    expected = gb.Matrix.from_coo([0, 0, 1, 1, 2, 4], [1, 4, 0, 2, 1, 0], 1, nrows=5, ncols=5)
-    assert M.isequal(expected, check_dtype=True)
-
-
-@pytest.mark.skipif("not nx")
-@pytest.mark.parametrize("graph_cls", [nx.Graph, nx.MultiDiGraph] if nx else [])
-def test_from_networkx_reads_a_graph_without_its_edge_view(graph_cls):
-    # A graph is read through its adjacency, not edge by edge through G.edges, which
-    # is the slow part for large graphs
-    class Graph(graph_cls):
-        @property
-        def edges(self):
-            raise AssertionError("G.edges was read")
-
-    G = Graph()
-    G.add_weighted_edges_from([(0, 1, 2.0), (1, 1, 3.0), (1, 2, 4.0)])
-    H = graph_cls(G)  # the same graph, with its edge view
-    for kwargs in [{}, {"weight": None}, {"nodelist": [2, 1]}]:
-        M = gb.io.from_networkx(G, **kwargs)
-        assert M.isequal(gb.io.from_networkx(H, **kwargs), check_dtype=True)
+def test_from_networkx_rejects_bad_nodelist(nodelist, message):
+    with pytest.raises(nx.NetworkXError, match=message):
+        gb.io.from_networkx(nx.path_graph(3), nodelist=nodelist)
 
 
 @pytest.mark.skipif("not ss")

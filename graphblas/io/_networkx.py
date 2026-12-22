@@ -32,268 +32,141 @@ def from_networkx(G, nodelist=None, dtype=None, weight="weight", name=None):
     ------
     networkx.NetworkXError
         If the graph has no nodes, or ``nodelist`` is empty, repeats a node, or
-        names one the graph does not have (as ``nx.to_scipy_sparse_array`` does).
+        names one the graph does not have.
     ValueError
         If a weight is not a bool, int (at most 64 bits), float or complex scalar,
         or ``dtype`` is a user-defined type.
 
     Notes
     -----
-    When ``dtype`` is given, numpy converts the weights to it first, as
-    ``np.array(weights, dtype=dtype)`` does. A weight it cannot convert raises
-    numpy's TypeError, ValueError or OverflowError, and some weights convert without
-    an error: None becomes nan in a float dtype, and the string ``"3"`` becomes 3.0.
-
-    A graph is read row by row from its adjacency, and a view of one (such as
-    ``G.subgraph(nodes)``) edge by edge, which is slower: to convert part of a graph,
-    passing ``nodelist`` is faster than passing a subgraph view.
+    To convert part of a graph, pass ``nodelist``. This is faster than passing a view
+    such as ``G.subgraph(nodes)``.
 
     """
     import networkx as nx
 
+    from ..binary import plus
+    from ..core.matrix import Matrix
+
     if dtype is not None:
         dtype = lookup_dtype(dtype)
         if dtype._is_udt:
-            # numpy would read the weights as the fields or elements of one value of
-            # the type
+            # numpy would read the weights as the fields or elements of one UDT value
             raise ValueError(
                 f"dtype must be a built-in bool, int, float or complex type, not the UDT {dtype}"
             )
         dtype = dtype.np_type
 
-    # The checks of the graph and nodelist below are nx.to_scipy_sparse_array's, so
-    # the errors and the node order are the same. Reading the graph here, not
-    # through scipy, skips scipy's coo -> csr conversion and the scipy.sparse import
-    # (about 100 ms on its own).
-    from .. import backend
-    from ..core.matrix import Matrix
-
+    # These checks and errors are the same as in nx.to_scipy_sparse_array
     if len(G) == 0:
         raise nx.NetworkXError("Graph has no nodes or edges")
-
-    subset = False
     if nodelist is None:
         nodelist = list(G)
-        nlen = len(G)
     else:
-        nlen = len(nodelist)
-        if nlen == 0:
+        if len(nodelist) == 0:
             raise nx.NetworkXError("nodelist has no nodes")
-        nodeset = set(G.nbunch_iter(nodelist))
-        if nlen != len(nodeset):
+        if len(nodelist) != len(set(G.nbunch_iter(nodelist))):
             for n in nodelist:
                 if n not in G:
                     raise nx.NetworkXError(f"Node {n} in nodelist is not in G")
             raise nx.NetworkXError("nodelist contains duplicates.")
-        subset = nlen < len(G)
+    n = len(nodelist)
 
-    if type(getattr(G, "_adj", None)) is dict:
-        # A graph, not a view of one: read its adjacency row by row
-        return _from_adjacency(G, nodelist, nlen, subset, dtype, weight, name)
-
-    # A view, such as a subgraph view or an undirected view of a directed graph. Its
-    # rows need not agree (an edge filter may show u -> v and hide v -> u), so read
-    # each edge once from G.edges, as nx.to_scipy_sparse_array does, and mirror it.
-    if subset:
-        G = G.subgraph(nodelist)
-    index = dict(zip(nodelist, range(nlen), strict=True))
-    if weight is None:
-        edges = ((u, v, 1) for u, v in G.edges())  # every edge counts 1
-    else:
-        edges = G.edges(data=weight, default=1)
-    coefficients = zip(*((index[u], index[v], wt) for u, v, wt in edges), strict=True)
-    try:
-        row, col, data = coefficients
-    except ValueError:
-        # there is no edge in the (sub)graph
-        row, col, data = (), (), ()
-
-    values = _weights(data, dtype, weight)
+    # The rows of a view need not agree with each other: an edge filter can show an
+    # undirected edge from one end only. So read the edges of a view one by one.
+    is_view = type(getattr(G, "_adj", None)) is not dict
+    rows, cols, values = (_read_edges if is_view else _read_adjacency)(G, nodelist, dtype, weight)
     if values.size == 0:
-        # With no edges there is no weight to infer a dtype from, and the values are
-        # float64 when dtype is not given, as nx.to_scipy_sparse_array gives them.
-        return Matrix(lookup_dtype(values.dtype), nrows=nlen, ncols=nlen, name=name)
-    rows = np.array(row, dtype=np.uint64)
-    cols = np.array(col, dtype=np.uint64)
-    if not G.is_directed():
-        # Mirror each edge into the other triangle. A self-loop is its own
-        # mirror, so it is stored once with its own weight. (nx.to_scipy_sparse_array
-        # mirrors every entry and sums ``wt + wt - wt`` on the diagonal instead,
-        # which turns an infinite self-loop into nan, overflows a large finite one,
-        # and cannot be written in an unsigned dtype.)
-        offdiag = rows != cols
-        rows, cols = np.concatenate([rows, cols[offdiag]]), np.concatenate([cols, rows[offdiag]])
-        values = np.concatenate([values, values[offdiag]])
-    if G.is_multigraph():
-        return _sum_parallel_edges(rows, cols, values, nlen, name)
-    if backend == "suitesparse" and (values[[0]] == values).all():
-        # Every edge has the same weight, as in an unweighted graph, so store the value
-        # once (iso), as ``from_scipy_sparse`` does. SuiteSparse 10.5.0 and later do not
-        # find that out after a build.
-        A = Matrix(lookup_dtype(values.dtype), nrows=nlen, ncols=nlen, name=name)
-        A.ss.build_scalar(rows, cols, values[0])
-        return A
-    # A simple graph has no repeated coordinate, so it needs no accumulator
-    return Matrix.from_coo(rows, cols, values, nrows=nlen, ncols=nlen, name=name)
+        # There is no weight to infer a dtype from. nx.to_scipy_sparse_array uses float64 too.
+        return Matrix(np.float64 if dtype is None else dtype, n, n, name=name)
+    if (values == values[0]).all():
+        # from_coo stores a single value as iso
+        A = Matrix.from_coo(rows, cols, values[0], nrows=n, ncols=n, name=name)
+        if A.nvals == values.size:  # no parallel edges to sum
+            return A
+    return Matrix.from_coo(rows, cols, values, nrows=n, ncols=n, dup_op=plus, name=name)
 
 
-def _weights(data, dtype, weight):
-    """The weights ``data`` as a numpy array, or ValueError if a Matrix cannot hold them."""
-    from ..core.udt import _builtin_dtype
+def _read_adjacency(G, nodelist, dtype, weight):
+    """Return the row, column and weight of each entry, read from the dicts of ``G._adj``.
 
-    values = np.array(data, dtype=dtype)
-    if values.ndim != 1 or values.dtype.kind not in "biufc":
-        # Weights a Matrix cannot hold: objects (ints beyond 64 bits give an object
-        # array too), strings (a <U array), and sequences that all have the same
-        # length, which give a 2-D array that from_coo would read as a UDT.
-        # nx.to_scipy_sparse_array rejects them too, but its error depends on the scipy
-        # version, and without scipy it raises ImportError.
-        got = f"dtype {values.dtype}" if values.ndim == 1 else f"arrays of shape {values.shape[1:]}"
-        raise ValueError(
-            "edge weights must be bool, int (at most 64 bits), float or complex scalars; "
-            f"attribute {weight!r} gives {got}"
-        )
-    if values.size > 0 and _builtin_dtype(values.dtype) is None:
-        # A numpy type that GraphBLAS has no type for, such as float16, would make the
-        # Matrix a UDT. lookup_dtype would register one, so check without it.
-        raise ValueError(
-            f"edge weights must have a GraphBLAS type; attribute {weight!r} gives dtype "
-            f"{values.dtype}"
-        )
-    return values
-
-
-def _sum_parallel_edges(rows, cols, values, nlen, name):
-    """The Matrix of a multigraph, from coo arrays with an entry for each parallel edge."""
-    from .. import backend
-    from ..binary import plus
-    from ..core.matrix import Matrix
-
-    # Parallel edges share a coordinate; summing them with ``plus`` matches
-    # scipy's coo -> csr accumulation. SuiteSparse sums the entries of a coordinate
-    # in the order they come, which is the order of their keys.
-    A = Matrix.from_coo(rows, cols, values, nrows=nlen, ncols=nlen, dup_op=plus, name=name)
-    if backend == "suitesparse":
-        # The sums can all be the same, as when no edge is parallel to another. Then
-        # store that value once (iso), as ``from_scipy_sparse`` does.
-        sums = A.to_coo(rows=False, columns=False, sort=False)[2]
-        if (sums[[0]] == sums).all():
-            A(A.S) << sums[0]
-    return A
-
-
-def _from_adjacency(G, nodelist, nlen, subset, dtype, weight, name):
-    """from_networkx for a graph that is not a view, whose ``_adj`` is a dict.
-
-    Row ``u`` of the Matrix is ``G._adj[u]``. For an undirected graph the rows list
-    each edge in both directions (both share one attribute dict) and each self-loop
-    once, which is the mirrored edge list that from_networkx builds for a view. The
-    rows are read with ``map`` and ``chain``, which run no Python code for each entry,
-    and are already grouped, so a simple graph is imported as CSR with unsorted
-    columns instead of being built from coo arrays, which sorts every entry.
+    An undirected graph has each edge in the dicts of both its ends, and a self-loop
+    once. ``map`` and ``chain`` run no Python code for each entry.
     """
-    from .. import backend
-    from ..core.matrix import Matrix
-
+    n = len(nodelist)
+    get_values = methodcaller("values")
     nbrs = list(map(G._adj.__getitem__, nodelist))
-    indptr = np.zeros(nlen + 1, np.int64)
-    np.cumsum(np.fromiter(map(len, nbrs), np.int64, nlen), out=indptr[1:])
-    ids = _neighbor_ids(G, nodelist, nlen, subset, nbrs, int(indptr[-1]))
-    # The data of each edge; for a multigraph, the dict of its parallel edges by key
-    entries = chain.from_iterable(map(_values, nbrs))
-    if subset:
-        # Drop the neighbors outside nodelist, whose id is -1
-        keep = ids >= 0
-        ids = ids[keep]
-        indptr = np.concatenate([[0], np.cumsum(keep)])[indptr]
-        entries = compress(entries, keep.tolist())
-    if ids.size == 0:
-        # No edges: the dtype is FP64 if not given, as for a view
-        dtype = lookup_dtype(np.float64 if dtype is None else dtype)
-        return Matrix(dtype, nrows=nlen, ncols=nlen, name=name)
-    get_weight = methodcaller("get", weight, 1)
+    rows = np.repeat(np.arange(n), np.fromiter(map(len, nbrs), np.int64, n))
+    cols = _neighbor_ids(G, nodelist, nbrs, rows.size)
+    data = chain.from_iterable(map(get_values, nbrs))
+    if n < len(G):
+        keep = cols >= 0
+        rows, cols = rows[keep], cols[keep]
+        data = compress(data, keep.tolist())
     if G.is_multigraph():
-        keydicts = list(entries)
-        nparallel = np.fromiter(map(len, keydicts), np.int64, len(keydicts))
-        if weight is None:
-            data = np.ones(int(nparallel.sum()), np.int64)  # every edge counts 1
-        else:
-            data = list(map(get_weight, chain.from_iterable(map(_values, keydicts))))
-        values = _weights(data, dtype, weight)
-        rows = np.repeat(np.arange(nlen, dtype=np.uint64), np.diff(indptr))
-        rows = np.repeat(rows, nparallel)
-        cols = np.repeat(ids.astype(np.uint64), nparallel)
-        return _sum_parallel_edges(rows, cols, values, nlen, name)
+        # Each item of data is a dict of the parallel edges by key
+        data = list(data)
+        nparallel = np.fromiter(map(len, data), np.int64, len(data))
+        rows, cols = np.repeat(rows, nparallel), np.repeat(cols, nparallel)
+        data = chain.from_iterable(map(get_values, data))
     if weight is None:
-        # Every entry is 1, an INT64 if dtype is not given
-        values = np.ones(1, np.int64 if dtype is None else dtype)
-        is_iso = True
+        weights = np.ones(rows.size, np.int64)
     else:
-        values = _weights(list(map(get_weight, entries)), dtype, weight)
-        # Store a value that every edge has once (iso), as ``from_scipy_sparse`` does
-        is_iso = backend == "suitesparse" and bool((values[[0]] == values).all())
-        if is_iso:
-            values = values[:1]
-    indptr = indptr.astype(np.uint64)
-    cols = ids.astype(np.uint64)
-    if backend == "suitesparse":
-        return Matrix.ss.import_csr(
-            nrows=nlen,
-            ncols=nlen,
-            indptr=indptr,
-            col_indices=cols,
-            values=values,
-            is_iso=is_iso,
-            sorted_cols=False,
-            take_ownership=True,
-            name=name,
-        )
-    values = values[0] if is_iso else values
-    return Matrix.from_csr(indptr, cols, values, nrows=nlen, ncols=nlen, name=name)
+        weights = list(map(methodcaller("get", weight, 1), data))
+    return rows, cols, _to_values(weights, dtype, weight)
 
 
-_values = methodcaller("values")
-
-
-def _neighbor_ids(G, nodelist, nlen, subset, nbrs, nnz):
-    """The position in nodelist of each neighbor in ``nbrs``, in order, or -1 if none."""
-    # Python int labels (not bool, numpy ints or floats), such as nx.path_graph and
-    # nx.from_scipy_sparse_array make, are looked up with numpy instead of a dict.
-    # numpy would read a neighbor 2.5 as 2, so for a subset every node of G must be an
-    # int, not only those in nodelist.
-    if all(type(u) is int for u in nodelist) and (not subset or all(type(u) is int for u in G)):
-        try:
-            labels = np.fromiter(nodelist, np.int64, nlen)
-            raw = np.fromiter(chain.from_iterable(nbrs), np.int64, nnz)
-        except (OverflowError, TypeError, ValueError):
-            pass  # an int beyond 64 bits, or a neighbor that numpy cannot read as an int
-        else:
-            return _positions(labels, raw)
-    index = dict(zip(nodelist, range(nlen), strict=True))
+def _neighbor_ids(G, nodelist, nbrs, nnz):
+    """Return the position in nodelist of each neighbor in ``nbrs``, or -1 if not in it."""
+    if set(map(type, G)) == {int}:
+        lo, hi = min(G), max(G)
+        if lo >= -(2**63) and hi < 2**63 and hi - lo < 4 * len(G) + 1024:
+            # Look up ints that are close together, such as 0 to n - 1, in an array indexed
+            # by node. This is more than twice as fast as a dict.
+            table = np.full(hi - lo + 1, -1)
+            table[np.fromiter(nodelist, np.int64, len(nodelist)) - lo] = np.arange(len(nodelist))
+            return table[np.fromiter(chain.from_iterable(nbrs), np.int64, nnz) - lo]
+    index = dict(zip(nodelist, range(len(nodelist)), strict=True))
     return np.fromiter(map(index.get, chain.from_iterable(nbrs), repeat(-1)), np.int64, nnz)
 
 
-def _positions(labels, raw):
-    """The position of each of ``raw`` in ``labels``, or -1 if it is not one of them.
+def _read_edges(G, nodelist, dtype, weight):
+    """Return the row, column and weight of each entry, read from ``G.edges``."""
+    if len(nodelist) < len(G):
+        G = G.subgraph(nodelist)
+    index = dict(zip(nodelist, range(len(nodelist)), strict=True))
+    edges = [(index[u], index[v], wt) for u, v, wt in G.edges(data=weight, default=1)]
+    rows, cols, weights = zip(*edges, strict=True) if edges else ((), (), ())
+    rows = np.array(rows, dtype=np.int64)
+    cols = np.array(cols, dtype=np.int64)
+    values = _to_values(weights, dtype, weight)
+    if not G.is_directed():
+        # Mirror each edge. A self-loop is its own mirror, so keep it once.
+        # nx.to_scipy_sparse_array sums ``wt + wt - wt`` instead, which turns an infinite
+        # weight into nan and cannot be written in an unsigned dtype.
+        off = rows != cols
+        rows, cols = np.concatenate([rows, cols[off]]), np.concatenate([cols, rows[off]])
+        values = np.concatenate([values, values[off]])
+    return rows, cols, values
 
-    ``labels`` are distinct int64 values.
-    """
-    lo, hi = int(labels.min()), int(labels.max())
-    if hi - lo < 4 * labels.size + 1024:
-        # Dense labels, such as 0 to n - 1: look the ids up in a table indexed by label
-        table = np.full(hi - lo + 1, -1, np.int64)
-        table[labels - lo] = np.arange(labels.size)
-        inside = (raw >= lo) & (raw <= hi)
-        if inside.all():
-            return table[raw - lo]
-        ids = np.full(raw.size, -1, np.int64)
-        ids[inside] = table[raw[inside] - lo]
-        return ids
-    order = np.argsort(labels)
-    ordered = labels[order]
-    pos = np.searchsorted(ordered, raw)
-    np.minimum(pos, labels.size - 1, out=pos)
-    return np.where(ordered[pos] == raw, order[pos], -1)
+
+def _to_values(weights, dtype, weight):
+    """Return the weights as a numpy array, or raise ValueError if a Matrix cannot hold them."""
+    from ..core.udt import _builtin_dtype
+
+    values = np.array(weights, dtype=dtype)
+    if values.ndim != 1:
+        # Sequences of one length, which from_coo would read as a UDT
+        got = f"arrays of shape {values.shape[1:]}"
+    elif values.size > 0 and _builtin_dtype(values.dtype) is None:
+        # Strings, objects (such as ints beyond 64 bits), or a numpy type like float16
+        got = f"dtype {values.dtype}"
+    else:
+        return values
+    raise ValueError(
+        "edge weights must be bool, int (at most 64 bits), float or complex scalars; "
+        f"attribute {weight!r} gives {got}"
+    )
 
 
 # A DiGraph spends about 350 bytes on each node, so a graph with this many nodes would
