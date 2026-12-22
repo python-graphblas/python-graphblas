@@ -3024,6 +3024,14 @@ def test_diag(A, params):
         assert expected.isequal(v)
 
 
+@pytest.mark.parametrize("dtype", ["BOOL", "INT8", "UINT64", "FP32", "FP64"])
+def test_apply_diagindex(dtype):
+    A = Matrix.from_coo([0, 1, 2], [1, 0, 5], 1, dtype=dtype, ncols=7)
+    result = A.apply(indexunary.diagindex, right=1).new()
+    expected = Matrix.from_coo([0, 1, 2], [1, 0, 5], [0, -2, 2], ncols=7)
+    assert result.isequal(expected, check_dtype=True)
+
+
 @pytest.mark.parametrize("shape", [(5, 2), (2, 5)])
 def test_diag_not_square(shape):
     values = np.arange(10).reshape(shape)
