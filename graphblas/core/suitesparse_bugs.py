@@ -14,6 +14,8 @@ _is_empty_sum          ``A.reduce_rowwise()`` has entries if A has 0 columns;   
                        the same for ``A @ B``
 _sort_indices          ``C(M.S) << A.apply(op)`` changes A, or ``A(M.S) <<``    not yet
                        is wrong, if A is a new product such as ``B @ B``
+_copy_output           ``C(M.S, replace=True) << C.ewise_mult(B)`` corrupts C   not yet
+                       if few of its rows have entries
 =====================  =======================================================  ========
 
 A workaround is skipped in versions that have the fix. Once we support only those, remove it and
@@ -50,6 +52,14 @@ def avoid_bugs(output, expr, mask, accum, replace, opts):
             _clear_iso_output(output, expr, opts)
     if expr.method_name in {"apply", "transpose"} and not (mask is accum is None):
         _sort_indices(args)
+    elif (
+        replace
+        and accum is None
+        and expr.method_name == "ewise_mult"
+        and output.ndim == 2
+        and (mask.parent is output or any(arg is output for arg in args))
+    ):
+        args, mask = _copy_output(output, args, mask)
     return args, mask, opts
 
 
@@ -123,3 +133,16 @@ def _sort_indices(args):
     for arg in args:
         if getattr(arg, "ndim", 0) > 0:  # a C scalar of a UDT has no ndim
             arg.wait()
+
+
+def _copy_output(output, args, mask):
+    """Replace ``output`` with a copy of it in the inputs and mask of an element-wise multiply.
+
+    For ``C(M, replace=True) << C.ewise_mult(B)``, SuiteSparse:GraphBLAS frees C and then copies
+    its list of non-empty rows from A, B or M. If that is C's own list, C is left invalid.
+    """
+    copy = output.dup()
+    args = [copy if arg is output else arg for arg in args]
+    if mask.parent is output:
+        mask = type(mask)(copy)
+    return args, mask

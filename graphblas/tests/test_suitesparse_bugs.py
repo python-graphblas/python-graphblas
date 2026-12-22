@@ -272,3 +272,32 @@ def test_apply_of_unsorted_input():
         (w1, x1), (w2, x2) = results
         assert w1.isequal(w2)
         assert x1.isequal(x2)
+
+
+def test_ewise_mult_replace_into_its_own_input():
+    """``C(mask, replace=True) << A.ewise_mult(B)`` is right when C is A, B or the mask.
+
+    Without the workaround, each of these updates leaves a hypersparse C with invalid row
+    indices, with some of the sparsities below.
+    """
+    B = Matrix.from_dense(np.arange(16).reshape(4, 4))
+    M = Matrix.from_coo([1, 3], [1, 2], True, nrows=4, ncols=4)
+    updates = [
+        lambda C, A: C(M.S, replace=True) << A.ewise_mult(A, binary.plus),
+        lambda C, A: C(M.V, replace=True) << A.ewise_mult(B, binary.minus),
+        lambda C, A: C(~M.S, replace=True) << B.ewise_mult(A, binary.minus),
+        lambda C, A: C(~M.S, replace=True) << A.ewise_mult(A.T, binary.minus),
+        lambda C, A: C(A.V, replace=True) << B.ewise_mult(M, binary.plus),
+    ]
+    sparsities = ["sparse", "bitmap"]
+    for update, sparsity_b, sparsity_m in itertools.product(updates, sparsities, sparsities):
+        C = Matrix.from_coo([1, 1, 3, 3], [1, 3, 1, 2], [-2, -3, -4, -5], nrows=4, ncols=4)
+        if suitesparse:
+            C.ss.config["sparsity_control"] = "hypersparse"
+            B.ss.config["sparsity_control"] = sparsity_b
+            M.ss.config["sparsity_control"] = sparsity_m
+        expected = C.dup()
+        update(expected, C.dup())
+        update(C, C)
+        assert C.nvals == expected.nvals
+        assert C.isequal(expected)
