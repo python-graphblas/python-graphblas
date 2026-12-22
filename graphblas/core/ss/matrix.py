@@ -4271,8 +4271,7 @@ class ss:
         else:
             P = None
         desc = get_descriptor(transpose_first=order == "columnwise", **opts)
-        # SuiteSparse:GraphBLAS 10.5.3 sorts a Matrix made only of pending tuples (as setting
-        # elements leaves it) into its unsorted values and an empty permutation, so finish them
+        # GxB_sort ignores pending insertions and deletions (SuiteSparse:GraphBLAS 10.5.3)
         parent.wait()
         check_status(
             lib.GxB_Matrix_sort(

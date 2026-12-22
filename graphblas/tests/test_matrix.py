@@ -4623,27 +4623,15 @@ def test_to_dense_from_dense():
 
 
 @pytest.mark.skipif("not suitesparse")
-@pytest.mark.parametrize("order", ["rowwise", "columnwise"])
-def test_ss_sort_pending_tuples(order):
-    # A Matrix built only by setting elements holds them as pending tuples; ss.sort sorts
-    # its values all the same
-    A = Matrix(int, 2, 3)
-    A[0, 1] = 3
-    A[1, 2] = 1
-    A[1, 0] = 2
-    B = Matrix.from_coo([0, 1, 1], [1, 2, 0], [3, 1, 2], nrows=2, ncols=3)  # the same, finished
-    expected_C, expected_P = B.ss.sort(order=order)
-    C, P = A.ss.sort(order=order)
-    assert C.isequal(expected_C)
-    assert P.isequal(expected_P)
-    if order == "rowwise":
-        assert C.isequal(Matrix.from_coo([0, 1, 1], [0, 0, 1], [3, 1, 2], nrows=2, ncols=3))
-        assert P.isequal(Matrix.from_coo([0, 1, 1], [0, 0, 1], [1, 2, 0], nrows=2, ncols=3))
-    A = Matrix(int, 2, 3)
-    A[0, 1] = 3
-    A[1, 2] = 1
-    _, P = A.ss.sort(order=order, values=False)
-    assert P.isequal(B.select("!=", 2).new().ss.sort(order=order)[1])
+def test_ss_sort_pending():
+    """``ss.sort`` includes elements just set and leaves out elements just deleted."""
+    A = Matrix.from_coo([0, 0, 1], [0, 4, 2], [5, 4, 3], nrows=2, ncols=99)
+    A[0, 1] = 1
+    A[1, 0] = 9
+    del A[0, 4]
+    C, P = A.ss.sort()
+    assert C.isequal(Matrix.from_coo([0, 0, 1, 1], [0, 1, 0, 1], [1, 5, 3, 9], nrows=2, ncols=99))
+    assert P.isequal(Matrix.from_coo([0, 0, 1, 1], [0, 1, 0, 1], [1, 0, 2, 0], nrows=2, ncols=99))
 
 
 @pytest.mark.skipif("not suitesparse")

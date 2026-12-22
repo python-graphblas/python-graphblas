@@ -1673,8 +1673,7 @@ class ss:
         else:
             p = None
         desc = get_descriptor(**opts)
-        # SuiteSparse:GraphBLAS 10.5.3 sorts a Vector made only of pending tuples (as setting
-        # elements leaves it) into its unsorted values and an empty permutation, so finish them
+        # GxB_sort ignores pending insertions and deletions (SuiteSparse:GraphBLAS 10.5.3)
         parent.wait()
         check_status(
             lib.GxB_Vector_sort(
