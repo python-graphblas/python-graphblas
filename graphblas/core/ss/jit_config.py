@@ -26,6 +26,7 @@ import os
 import pathlib
 import platform
 import re
+import shutil
 import subprocess
 
 # ``ffi`` and ``lib`` are imported in the functions that use them: importing them
@@ -52,7 +53,7 @@ def _ss_config():
 
 
 def jit_compiler_is_usable():
-    """Return whether the configured JIT C compiler exists on disk.
+    """Return whether the configured JIT C compiler exists, as a path or on ``PATH``.
 
     This compiles nothing, so it does not show that the compiler works;
     ``fix_jit_config()`` checks that.
@@ -61,8 +62,10 @@ def jit_compiler_is_usable():
 
 
 def _compiler_exists(cfg):
+    # The name can be a path, or, from ``sysconfig``, a command on ``PATH`` that can have
+    # options, such as ``gcc -pthread``
     cc = cfg.get("jit_c_compiler_name", "")
-    return bool(cc) and pathlib.Path(cc).exists()
+    return any(shutil.which(name) for name in [cc, *cc.split()[:1]])
 
 
 def fix_jit_config(*, use_sysconfig=True, probe=True):
@@ -136,10 +139,9 @@ def _fix_from_conda(cfg, conda_prefix):
     The compiler comes from ``$CONDA_PREFIX/bin/``, or from
     ``$CONDA_PREFIX/Library/bin/`` with ``.exe`` names (Windows).
     """
-    jit_cc = cfg["jit_c_compiler_name"]
-    if not pathlib.Path(jit_cc).exists():
+    if not _compiler_exists(cfg):
         # Split on both separators, so a Windows path gives its basename on any OS
-        cc_basename = re.split(r"[\\/]", jit_cc)[-1]
+        cc_basename = re.split(r"[\\/]", cfg["jit_c_compiler_name"])[-1]
         prefix = pathlib.Path(conda_prefix)
         names = [cc_basename, "cc", "clang", "gcc"]
         names += [n + ".exe" for n in names if not n.lower().endswith(".exe")]

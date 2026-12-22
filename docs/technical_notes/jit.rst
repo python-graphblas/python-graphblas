@@ -101,8 +101,8 @@ changes nothing else; in particular it leaves ``jit_c_control`` alone.
 - ``gb.ss.fix_jit_config()`` repairs the setting, sets the control to ``"on"``, and
   compiles a tiny type to check it. It returns ``True`` when that works, ``False`` when the
   check fails, and ``None`` when there is no compiler to repair from.
-- ``gb.ss.jit_compiler_is_usable()`` returns whether the configured compiler path exists,
-  without compiling anything.
+- ``gb.ss.jit_compiler_is_usable()`` returns whether the configured compiler exists, as a
+  path or as a command on ``PATH``, without compiling anything.
 
 .. _tn_jit_c_names:
 

@@ -293,7 +293,7 @@ def test_set_jit_c_control_at_init(monkeypatch):
         # MSVC always compiles through cmake, whose Visual Studio generator
         # chooses the compiler itself, so this setting cannot fail the probe.
         if not cfg["jit_use_cmake"]:
-            cfg["jit_c_compiler_name"] = str(Path(__file__).parent)
+            cfg["jit_c_compiler_name"] = sys.executable
             _set_jit_c_control_at_init("on")
             assert cfg["jit_c_control"] == "run"
             assert jit_config._jit_enabled_for_udt is False
@@ -802,6 +802,19 @@ def test_public_fix_jit_config_repairs_a_broken_compiler():
         gb.ss.config["jit_c_control"] = prev["control"]
         gb.ss.config["jit_c_compiler_name"] = prev["cc"]
         gb.ss.config["jit_c_compiler_flags"] = prev["flags"]
+
+
+def test_compiler_exists_as_a_path_or_a_command(tmp_path, monkeypatch):
+    """Regression: a command such as sysconfig's ``clang`` or ``gcc -pthread`` was not found."""
+    from graphblas.core.ss.jit_config import _compiler_exists
+
+    cc = tmp_path / ("my-cc.exe" if sys.platform == "win32" else "my-cc")
+    cc.touch(mode=0o755)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    for name in [str(cc), "my-cc", "my-cc -pthread"]:
+        assert _compiler_exists({"jit_c_compiler_name": name})
+    for name in [str(tmp_path / "other"), "other", "other -pthread", ""]:
+        assert not _compiler_exists({"jit_c_compiler_name": name})
 
 
 def test_public_fix_jit_config_returns_none_without_env():
