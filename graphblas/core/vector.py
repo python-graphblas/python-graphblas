@@ -40,8 +40,7 @@ from .udt import (
 )
 from .utils import (
     _CArray,
-    _export_source,
-    _extract_type,
+    _cast_for_export,
     _Pointer,
     check_element_shape,
     class_property,
@@ -589,6 +588,7 @@ class Vector(BaseType):
         np.ndarray : Values
 
         """
+        self = _cast_for_export(self, dtype)
         if sort and backend == "suitesparse":
             self.wait()  # sort in SS
         nvals = self._nvals
@@ -596,14 +596,13 @@ class Vector(BaseType):
             c_indices = _CArray(size=nvals, name="&index_array")
         else:
             c_indices = None
-        extract_type, dtype = _extract_type(self, dtype)
         if values or backend != "suitesparse":
-            c_values = _CArray(size=nvals, dtype=extract_type, name="&values_array")
+            c_values = _CArray(size=nvals, dtype=self.dtype, name="&values_array")
         else:
             c_values = None
         scalar = _scalar_index("s_nvals")
         scalar.value = nvals
-        dtype_name = "UDT" if extract_type._is_udt else extract_type.name
+        dtype_name = "UDT" if self.dtype._is_udt else self.dtype.name
         call(
             f"GrB_Vector_extractTuples_{dtype_name}", [c_indices, c_values, _Pointer(scalar), self]
         )
@@ -1059,10 +1058,10 @@ class Vector(BaseType):
                 raise TypeError(
                     "fill_value must be given in `to_dense` when there are missing values"
                 )
+            self = _cast_for_export(self, dtype)
             if backend == "suitesparse":
-                src, dtype, owned = _export_source(self, dtype)
-                info = src.ss.export("full", give_ownership=owned)
-                return normalize_values(src, info["values"], dtype, (self._size,), info["is_iso"])
+                info = self.ss.export("full")
+                return normalize_values(self, info["values"], dtype, (self._size,), info["is_iso"])
             return self.to_coo(dtype, indices=False)[1]
 
         if dtype is None and not self.dtype._is_udt:

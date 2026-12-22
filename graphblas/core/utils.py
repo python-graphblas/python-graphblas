@@ -271,35 +271,19 @@ def check_values_size(values, dtype, count, is_iso, *, indptr=None, indices=None
         raise ValueError(f"values must have {count} or more elements of dtype {dtype}, not {have}")
 
 
-def _export_source(self, dtype):
-    """Return ``(obj, dtype, owned)``: what to export ``self``'s values as ``dtype`` from.
+def _cast_for_export(self, dtype):
+    """Return ``self.dup(dtype)`` if both types are built in, else ``self``.
 
-    Between built-in types GraphBLAS casts, as ``dup(dtype)`` and every operation cast:
-    ``obj`` is ``self.dup(dtype)``, which the export owns (``owned``), and ``dtype`` is
-    None, so ``normalize_values`` leaves the values as they are. numpy's ``astype`` differs
-    from a float to an integer type: GraphBLAS saturates and makes NaN 0, where numpy's
-    cast is platform-dependent and warns. ``ss.export`` dups an object it does not own
-    anyway, so the dup costs no extra copy there. With a UDT on either side, ``obj`` is
-    ``self``, and ``normalize_values`` casts with numpy.
+    GraphBLAS casts a float to an integer by saturating, and makes NaN 0. numpy's result for
+    a NaN or a value out of range depends on the platform. numpy still casts to or from a UDT,
+    in ``normalize_values``, since GraphBLAS does not.
     """
-    if dtype is not None:
-        dtype = lookup_dtype(dtype)
-        if dtype != self.dtype and not dtype._is_udt and not self.dtype._is_udt:
-            return self.dup(dtype, name="export_cast"), None, True
-    return self, dtype, False
-
-
-def _extract_type(self, dtype):
-    """Return the type to extract ``self``'s values in, and the dtype left to cast them to.
-
-    ``GrB_*_extractTuples`` casts as GraphBLAS casts, so between built-in types the values
-    are extracted in ``dtype`` itself (see ``_export_source``).
-    """
-    if dtype is not None:
-        dtype = lookup_dtype(dtype)
-        if dtype != self.dtype and not dtype._is_udt and not self.dtype._is_udt:
-            return dtype, None
-    return self.dtype, dtype
+    if dtype is None:
+        return self
+    dtype = lookup_dtype(dtype)
+    if dtype == self.dtype or dtype._is_udt or self.dtype._is_udt:
+        return self
+    return self.dup(dtype, name=self.name)
 
 
 def normalize_values(self, values, dtype, shape=None, is_iso=False):

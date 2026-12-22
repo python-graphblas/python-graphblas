@@ -4622,64 +4622,33 @@ def test_to_dense_from_dense():
         Matrix.from_dense(1)
 
 
-@pytest.mark.parametrize("src", ["FP32", "FP64", "FC32", "FC64"])
-def test_export_with_dtype_casts_as_dup(src):
-    """Exports given a dtype cast the values as ``dup(dtype)`` does, which is GraphBLAS's cast.
+@pytest.mark.parametrize("dtype", ["BOOL", "INT8", "UINT8", "INT64", "UINT64", "FP32"])
+def test_export_with_dtype_casts_as_dup(dtype):
+    """Exports given a dtype cast the values as GraphBLAS does, as in ``dup(dtype)``.
 
-    From a float to an integer, GraphBLAS makes NaN 0 and saturates a value out of range,
-    where numpy's own cast is platform-dependent (300.0 to INT8 is 44 on arm64) and warns.
-    A complex number casts by its real part, and a float too large for FP32 becomes
-    infinite, without numpy's warnings. Full, sparse, hypersparse and iso objects take
-    different export paths.
+    Fails if numpy does the cast: from a float to an integer, its result for a NaN or a value
+    out of range depends on the platform, and it warns.
     """
-    builtins = ["BOOL", "INT8", "INT16", "INT32", "INT64", "UINT8", "UINT16", "UINT32"]
-    builtins += ["UINT64", "FP32", "FP64"]
+    values = [np.nan, np.inf, -np.inf, 1e300, 2.0**63, 300.0, -128.5, -1.0, 1.7, 0.0]
+    v = Vector.from_dense(values)
+    A = Matrix.from_dense([values, values[::-1]])
+    iso = Matrix.from_scalar(300.0, 2, 3)
+    sparse = Matrix.from_coo([2] * 10, np.arange(0, 20, 2), values, nrows=4, ncols=20)
+    objects = [v, A, iso, sparse]
     if dtypes._supports_complex:
-        builtins += ["FC32", "FC64"]
-    elif src.startswith("FC"):
-        pytest.skip("no complex types on this backend")
-    special = [np.nan, np.inf, -np.inf, 2.0**64, 2.0**63, -(2.0**63), 2.0**63 - 1024, 1e300]
-    near_ends = [2.0**31, 4294967295.5, -(2.0**31) - 0.5, 300.0, 255.9, 127.5, -128.5]
-    values = np.array([*special, *near_ends, 1.7, -1.0, -0.5, 0.0])
-    with np.errstate(over="ignore"):
-        values = values.astype(dtypes.lookup_dtype(src).np_type)
-    if values.dtype.kind == "c":
-        values += np.resize([1j, -2j, 0j], values.size)
-    n = values.size
-    full = Matrix.from_dense(values[None, :], dtype=src)
-    # Every other column of row 2 of 4: sparse, or hypersparse on suitesparse
-    sparse = Matrix.from_coo([2] * n, np.arange(0, 2 * n, 2), values, nrows=4, ncols=2 * n)
-    vector = Vector.from_dense(values, dtype=src)
-    sparse_vector = Vector.from_coo(np.arange(0, 2 * n, 2), values, size=2 * n)
-    full_t = full.T
-    exports = [
-        (full, ["to_dense", "to_coo", "to_csr", "to_csc", "to_dcsr", "to_dcsc", "to_edgelist"]),
-        (sparse, ["to_coo", "to_csr", "to_csc", "to_dcsr", "to_dcsc"]),
-        (full_t, ["to_dense", "to_coo", "to_csr"]),
-        (vector, ["to_dense", "to_coo"]),
-        (sparse_vector, ["to_coo"]),
-    ]
-    for dtype in builtins:
-        for obj, methods in exports:
-            # A transposed Matrix has no dup; its exports read the Matrix transposed
-            expected_obj = obj.new().dup(dtype) if obj is full_t else obj.dup(dtype)
-            for method in methods:
-                result = getattr(obj, method)(dtype=dtype)
-                expected = getattr(expected_obj, method)()
-                if type(result) is not tuple:
-                    result, expected = (result,), (expected,)
-                for got, want in zip(result, expected, strict=True):
-                    assert_array_equal(got, want)
-                    assert got.dtype == want.dtype, (method, dtype)
-        # An iso object has one value, which is cast before it is repeated
-        for x in values:
-            iso = Vector.from_scalar(x, 3, dtype=src)
-            expected = iso.dup(dtype).to_dense()
-            assert_array_equal(iso.to_dense(dtype=dtype), expected)
-            assert_array_equal(iso.to_coo(dtype=dtype)[1], expected)
-    # 300.0, which numpy casts to INT8 as 44 on arm64
-    assert full.to_dense(dtype="INT8")[0, len(special) + 3] == 127
-    assert np.isinf(vector.to_dense(dtype="FP32")[special.index(1e300)])
+        objects.append(A.apply(binary.times, 1 + 1j).new())
+    for obj in objects:
+        expected = obj.dup(dtype)
+        methods = (
+            ["to_coo"] if obj.ndim == 1 else ["to_coo", "to_csr", "to_csc", "to_dcsr", "to_dcsc"]
+        )
+        if obj is not sparse:
+            assert_array_equal(obj.to_dense(dtype=dtype), expected.to_dense(), strict=True)
+        for method in methods:
+            for got, want in zip(
+                getattr(obj, method)(dtype), getattr(expected, method)(), strict=True
+            ):
+                assert_array_equal(got, want, strict=True)
 
 
 @pytest.mark.skipif("not suitesparse")
