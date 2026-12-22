@@ -19,28 +19,21 @@ _POSITIONAL_OPS = {"tril", "triu", "diag", "offdiag", "rowle", "rowgt", "colle",
 # An index and a difference of two indices lie within +-2**60 (SuiteSparse:GraphBLAS's
 # largest dimension), so a bound clamped to +-2**62 keeps the same elements.
 _POSITIONAL_LIMIT = 2**62
-# ``Scalar``, imported on the first call of ``_positional_thunk``: the scalar module imports
-# this package, so it cannot be imported here
-_Scalar = None
 
 
 def _positional_thunk(op, thunk):
     """Return ``thunk`` for a built-in positional ``op`` as an int that compares exactly.
 
-    GraphBLAS casts the thunk of ``tril``, ``triu``, ``diag``, ``offdiag``, ``rowle``,
-    ``rowgt``, ``colle`` and ``colgt`` to INT64 by C's rules, so ``triu`` with 0.5 acted
-    as ``triu`` with 0, NaN as 0, and a UINT64 of 2**63 or more as a negative number. Its
-    arithmetic on the indices also overflows near INT64's ends: ``tril`` with -2**63 kept
-    every element.
+    GraphBLAS casts the thunk of ``tril``, ``rowle`` and the like to INT64 by C's rules, so
+    ``triu`` with 0.5 would act as with 0, NaN as 0, and a UINT64 of 2**63 or more as a
+    negative number. Its arithmetic on the indices also overflows near INT64's ends.
 
-    The int returned keeps the elements that the comparison the op names keeps:
-    ``j - i >= 0.5`` (``triu``) is ``j - i >= 1``, ``i <= -0.5`` (``rowle``) is
-    ``i <= -1``, a fraction is on no diagonal, and nothing equals NaN. A lazy Scalar
-    expression, such as ``s + t`` or ``A.reduce_scalar()``, is computed first and then
-    compares as its Scalar does. A thunk that is already such an int, or that is not a
-    real number, is returned unchanged, and so is the thunk of any other op.
+    The int returned keeps the elements that the exact comparison keeps: ``j - i >= 0.5``
+    (``triu``) is ``j - i >= 1``, ``i <= -0.5`` (``rowle``) is ``i <= -1``, a fraction is on
+    no diagonal, and nothing equals NaN. A lazy Scalar expression is computed first. A thunk
+    that compares exactly already, or that is not a real number, is returned unchanged, and
+    so is the thunk of any other op.
     """
-    global _Scalar
     parent = getattr(op, "parent", op)
     name = getattr(parent, "name", None)
     limit = _POSITIONAL_LIMIT
@@ -48,43 +41,26 @@ def _positional_thunk(op, thunk):
         return thunk  # an int thunk is the common case, and exact
     if parent is not getattr(select, name) and parent is not getattr(indexunary, name):
         return thunk  # pragma: no cover (a user's op of the same name)
-    if _Scalar is None:
-        from ..scalar import Scalar as _Scalar
+    from ..scalar import Scalar
 
-    Scalar = _Scalar
-    if type(thunk) is not Scalar and output_type(thunk) is Scalar:
-        # Left lazy, GraphBLAS would cast the value the expression computes to INT64
-        thunk = thunk.new(name="s_thunk")
     value = thunk
-    if type(thunk) is Scalar:
-        np_type = thunk.dtype.np_type
-        if (
-            thunk._is_empty
-            or thunk.dtype._is_udt
-            or (np_type.kind in "biu" and np_type.itemsize < 8)
-        ):
-            return thunk
+    if output_type(thunk) is Scalar:
+        if type(thunk) is not Scalar:
+            thunk = thunk.new(name="s_thunk")
         value = thunk.value
     if isinstance(value, np.generic):
         value = value.item()
-    if type(value) is int:
-        if -limit <= value <= limit:
-            return thunk
-    elif type(value) is not float:
+    if type(value) is float:
+        if value != value:  # NaN: only offdiag (``!=``) keeps an element, and it keeps all
+            value = -limit if name in {"tril", "rowle", "colle"} else limit
+        elif name in {"diag", "offdiag"} and not value.is_integer():
+            value = limit  # no diagonal
+        elif math.isfinite(value):
+            # j - i >= t is j - i >= ceil(t); x <= t is x <= floor(t); x > t is x > floor(t)
+            value = math.ceil(value) if name == "triu" else math.floor(value)
+    elif type(value) is not int or -limit <= value <= limit:
         return thunk
-    if value != value:
-        # NaN: only ``offdiag`` (``!=``) holds, and it holds for every element
-        bound = -limit if name in {"tril", "rowle", "colle"} else limit
-    elif math.isinf(value):
-        bound = limit if value > 0 else -limit
-    elif name in {"diag", "offdiag"}:
-        # A fraction is on no diagonal: diag keeps nothing and offdiag everything
-        bound = int(value) if value == math.floor(value) else limit
-    elif name == "triu":
-        bound = math.ceil(value)  # j - i >= t is j - i >= ceil(t)
-    else:
-        bound = math.floor(value)  # x <= t is x <= floor(t), and x > t is x > floor(t)
-    return max(-limit, min(limit, bound))
+    return max(-limit, min(limit, value))
 
 
 def _value_select_in_own_type(op, dtype, thunk, given):

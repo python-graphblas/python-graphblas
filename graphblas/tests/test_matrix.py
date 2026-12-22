@@ -1493,6 +1493,7 @@ def test_select_positional_thunk_compares_exactly():
     thunks = [0.5, -0.5, 1.5, -1.5, 2.0, -0.0, np.nan, np.inf, -np.inf, 2**63, 2**64, -(2**63)]
     thunks += [
         -(2**63) - 1,
+        10**400,  # too large for a float
         1e300,
         np.float32(1.5),
         np.uint64(2**64 - 1),
