@@ -94,9 +94,8 @@ def to_pydata_sparse(A, format="coo"):
     if format not in {"coo", "dok", "gcxs"}:
         raise ValueError(f"Invalid format: {format}")
 
-    # pydata's operations need signed coordinates, not to_coo's uint64 ones. Not through
-    # scipy: COO.from_scipy_sparse drops the stored zeros of a coo array. COO sorts the
-    # coordinates (to_coo sorts by column for a Matrix stored by column).
+    # COO.from_scipy_sparse would drop stored zeros, and pydata's operations need signed
+    # coordinates, not the uint64 ones of to_coo. COO sorts the coordinates.
     *indices, values = A.to_coo(sort=False)
     coords = np.stack(indices).astype(np.int64)
     s = COO(coords, values, shape=A.shape, has_duplicates=False)
