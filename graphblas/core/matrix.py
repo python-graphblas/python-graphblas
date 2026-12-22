@@ -15,7 +15,7 @@ from ..exceptions import (
     check_status_carg,
 )
 from . import _supports_udfs, automethods, ffi, lib, utils
-from .base import BaseExpression, BaseType, _is_recording, call
+from .base import BaseExpression, BaseType, _is_recording, call, call_deleting
 from .descriptor import lookup as descriptor_lookup
 from .dtypes import _raise_dtype_or_arraylike
 from .expr import _ALL_INDICES, AmbiguousAssignOrExtract, IndexerResolver, InfixExprBase, Updater
@@ -48,6 +48,7 @@ from .udt import (
     _fused_store_expr,
     _store_cast_op,
 )
+from .udt_deletes import DeletedEntries
 from .utils import (
     _CArray,
     _Pointer,
@@ -266,6 +267,8 @@ class Matrix(BaseType):
             return
         gb_obj = getattr(self, "gb_obj", None)
         if gb_obj is not None and lib is not None:
+            if type(gb_obj) is DeletedEntries:
+                gb_obj = gb_obj.gb_obj
             # it's difficult/dangerous to record the call, b/c `self.name` may not exist
             check_status(lib.GrB_Matrix_free(gb_obj), self)
 
@@ -286,6 +289,7 @@ class Matrix(BaseType):
             # Vector would have size 1 to SuiteSparse whatever its Python-side size.
             if self.ss.config["format"] != "by_col":
                 self.ss.config["format"] = "by_col"
+            self.gb_obj[0]  # see DeletedEntries
             return Vector._from_obj(
                 ffi.cast("GrB_Vector*", self.gb_obj),
                 self.dtype,
@@ -3289,10 +3293,10 @@ class Matrix(BaseType):
             # After the conversion: an autocomputed element of another UDT type
             # arrives here as a Scalar too.
             value = _cast_for_store(value, self.dtype)
+        if value._is_empty:
+            self._delete_element(resolved_indexes)
+            return
         if value._is_cscalar:
-            if value._empty:
-                call("GrB_Matrix_removeElement", [self, rowidx.index, colidx.index])
-                return
             if value.dtype._is_udt:
                 dtype_name = "UDT"
                 value = _Pointer(value)
@@ -3301,7 +3305,9 @@ class Matrix(BaseType):
             cfunc_name = f"GrB_Matrix_setElement_{dtype_name}"
         else:
             cfunc_name = "GrB_Matrix_setElement_Scalar"
-        call(cfunc_name, [self, value, rowidx.index, colidx.index])
+        # This deletes nothing, but may remove entries that were deleted before
+        set_element = call_deleting if type(self.gb_obj) is DeletedEntries else call
+        set_element(cfunc_name, [self, value, rowidx.index, colidx.index])
 
     def _prep_for_assign(self, resolved_indexes, value, mask, is_submask, replace, opts):
         method_name = "__setitem__"
@@ -3727,7 +3733,8 @@ class Matrix(BaseType):
 
     def _delete_element(self, resolved_indexes):
         rowidx, colidx = resolved_indexes.indices
-        call("GrB_Matrix_removeElement", [self, rowidx.index, colidx.index])
+        remove_element = call_deleting if self.dtype._is_udt else call
+        remove_element("GrB_Matrix_removeElement", [self, rowidx.index, colidx.index])
 
 
 if backend == "suitesparse":

@@ -436,6 +436,15 @@ def _enable_jit_for_udt():
 
 @contextlib.contextmanager
 def _compiling_c_source(name):
+    """``_enabling_jit_for_c_source``, while no other thread can pause the JIT for a moment."""
+    from ..udt_deletes import jit_lock
+
+    with jit_lock, _enabling_jit_for_c_source(name):
+        yield
+
+
+@contextlib.contextmanager
+def _enabling_jit_for_c_source(name):
     """Enable the JIT to create ``name`` from C source, and explain a failure.
 
     SuiteSparse compiles the C source, or loads the kernel from its cache, as
