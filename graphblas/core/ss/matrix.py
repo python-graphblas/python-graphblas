@@ -36,7 +36,7 @@ from ..utils import (
 from ._utils import (
     _pack_securely,
     _resolve_serialized_dtype,
-    _serialized_udt_stand_in,
+    _serialized_udt,
     _unclaim_taken,
     njit,
     prange,
@@ -4389,41 +4389,30 @@ class ss:
         else:
             data = np.frombuffer(data, np.uint8)
         data_obj = ffi.from_buffer("void*", data)
-        if check_layout := dtype is not None:
-            dtype = lookup_dtype(dtype)
-        else:
+        if dtype is None:
             dtype = _resolve_serialized_dtype(data_obj, data.nbytes, "Matrix")
+        else:
+            dtype = lookup_dtype(dtype)
+        type_carg = dtype._carg
+        if dtype._is_udt:
+            gb_type = _serialized_udt(dtype, data_obj, data.nbytes, "Matrix")
+            type_carg = gb_type[0]
         desc = get_descriptor(**opts)
         gb_obj = ffi_new("GrB_Matrix*")
-        stand_in = _serialized_udt_stand_in(
-            dtype, data_obj, data.nbytes, "Matrix", check_layout=check_layout
+        check_status_carg(
+            lib.GxB_Matrix_deserialize(
+                gb_obj, type_carg, data_obj, data.nbytes, NULL if desc is None else desc._carg
+            ),
+            "Matrix",
+            gb_obj[0],
         )
-        try:
-            check_status_carg(
-                lib.GxB_Matrix_deserialize(
-                    gb_obj,
-                    dtype._carg if stand_in is None else stand_in[0],
-                    data_obj,
-                    data.nbytes,
-                    NULL if desc is None else desc._carg,
-                ),
-                "Matrix",
-                gb_obj[0],
-            )
-            rv = gb.Matrix._from_obj(gb_obj, dtype, -1, -1, name=name)
-            rv._nrows = rv.nrows
-            rv._ncols = rv.ncols
-            if stand_in is not None:
-                # Move the arrays (no copy) to a Matrix of ``dtype``
-                info = rv.ss.unpack(raw=True)
-                retyped = gb.Matrix(dtype, rv._nrows, rv._ncols, name=rv.name)
-                retyped.ss.pack_any(take_ownership=True, **info)
-                rv = retyped
-        finally:
-            if stand_in is not None:
-                # The stand-in's Matrix (empty now, or NULL if deserialize failed) goes first
-                lib.GrB_Matrix_free(gb_obj)
-                lib.GrB_Type_free(stand_in)
+        rv = gb.Matrix._from_obj(gb_obj, dtype, -1, -1, name=name)
+        rv._nrows = rv.nrows
+        rv._ncols = rv.ncols
+        if dtype._is_udt:
+            # Move the arrays, without a copy, to a Matrix of ``dtype``
+            info = rv.ss.export(give_ownership=True, raw=True)
+            rv = cls.import_any(take_ownership=True, name=name, **info)
         return rv
 
 
