@@ -164,6 +164,7 @@ def _turn_mask(output, mask):
     The product may take over the copy's list of non-empty rows, and GraphBLAS then frees the
     product before it applies the mask.
     """
+    mask.parent.wait()  # its format cannot be read while another thread does this
     orientation = _get_option(output, ss_lib.GxB_FORMAT)
     if _get_option(mask.parent, ss_lib.GxB_FORMAT) == orientation:
         return mask
