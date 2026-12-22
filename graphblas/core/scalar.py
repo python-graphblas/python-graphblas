@@ -53,6 +53,11 @@ def _scalar_index(name):
 
 def _s_union_s(updater, left, right, left_default, right_default, op):
     opts = updater.opts
+    if op.parent is binary.pair:
+        # pair ignores its operands, so use their patterns. The copies below would cast a
+        # UDT operand into the op's type, which GraphBLAS refuses.
+        left = left.apply(op, right=1).new(**opts)
+        right = right.apply(op, right=1).new(**opts)
     new_left = left.dup(op.type, clear=True)
     new_left(**opts) << binary.second(right, left_default)
     new_left(**opts) << binary.first(left | new_left)
@@ -1265,6 +1270,14 @@ def _union_default(obj, default, input_dtype, op, keyword_name):
     dtype = input_dtype if input_dtype._is_udt else None
     if type(default) is Scalar:
         _check_scalar_fits(dtype, default)
+        if (
+            default.dtype._is_udt
+            and dtype is None
+            and not default.is_empty
+            and get_typed_op(op, input_dtype, input_dtype, kind="binary").parent is binary.pair
+        ):
+            # pair ignores its operands, and GraphBLAS refuses to cast a UDT to its INT64
+            default = Scalar.from_value(1, input_dtype, name=default.name)
         return _as_scalar(default, dtype, is_cscalar=False)  # pragma: is_grbscalar
     if dtype is not None:
         _check_literal_fits(dtype, default)
