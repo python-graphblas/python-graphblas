@@ -508,6 +508,8 @@ class BaseType:
             strict_kind = expr.method_name != "__setitem__"
             mask = _check_mask(mask, self, strict_kind=strict_kind)
         expr_args, mask, opts = avoid_bugs(self, expr, mask, accum, replace, opts)
+        if expr_args is None:
+            return
         if mask is None:
             complement = False
             structure = False

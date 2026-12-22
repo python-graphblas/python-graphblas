@@ -10,6 +10,8 @@ Function               What goes wrong without it                               
 =====================  =======================================================  ========
 _clear_iso_output      ``w[:] = 0; w << u + v`` gives wrong values or crashes   10.6.0
 _without_full_mask     ``C(M.S, accum) << A`` crashes if M has every entry      10.6.0
+_is_empty_sum          ``A.reduce_rowwise()`` has entries if A has 0 columns;   10.6.0
+                       the same for ``A @ B``
 =====================  =======================================================  ========
 
 A workaround is skipped in versions that have the fix. Once we support only those, remove it and
@@ -26,16 +28,20 @@ from .descriptor import lookup as descriptor_lookup
 from .ss import version_major, version_minor
 
 _IS_BEFORE_10_6 = (version_major, version_minor) < (10, 6)
+_SUMS = {"inner", "mxm", "mxv", "reduce_columnwise", "reduce_rowwise", "vxm"}
 
 
 def avoid_bugs(output, expr, mask, accum, replace, opts):
     """Return ``(args, mask, opts)`` for the GraphBLAS call of an update, changed to avoid bugs.
 
     The update is ``output(mask, accum, replace=replace, **opts) << expr``, and ``args`` starts
-    as ``expr.args``.
+    as ``expr.args``. ``args`` is None if the update is already done.
     """
     args = expr.args
     if _IS_BEFORE_10_6:
+        if _is_empty_sum(expr):
+            output._update(expr.construct_output(), mask, accum, replace, opts=opts)
+            return None, None, None
         if mask is not None and accum is not None:
             mask = _without_full_mask(mask)
         elif mask is accum is None and "_eWise" in expr.cfunc_name and not output._is_scalar:
@@ -91,3 +97,13 @@ def _without_full_mask(mask):
 
 def _is_full(x):
     return x._nvals == math.prod(x.shape)
+
+
+def _is_empty_sum(expr):
+    """Whether ``expr`` is a product or reduction of an operand with a dimension of size 0.
+
+    There is nothing to combine, so the result has no entries. SuiteSparse:GraphBLAS returns
+    entries if the operands are iso, and raises DimensionMismatch for some accumulates into a
+    dense output.
+    """
+    return expr.method_name in _SUMS and 0 in expr.args[0].shape

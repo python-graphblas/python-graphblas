@@ -4,8 +4,12 @@ import numpy as np
 import pytest
 from numpy.testing import assert_array_equal
 
-from graphblas import Matrix, Scalar, Vector, binary, dtypes
+from graphblas import Matrix, Scalar, Vector, agg, backend, binary, dtypes, monoid, semiring
 from graphblas.exceptions import DimensionMismatch, DomainMismatch, EmptyObject
+
+from .conftest import op_items
+
+suitesparse = backend == "suitesparse"
 
 
 def test_ewise_into_iso_output():
@@ -104,3 +108,66 @@ def test_full_udt_mask_with_accum():
     M = Matrix.from_dense(np.ones((1, 3), udt.np_type), dtype=udt)
     with pytest.raises(DomainMismatch, match="cannot be typecast to boolean"):
         Matrix(int, 1, 3)(M.V, binary.plus) << Matrix(int, 1, 3)
+
+
+def test_combine_over_empty_dimension():
+    """Reducing or multiplying over a dimension of size 0 gives no entries for iso operands.
+
+    Accumulating the empty result leaves the output alone, with or without a mask.
+    """
+    A = Matrix("UINT8", nrows=3, ncols=0)
+    A[...] = 5
+    B = Matrix("UINT8", nrows=0, ncols=4)
+    B[...] = 5
+    v = Vector("UINT8", size=0)
+    v[...] = 5
+    if suitesparse:
+        assert all(x.ss.is_iso for x in [A, B, v])
+    aggs = [aggr for _, aggr in op_items(agg) if isinstance(aggr, agg.Aggregator)]
+    for M, rowwise in [(A, True), (A.T, False), (B, False), (B.T, True)]:
+        reduce = M.reduce_rowwise if rowwise else M.reduce_columnwise
+        size = M.nrows if rowwise else M.ncols
+        for op in [monoid.plus, binary.max, *aggs]:
+            w = reduce(op).new()
+            assert w.size == size
+            assert w.nvals == 0
+    assert A.mxv(v).new().isequal(Vector("UINT8", 3))
+    assert (A @ v).new().isequal(Vector("UINT8", 3))
+    assert (A @ B).new().isequal(Matrix("UINT8", 3, 4))
+    assert semiring.min_plus(B.T @ A.T).new().isequal(Matrix("UINT8", 4, 3))
+    w = Vector.from_coo([0], [7], dtype="UINT8", size=3)
+    w(binary.plus) << A.reduce_rowwise(monoid.plus)
+    w(binary.plus) << A @ v
+    assert w.isequal(Vector.from_coo([0], [7], dtype="UINT8", size=3))
+    C = Matrix.from_coo([0], [0], [10], dtype="UINT8", nrows=3, ncols=4)
+    C(binary.plus) << A @ B
+    assert C.isequal(Matrix.from_coo([0], [0], [10], dtype="UINT8", nrows=3, ncols=4))
+    # Without the workaround, these raise DimensionMismatch, also if the operands are not iso
+    for M in [A, Matrix("UINT8", nrows=3, ncols=0)]:
+        w = Vector.from_scalar(1, 3, "UINT8")
+        w(w.S, binary.plus) << M.reduce_rowwise()
+        assert w.isequal(Vector.from_scalar(1, 3, "UINT8"))
+        C = Matrix.from_scalar(1, 3, 4, "UINT8")
+        C(C.S, binary.plus) << M @ B
+        assert C.isequal(Matrix.from_scalar(1, 3, 4, "UINT8"))
+
+
+def test_combine_vectors_over_empty_dimension():
+    """``v @ A`` and ``v @ w`` over a size of 0 give no entries for iso operands.
+
+    Accumulating the empty result leaves the output alone.
+    """
+    v = Vector("UINT8", size=0)
+    v[...] = 5
+    A = Matrix("UINT8", nrows=0, ncols=4)
+    A[...] = 5
+    C = Matrix("UINT8", nrows=4, ncols=0)
+    C[...] = 5
+    assert v.vxm(A).new().isequal(Vector("UINT8", 4))
+    assert (v @ A).new().isequal(Vector("UINT8", 4))
+    assert (v @ C.T).new().isequal(Vector("UINT8", 4))
+    assert v.inner(v).new().is_empty
+    assert (v @ v).new().is_empty
+    w = Vector.from_coo([0], [7], dtype="UINT8", size=4)
+    w(binary.plus) << v @ A
+    assert w.isequal(Vector.from_coo([0], [7], dtype="UINT8", size=4))
