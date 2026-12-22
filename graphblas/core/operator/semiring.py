@@ -35,10 +35,18 @@ if _supports_complex:
 
 ffi_new = ffi.new
 
+# The positional multipliers that return the row or the column of the output. The others
+# return the index that the product sums over.
+_OUTPUT_INDEX_OPS = {"firsti", "firsti1", "secondj", "secondj1"}
+
 
 class TypedBuiltinSemiring(TypedOpBase):
-    __slots__ = ()
+    __slots__ = ("_returns_output_index",)
     opclass = "Semiring"
+
+    def __init__(self, parent, name, *args, **kwargs):
+        super().__init__(parent, name, *args, **kwargs)
+        self._returns_output_index = name.split("_", 1)[1] in _OUTPUT_INDEX_OPS
 
     def __call__(self, left, right=None):
         if right is not None:
@@ -92,7 +100,7 @@ class TypedBuiltinSemiring(TypedOpBase):
 class TypedUserSemiring(_BinaryopJitDelegate, TypedOpBase):
     # ``jit_c_name`` and ``jit_c_source`` are the multiplier's; the monoid's are on
     # ``semi.monoid``
-    __slots__ = "monoid", "binaryop"
+    __slots__ = "monoid", "binaryop", "_returns_output_index"
     opclass = "Semiring"
     # Not ``_owns_gb_obj``, as for ``TypedUserMonoid``; ``GrB_Semiring_free`` does not
     # read the monoid or BinaryOp either
@@ -101,6 +109,11 @@ class TypedUserSemiring(_BinaryopJitDelegate, TypedOpBase):
         super().__init__(parent, name, type_, return_type, gb_obj, f"{name}_{type_}", dtype2=dtype2)
         self.monoid = monoid
         self.binaryop = binaryop
+        from .indexbinary import _BoundIndexBinaryOp
+
+        self._returns_output_index = binaryop.name in _OUTPUT_INDEX_OPS or isinstance(
+            binaryop, _BoundIndexBinaryOp  # may read ix or jy
+        )
 
     commutes_to = TypedBuiltinSemiring.commutes_to
     is_commutative = TypedBuiltinSemiring.is_commutative

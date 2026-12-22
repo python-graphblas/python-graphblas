@@ -2,8 +2,8 @@
 
 ``BaseType._update`` calls ``avoid_bugs`` just before the GraphBLAS call that updates an object.
 Each bug has one function here, and a test in ``test_suitesparse_bugs.py`` that fails without it.
-Both backends need them, since both use SuiteSparse:GraphBLAS. 9.3.1 through 10.5.3 have all of
-these bugs.
+Both backends need them, since both use SuiteSparse:GraphBLAS, but the vanilla backend does not
+have the semirings of ``_avoid_dot_product``. 9.3.1 through 10.5.3 have all of these bugs.
 
 =====================  =======================================================  ========
 Function               What goes wrong without it                               Fixed in
@@ -16,6 +16,8 @@ _sort_indices          ``C(M.S) << A.apply(op)`` changes A, or ``A(M.S) <<``    
                        is wrong, if A is a new product such as ``B @ B``
 _copy_output           ``C(M.S, replace=True) << C.ewise_mult(B)`` corrupts C   not yet
                        if few of its rows have entries
+_avoid_dot_product     ``semiring.ss.min_firsti`` and others that return an     not yet
+                       index are wrong if few rows of an operand have entries
 =====================  =======================================================  ========
 
 A workaround is skipped in versions that have the fix. Once we support only those, remove it and
@@ -60,6 +62,12 @@ def avoid_bugs(output, expr, mask, accum, replace, opts):
         and (mask.parent is output or any(arg is output for arg in args))
     ):
         args, mask = _copy_output(output, args, mask)
+    elif (
+        expr.op is not None
+        and expr.op._returns_output_index
+        and any(_is_hypersparse(arg) for arg in args)
+    ):
+        opts = _avoid_dot_product(opts)
     return args, mask, opts
 
 
@@ -146,3 +154,23 @@ def _copy_output(output, args, mask):
     if mask.parent is output:
         mask = type(mask)(copy)
     return args, mask
+
+
+def _avoid_dot_product(opts):
+    """Ask for the saxpy method, whatever ``axb_method`` the caller gave.
+
+    A dot product with a hypersparse operand gives the index's position among the non-empty rows
+    or columns instead of the index. The other methods are kinds of saxpy, and they are right.
+    """
+    opts = {key: val for key, val in opts.items() if key.lower() != "axb_method"}
+    opts["axb_method"] = "saxpy"
+    return opts
+
+
+def _is_hypersparse(x):
+    if x.ndim < 2:
+        return False
+    if x._is_transposed:
+        x = x._matrix
+    x.wait()  # A product does this first, and it may change the format
+    return x.ss.format.startswith("hyper")

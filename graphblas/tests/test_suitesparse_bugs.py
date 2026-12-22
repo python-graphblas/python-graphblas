@@ -14,11 +14,14 @@ from graphblas import (
     backend,
     binary,
     dtypes,
+    indexbinary,
     indexunary,
     monoid,
     semiring,
     unary,
 )
+from graphblas.core import _supports_udfs as supports_udfs
+from graphblas.core.operator.indexbinary import _has_idxbinop
 from graphblas.exceptions import DimensionMismatch, DomainMismatch, EmptyObject
 
 from .conftest import op_items
@@ -301,3 +304,67 @@ def test_ewise_mult_replace_into_its_own_input():
         update(C, C)
         assert C.nvals == expected.nvals
         assert C.isequal(expected)
+
+
+@pytest.mark.skipif("not suitesparse")
+@pytest.mark.parametrize("mult", ["firsti", "firsti1", "secondj", "secondj1"])
+@pytest.mark.parametrize("axb_method", ["default", "dot"])
+def test_positional_semiring_with_hypersparse(mult, axb_method):
+    """A multiplier that returns an index of the output is right for hypersparse operands.
+
+    Without the workaround, a dot product gives positions among the non-empty rows or columns.
+    """
+    op = getattr(semiring.ss, f"min_{mult}")
+    A = Matrix.from_coo([3, 900, 900], [5, 2, 5], 1, nrows=1000, ncols=10)
+    B = Matrix.from_coo([5, 2, 5], [3, 900, 900], 1, nrows=10, ncols=1000)
+    B.ss.config["format"] = "by_col"
+    # Hypersparse only once its pending deletions are done
+    P = Matrix.from_coo(range(1000), [i % 10 for i in range(1000)], 1, nrows=1000, ncols=10)
+    for i in set(range(1000)) - {3, 900}:
+        del P[i, i % 10]
+    F = Matrix.from_scalar(1, 10, 10)
+    v = Vector.from_scalar(1, 10)
+    exprs = [
+        A.mxm(B, op),
+        A.mxm(F, op),
+        F.mxm(B, op),
+        B.T.mxm(A.T, op),
+        P.mxm(F, op),
+        A.mxv(v, op),
+        B.T.mxv(v, op),
+        v.vxm(B, op),
+        v.vxm(A.T, op),
+    ]
+    for expr in exprs:
+        C = expr.new(axb_method=axb_method)
+        assert C.nvals > 0
+        if C.ndim == 2:
+            rows, cols, values = C.to_coo()
+        elif expr.method_name == "mxv":
+            (rows, values), cols = C.to_coo(), 0
+        else:
+            (cols, values), rows = C.to_coo(), 0
+        index = rows if mult.startswith("firsti") else cols
+        assert (values == index + mult.endswith("1")).all()
+
+
+@pytest.mark.skipif(not supports_udfs or not _has_idxbinop, reason="requires index binary ops")
+def test_index_binary_semiring_with_hypersparse():
+    """A bound IndexBinaryOp gets the row and column of the output from hypersparse operands.
+
+    As ``test_positional_semiring_with_hypersparse``, for a user-defined multiplier.
+    """
+
+    def ix(x, ix, jx, y, iy, jy, theta):  # pragma: no cover (numba)
+        return ix
+
+    def jy(x, ix, jx, y, iy, jy, theta):  # pragma: no cover (numba)
+        return jy
+
+    A = Matrix.from_coo([3, 900], [5, 5], 1, nrows=1000, ncols=10)
+    v = Vector.from_scalar(1, 10)
+    expected = Vector.from_coo([3, 900], [3, 900], size=1000)
+    op = semiring.register_anonymous(monoid.min, indexbinary.register_anonymous(ix)["INT64"](0))
+    assert A.mxv(v, op).new().isequal(expected)
+    op = semiring.register_anonymous(monoid.min, indexbinary.register_anonymous(jy)["INT64"](0))
+    assert v.vxm(A.T, op).new().isequal(expected)
