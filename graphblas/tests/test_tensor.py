@@ -5,11 +5,15 @@ import numpy as np
 import pytest
 
 import graphblas as gb
-from graphblas import Matrix, Scalar, Tensor, Vector, binary, dtypes
+from graphblas import Matrix, Scalar, Tensor, Vector, agg, binary, dtypes, monoid, semiring
+from graphblas.core import _supports_udfs as supports_udfs
 from graphblas.core import tensor_layout as tl
 from graphblas.exceptions import IndexOutOfBound
 
+from .conftest import autocompute
+
 suitesparse = gb.backend == "suitesparse"
+AGGREGATORS = [x for x in dir(agg) if x != "ss" and isinstance(getattr(agg, x), agg.Aggregator)]
 rng = np.random.default_rng(0)
 
 
@@ -286,6 +290,9 @@ def test_no_new_build(monkeypatch):
             check(T.relayout((order[:n], order[n:])).permute_dims((0, 1, 2, 3)), x)
     # If all axes go to one side, any rotation is right, and the present order costs nothing
     assert tl.move(T._M, T.shape, T.layout, set(), {0, 1, 2, 3})[1] == ((), (0, 1, 2, 3))
+    # A monoid reduces one run of axes at a time
+    for axes in [(0,), (3,), (1, 2), (0, 2), (1, 3), (0, 3)]:
+        check(T.reduce(axis=axes).new(), x.sum(axis=axes))
     with pytest.raises(TypeError):
         T.relayout(((0, 2), (1, 3)))
 
@@ -322,3 +329,93 @@ def test_large_shapes():
     assert U.to_matrix(rows=(2, 0)).to_coo()[0].tolist() == [3 * 2**30 + 1]
     # The same for a Tensor without positions: its first two axes together have 2**80
     assert Tensor(int, n, n, 0).relayout(((2, 0), (1,))).layout == ((2, 0), (1,))
+
+
+def test_reduce(X):
+    x = X.to_dense(fill_value=0)
+    check(X.reduce(axis=0).new(), x.sum(axis=0))
+    check(X.reduce(monoid.max, axis=(0, -1)).new(), x.max(axis=(0, 2)))
+    check(X.reduce("plus", axis=(1,), keepdims=True).new(), x.sum(axis=1, keepdims=True))
+    check(X.reduce(keepdims=True).new(), x.sum(keepdims=True))
+    check(X.reduce(axis=()).new(), x)
+    T = X.reduce().new(name="total")
+    assert (T.name, T.shape, T.to_scalar().value) == ("total", (), 6)
+    assert X.reduce(agg.mean, axis=0).new(int).dtype == dtypes.INT64
+    # The result has no entry where there was none to reduce
+    assert X.reduce(axis=(0, 1)).new().to_coo()[0][0].tolist() == [0, 2, 3]
+    assert Tensor(int, 2, 3).reduce().new().nvals == 0
+    assert Tensor(int, 2, 0).reduce(axis=1).new().nvals == 0
+    # More positions than a Matrix can have in one dimension
+    n = 2**40
+    T = Tensor.from_coo([[1, 1], [n - 1, 0], [2, 2]], [3, 4], shape=(n, n, 3))
+    assert T.reduce().new().to_scalar().value == 7
+    assert T.reduce(axis=(1, 2)).new().to_coo()[0][0].tolist() == [1]
+    assert T.reduce(axis=(0, 1)).new().to_coo()[1].tolist() == [7]
+    with pytest.raises(ValueError, match=r"2\*\*60"):
+        T.reduce(agg.mean, axis=(0, 1)).new()
+    # Reducing the first axis alone would leave 2**70 positions
+    U = Tensor.from_coo([[0, 1], [5, 6], [7, 8]], [1, 2], shape=(2, n, 2**30))
+    assert U.reduce(axis=(0, 2)).new().to_coo()[0][0].tolist() == [5, 6]
+    with pytest.raises(ValueError, match=r"2\*\*60"):
+        T.reduce(axis=2).new().reduce(agg.first).new()
+
+
+@pytest.mark.parametrize("name", AGGREGATORS)
+def test_reduce_aggregators(name):
+    """Every aggregator gives what it gives for the rows of a Matrix, from any layout."""
+    op = getattr(agg, name)
+    x = random_array((3, 4, 2, 3), dtype=np.uint64)  # the bitwise aggregators need unsigned
+    for axes in [(0,), (2,), (1, 3), (0, 1, 2), (0, 1, 2, 3)]:
+        T = to_tensor(x, random_layout(4))
+        if name in {"argmin", "argmax", "first_index", "last_index"} and len(axes) > 1:
+            with pytest.raises(ValueError, match="index along one axis"):
+                T.reduce(op, axis=axes)
+            continue
+        kept = tuple(a for a in range(4) if a not in axes)
+        expected = T.to_matrix(rows=kept).reduce_rowwise(op).new()
+        result = T.reduce(op, axis=axes).new()
+        assert result.shape == tuple(x.shape[a] for a in kept)
+        assert result.dtype == expected.dtype
+        (indices,), values = result.reshape(-1).to_coo()
+        expected_indices, expected_values = expected.to_coo()
+        np.testing.assert_array_equal(indices, expected_indices)
+        if name != "any_value":  # any of the values
+            np.testing.assert_allclose(values, expected_values)
+
+
+@pytest.mark.skipif(not supports_udfs, reason="needs Numba")
+def test_reduce_udt():
+    dtype = dtypes.lookup_dtype(np.dtype([("x", np.int64), ("y", np.float64)], align=True))
+    x = np.array([[(1, 2), (3, 4)], [(5, 6), (7, 8)]], dtype=dtype.np_type)
+    T = Tensor.from_dense(x)
+    np.testing.assert_array_equal(T.T.to_dense(), x.T)
+    np.testing.assert_array_equal(T.relayout(((), (1, 0))).reshape(4).to_dense(), x.reshape(4))
+    assert T.reduce(agg.first, axis=0).new().to_dense().tolist() == [(1, 2), (3, 4)]
+    assert T.reduce(monoid.plus, axis=0).new().to_dense().tolist() == [(6, 8), (10, 12)]
+
+
+def test_expression(X):
+    expr = X.reduce(axis=0)
+    assert (expr.shape, expr.ndim, expr.size) == ((3, 4), 2, 12)
+    assert expr.dtype == dtypes.FP64
+    assert repr(expr) == (
+        "gb.TensorExpression  shape (3, 4)  dtype FP64\nX.reduce(monoid.plus[FP64], axis=0)"
+    )
+    for func in [lambda: expr.nvals, lambda: expr.T, lambda: X.isequal(expr)]:
+        with pytest.raises(TypeError, match="autocompute"):
+            func()
+    with pytest.raises(AttributeError, match="no attribute 'bad'"):
+        expr.bad
+    with pytest.raises(TypeError, match="__bool__"):
+        bool(expr)
+    with pytest.raises(TypeError, match="reduce_rowwise"):
+        X.reduce(semiring.plus_times)
+
+
+@autocompute
+def test_autocompute(X):
+    expr = X.reduce(axis=0)
+    assert expr.nvals == 3
+    assert expr.reduce().to_scalar().value == 6
+    assert expr.new().isequal(expr)
+    assert expr.new(int).dtype == dtypes.INT64

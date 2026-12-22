@@ -5,6 +5,7 @@ Private: used by ``graphblas.core.tensor``. These functions work on a Matrix, a 
 """
 
 import math
+from itertools import groupby
 from typing import NamedTuple
 
 import numpy as np
@@ -184,3 +185,45 @@ def reshape_layouts(shape, layout, new_shape):
     n, new_n = splits[nrows]
     axes, new_axes = tuple(range(len(shape))), tuple(range(len(new_shape)))
     return Layout(axes[:n], axes[n:]), Layout(new_axes[:new_n], new_axes[new_n:])
+
+
+def renumber(layout, axes):
+    """The layout in which the axis ``axes[i]`` has number ``i``."""
+    new = {a: i for i, a in enumerate(axes)}
+    return Layout(*(tuple(new[a] for a in group) for group in layout))
+
+
+def reduce(M, shape, layout, axes, op, opts, *, by_position=False):
+    """``(M, layout)`` of the Tensor reduced over ``axes`` with a monoid or an aggregator.
+
+    ``by_position`` says that the result depends on the order of the entries, as for
+    ``agg.first`` and ``agg.argmin``. They must then be in C order along ``axes``.
+    """
+    order = layout.rows + layout.cols
+    kept = {a for a in order if a not in axes}
+    if by_position:
+        axes = tuple(sorted(axes))
+    elif not kept:
+        result = Matrix(op.return_type, 1, 1)
+        result[0, 0] = M.reduce_scalar(op).new(**opts)
+        return result, Layout((), ())
+    else:
+        axes = set(axes)
+        long = [a for a in order if shape[a] != 1]
+        runs = [tuple(run) for reduced, run in groupby(long, axes.__contains__) if reduced]
+        if not fits(shape, axes):
+            runs = [(a,) for a in long if a in axes]
+        if len(runs) > 1 and op.opclass == "Monoid":
+            # A monoid can reduce in steps. ``move`` can bring any run of neighboring axes to
+            # the columns without a new build. The runs at the ends cost least, so they go first.
+            first = min(runs, key=lambda run: run[0] != long[0] and run[-1] != long[-1])
+            if fits(shape, set(order).difference(first)):
+                M, layout = reduce(M, shape, layout, first, op, opts)
+                return reduce(M, shape, layout, axes.difference(first), op, opts)
+        if len(runs) == 1 and runs[0][0] == long[0] and fits(shape, kept):
+            M, layout = move(M, shape, layout, axes, kept)
+            result = M.reduce_columnwise(op).new(**opts)
+            return result._as_matrix().dup(), Layout(layout.cols, ())
+    M, layout = move(M, shape, layout, kept, axes)
+    result = M.reduce_rowwise(op).new(**opts)
+    return result._as_matrix().dup(), Layout(layout.rows, ())

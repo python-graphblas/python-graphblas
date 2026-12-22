@@ -14,10 +14,12 @@ import operator
 
 import numpy as np
 
+from .. import monoid
 from ..dtypes import FP64, lookup_dtype
 from ..exceptions import IndexOutOfBound
+from . import automethods
 from . import tensor_layout as tl
-from .base import BaseType
+from .base import BaseExpression, BaseType
 from .matrix import Matrix, TransposedMatrix
 from .scalar import Scalar
 from .tensor_layout import Layout
@@ -50,6 +52,11 @@ def _normalize_axes(axes, ndim):
     if len(set(rv)) != len(rv):
         raise ValueError(f"repeated axis in {axes}")
     return rv
+
+
+# Aggregators whose result depends on the order of the entries, and is an index or a value
+_INDEX_AGGS = {"argmin", "argmax", "first_index", "last_index"}
+_ORDERED_AGGS = {"first", "last"}
 
 
 class Tensor(BaseType):
@@ -274,6 +281,50 @@ class Tensor(BaseType):
             raise ValueError(f"to_scalar needs a 0-d Tensor; this one has shape {self._shape}")
         return self._M[0, 0].new()
 
+    # Reductions
+    def reduce(self, op=monoid.plus, axis=None, *, keepdims=False):
+        """Reduce over some of the axes, as ``Matrix.reduce_rowwise`` does over the columns.
+
+        The result has no entry where there was none to reduce.
+
+        Parameters
+        ----------
+        op : Monoid or Aggregator, default monoid.plus
+            ``agg.argmin``, ``agg.argmax``, ``agg.first_index`` and ``agg.last_index`` return an
+            index along one axis, so they need one ``axis``.
+        axis : int or tuple of ints, optional
+            The axes to reduce over. The default is all of them.
+        keepdims : bool, default False
+            Whether to keep the reduced axes, with size 1.
+        """
+        axes = _normalize_axes(tuple(range(self.ndim)) if axis is None else axis, self.ndim)
+        expr = self._M.reduce_rowwise(op)  # checks the operator and types it
+        op, dtype = expr.op, expr.dtype
+        name = op.name if op.opclass == "Aggregator" else None
+        if name in _INDEX_AGGS and len(axes) != 1:
+            raise ValueError(f"agg.{name} returns an index along one axis; got axis={axis}")
+        kept = [a for a in range(self.ndim) if a not in axes]
+        by_position = name in _INDEX_AGGS or name in _ORDERED_AGGS
+        # agg.sum and others are only a monoid, and a monoid can reduce in steps
+        simple = name is not None and op.parent._monoid is not None
+        reducer = op.parent._monoid[op.type] if simple else op
+
+        def compute(opts):
+            M, layout = tl.reduce(
+                self._M, self._shape, self._layout, axes, reducer, opts, by_position=by_position
+            )
+            if keepdims:
+                return M, Layout(layout.rows, axes)
+            return M, tl.renumber(layout, kept)
+
+        shape = [1 if a in axes else n for a, n in enumerate(self._shape)]
+        if not keepdims:
+            shape = [shape[a] for a in kept]
+        return TensorExpression(
+            "reduce", compute, [self], dtype=dtype, shape=tuple(shape), op=op,
+            expr_repr=f"{{0.name}}.reduce({{op}}, axis={axis})",
+        )  # fmt: skip
+
     # Comparisons
     def isequal(self, other, *, check_dtype=False):
         """Whether ``other`` has the same shape and the same entries, as ``Matrix.isequal``."""
@@ -373,7 +424,55 @@ class Tensor(BaseType):
         return Tensor._from_matrix(M, self._shape, layout)
 
 
+class TensorExpression(BaseExpression):
+    """A Tensor to compute, with ``.new()``.
+
+    ``compute(opts)`` returns the result as a Matrix, or a MatrixExpression, and its layout.
+    """
+
+    __slots__ = "_compute", "_shape"
+    output_type = Tensor
+    shape = Tensor.shape
+    ndim = Tensor.ndim
+    size = Tensor.size
+    __bool__ = Tensor.__bool__
+
+    def __init__(self, method_name, compute, args, *, dtype, shape, op, expr_repr):
+        super().__init__(method_name, None, args, op=op, dtype=dtype, expr_repr=expr_repr)
+        self._compute = compute
+        self._shape = shape
+
+    def new(self, dtype=None, *, name=None, **opts):
+        """Compute the result as a new Tensor."""
+        if self._value is not None and dtype in {None, self.dtype}:
+            return self._value.dup(name=name)  # autocompute has computed it
+        M, layout = self._compute(opts)
+        dtype = self.dtype if dtype is None else lookup_dtype(dtype)
+        if type(M) is not Matrix or M.dtype != dtype:
+            M = M.new(dtype, **opts) if type(M) is not Matrix else M.dup(dtype)
+        return Tensor._from_matrix(M, self._shape, layout, name=name)
+
+    dup = new
+
+    def _format_expr(self):
+        return self.expr_repr.format(*self.args, method_name=self.method_name, op=self.op)
+
+    def __repr__(self):
+        return (
+            f"gb.TensorExpression  shape {self._shape}  dtype {self.dtype}\n{self._format_expr()}"
+        )
+
+    # With autocompute, an expression has the attributes of its result
+    _get_value = automethods._get_value
+
+    def __getattr__(self, name):
+        if name.startswith("__") or not hasattr(Tensor, name):
+            raise AttributeError(f"{type(self).__name__!r} object has no attribute {name!r}")
+        return self._get_value(name)
+
+
 _output_types[Tensor] = Tensor
+_output_types[TensorExpression] = Tensor
 
 
 def _unpickle(M, shape, layout, name):
@@ -384,6 +483,8 @@ def _as_tensor(x, within):
     """The Tensor, or a Matrix, Vector or numpy array as a Tensor. A Matrix is copied."""
     if type(x) is Tensor:
         return x
+    if type(x) is TensorExpression:
+        return x._get_value()  # raises without autocompute
     if type(x) in {Matrix, TransposedMatrix}:
         return Tensor.from_matrix(x)
     if type(x) is Vector:
