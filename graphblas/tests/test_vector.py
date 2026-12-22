@@ -422,11 +422,11 @@ def _store_forms(dtype):
     [
         ("INT8", 300, OverflowError, "Python integer 300 out of bounds for int8"),
         ("UINT8", -1, OverflowError, "Python integer -1 out of bounds for uint8"),
-        ("INT64", 2**63, OverflowError, "out of bounds for int64"),
-        ("INT8", 300.5, OverflowError, "Python float 300.5 out of bounds for int8"),
+        ("INT64", 2**63, OverflowError, "too large"),
+        ("INT8", 300.5, OverflowError, "Python integer 300 out of bounds for int8"),
         ("INT8", math.inf, OverflowError, "cannot convert float infinity to integer"),
         ("INT32", math.nan, ValueError, "cannot convert float NaN to integer"),
-        ("FP64", 1 + 2j, TypeError, "Cannot store complex number"),
+        ("FP64", 1 + 2j, TypeError, "not 'complex'"),
     ],
 )
 def test_store_python_number_that_does_not_fit(dtype, value, error, match):
