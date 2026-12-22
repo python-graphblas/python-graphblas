@@ -2047,14 +2047,17 @@ def test_reduce_agg_composite_of_integers_matches_numpy():
             assert result == pytest.approx(expected, rel=1e-12, abs=1e-12), (dtype, values, name)
 
 
-def test_reduce_agg_count_nonzero_refuses_a_udt():
-    """count_nonzero and count_zero of a UDT raise KeyError naming the aggregator."""
-    udt = dtypes.register_anonymous(np.dtype([("cnzu_a", np.int8), ("cnzu_b", np.float64)]))
-    v = Vector(udt, size=3)
-    for aggregator in [agg.count_nonzero, agg.count_zero]:
-        assert udt not in aggregator
-        with pytest.raises(KeyError, match=f"{aggregator.name} does not work with"):
-            v.reduce(aggregator).new()
+@pytest.mark.skipif("not supports_udfs")
+def test_reduce_agg_count_nonzero_of_records():
+    """A record is zero if every field equals 0, as in ``np.count_nonzero``."""
+    udt = dtypes.register_anonymous(np.dtype([("cnz_a", np.int64), ("cnz_b", np.float64)]))
+    values = np.array([(0, 0.0), (1, 0.0), (0, -0.0), (0, np.nan)], udt.np_type)
+    A = Matrix.from_dense(values.reshape(1, -1), dtype=udt)
+    v = Vector.from_dense(values, dtype=udt)
+    for aggregator, expected in [(agg.count_nonzero, 2), (agg.count_zero, 2)]:
+        assert v.reduce(aggregator).new().value == expected
+        assert A.reduce_scalar(aggregator).new().value == expected
+        assert A.reduce_rowwise(aggregator).new()[0].new().value == expected
 
 
 def test_reduce_agg_hypot_of_large_integers():
