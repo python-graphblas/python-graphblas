@@ -129,6 +129,23 @@ def _check_keys(keys, size, size_name):
         raise IndexOutOfBound(f"key {key} is out of range for {size_name}={size}")
 
 
+def _check_repeats(A, indptr, indices):
+    """Return ``A``, or raise ValueError if an index repeats within a row (or column).
+
+    SuiteSparse checks this in an import, but in a row that is not sorted it finds only
+    repeats that are next to each other. So sort such rows, then have it check again.
+    """
+    if backend == "suitesparse":
+        indices = np.ravel(indices)
+        starts_row = np.zeros(indices.size + 1, bool)
+        starts_row[np.ravel(indptr)] = True
+        if not (starts_row[1:-1] | (indices[1:] > indices[:-1])).all():
+            A.wait()
+            if lib.GxB_Matrix_fprint(A._carg, ffi.NULL, lib.GxB_SILENT, ffi.NULL):
+                raise ValueError("Duplicate indices found within a row or column")
+    return A
+
+
 def _reposition(updater, indices, chunk):
     updater[indices] = chunk
 
@@ -1213,7 +1230,7 @@ class Matrix(BaseType):
             if backend == "suitesparse":
                 # SuiteSparse GxB can handle iso-value
                 if fmt is _CSR_FORMAT:
-                    return cls.ss.import_csr(
+                    rv = cls.ss.import_csr(
                         nrows=nrows,
                         ncols=ncols,
                         indptr=indptr,
@@ -1224,7 +1241,8 @@ class Matrix(BaseType):
                         name=name,
                         secure_import=True,
                     )
-                return cls.ss.import_csc(
+                    return _check_repeats(rv, indptr, indices)
+                rv = cls.ss.import_csc(
                     nrows=nrows,
                     ncols=ncols,
                     indptr=indptr,
@@ -1235,6 +1253,7 @@ class Matrix(BaseType):
                     name=name,
                     secure_import=True,
                 )
+                return _check_repeats(rv, indptr, indices)
             values = np.broadcast_to(values, (indices.size, *dtype.np_type.shape))
         check_element_shape(values, dtype, 1)
         new_mat = ffi_new("GrB_Matrix*")
@@ -1259,7 +1278,7 @@ class Matrix(BaseType):
                 fmt,
             ],
         )
-        return rv
+        return _check_repeats(rv, indptr, indices)
 
     @classmethod
     def from_csr(
@@ -1421,7 +1440,7 @@ class Matrix(BaseType):
             is_iso = values.ndim == 0
             if is_iso:
                 values = np.broadcast_to(values, dtype.np_type.shape)  # One whole element
-            return cls.ss.import_hypercsr(
+            rv = cls.ss.import_hypercsr(
                 rows=compressed_rows,
                 indptr=indptr,
                 col_indices=col_indices,
@@ -1433,6 +1452,7 @@ class Matrix(BaseType):
                 name=name,
                 secure_import=True,
             )
+            return _check_repeats(rv, indptr, col_indices)
         indptr = ints_to_numpy_buffer(indptr, np.int64, name="indptr")  # Ensure int, not uint
         if indptr.size == 0:
             raise InvalidValue("indptr array must not be empty")
@@ -1512,7 +1532,7 @@ class Matrix(BaseType):
             is_iso = values.ndim == 0
             if is_iso:
                 values = np.broadcast_to(values, dtype.np_type.shape)  # One whole element
-            return cls.ss.import_hypercsc(
+            rv = cls.ss.import_hypercsc(
                 cols=compressed_cols,
                 indptr=indptr,
                 row_indices=row_indices,
@@ -1524,6 +1544,7 @@ class Matrix(BaseType):
                 name=name,
                 secure_import=True,
             )
+            return _check_repeats(rv, indptr, row_indices)
         indptr = ints_to_numpy_buffer(indptr, np.int64, name="indptr")  # Ensure int, not uint
         if indptr.size == 0:
             raise InvalidValue("indptr array must not be empty")
