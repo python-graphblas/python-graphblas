@@ -249,6 +249,8 @@ def _from_dense_without_nans(cls, values, dtype, name, opts):
         values, _ = values_to_numpy_buffer(values, dtype)
     if values.ndim > cls.ndim:
         raise TypeError("missing_value may not be NaN if each value is an array")
+    if values.dtype.kind not in "biufcmM":  # such as text or records
+        raise TypeError(f"missing_value may not be NaN for values of dtype {values.dtype}")
     is_nan = np.isnan(values)
     values[is_nan] = 0
     rv = cls.from_dense(values, dtype=dtype, name=name, **opts)

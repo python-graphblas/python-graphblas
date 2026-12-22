@@ -3276,6 +3276,8 @@ def test_from_dense_nan_missing_value():
     assert v.isequal(expected.dup(int), check_dtype=True)
     v = Vector.from_dense([1, 2], missing_value=np.nan)
     assert v.isequal(Vector.from_dense([1, 2]), check_dtype=True)
+    with pytest.raises(TypeError, match="may not be NaN for values of dtype <U1"):
+        Vector.from_dense(np.array(["a", "b"]), missing_value=np.nan)
 
 
 @pytest.mark.skipif("not suitesparse")
