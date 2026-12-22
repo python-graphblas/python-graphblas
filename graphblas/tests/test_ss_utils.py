@@ -887,9 +887,10 @@ def test_deserialize_udt_with_another_c_name(cls, name):
             z << y
             assert z.to_coo()[-1].tolist() == [(7, 2.5)]
     finally:
-        registry.pop(np_type, None)
+        # Forget both types, by every key, so that no later test finds half of one
+        for key in [key for key, val in registry.items() if val.np_type == np_type]:
+            del registry[key]
         if name is not None:
-            registry.pop(name, None)
             delattr(gb.dtypes, name)
 
 
