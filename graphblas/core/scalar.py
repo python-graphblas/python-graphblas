@@ -525,6 +525,8 @@ class Scalar(BaseType):
             "complete" establishes a "happens-before" relation useful with multi-threading.
             See GraphBLAS documentation for more details.
 
+        Notes
+        -----
         In `non-blocking mode <../user_guide/init.html#graphblas-modes>`__,
         the computations may be delayed. Use wait to force completion of the Scalar.
         Threads may share a Scalar without calling wait first.

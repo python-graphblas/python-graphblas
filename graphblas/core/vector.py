@@ -753,6 +753,8 @@ class Vector(BaseType):
             "complete" establishes a "happens-before" relation useful with multi-threading.
             See GraphBLAS documentation for more details.
 
+        Notes
+        -----
         SuiteSparse:GraphBLAS defers some work: in `non-blocking mode
         <../user_guide/init.html#graphblas-modes>`__, entries set one at a time are inserted
         later and the indices of a result may be left unsorted, and in either mode, deleted
