@@ -108,16 +108,6 @@ class DataType:
         return register_new(name, dtype)
 
 
-def _get_udt_c_type_info(datatype):
-    """Return ``(c_name, c_typedef)`` for a UDT, or ``None`` if it has no C definition.
-
-    ``udt_codegen._udt_c_typedef`` builds it and lists when there is none.
-    """
-    from .operator.udt_codegen import _udt_c_typedef
-
-    return _udt_c_typedef(datatype.name, datatype.np_type)
-
-
 def _set_udt_jit_c_definition(datatype):
     """Set JIT C name and typedef on a UDT so SuiteSparse can JIT-compile kernels.
 
@@ -139,8 +129,8 @@ def _set_udt_jit_c_definition(datatype):
 
     if not _has_jit_set or not datatype._is_udt:
         return
-    info = _get_udt_c_type_info(datatype)
-    if info is None:
+    info = _udt_c_typedef(datatype.name, datatype.np_type)
+    if info is None:  # it has no C definition
         return
     c_name, typedef = info
     # A name already given to another layout (two UDTs registered under one
