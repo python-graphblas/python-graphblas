@@ -2,11 +2,10 @@ from contextvars import ContextVar
 
 from .. import _config_bool, backend
 from .. import replace as replace_singleton
-from ..dtypes import lookup_dtype
 from ..exceptions import check_status
-from . import NULL, ffi, lib
+from . import NULL
 from .descriptor import lookup as descriptor_lookup
-from .expr import AmbiguousAssignOrExtract, Updater
+from .expr import _ALL_INDICES, AmbiguousAssignOrExtract, Updater
 from .literals import _literal_store_dtype
 from .mask import Mask, _check_mask
 from .operator import UNKNOWN_OPCLASS, binary_from_string, find_opclass, get_typed_op
@@ -27,52 +26,8 @@ def _is_recording():
     return _recorder.get(_prev_recorder) is not None
 
 
-_ASSIGN_LITERAL_TYPES = (bool, int, float)
-
-
-def _is_plain_mask(mask, output):
-    """Return whether ``mask`` can go to GraphBLAS as it is, without a conversion or check.
-
-    It can if it is a Mask of an object of ``output``'s type and shape, other than a value
-    mask of a UDT.
-    """
-    return (
-        isinstance(mask, Mask)
-        and type(mask.parent) is type(output)
-        and mask.parent.shape == output.shape
-        and (mask.structure or not mask.parent.dtype._is_udt)
-    )
-
-
-def _assign_literal(output, value, mask, replace):
-    """Compute ``output(mask, replace) << value`` with one GrB_*_assign_<type> call.
-
-    ``value`` is typed as the full path types its Scalar, and GraphBLAS casts it to
-    ``output``'s dtype, as in the full path's assign.
-    """
-    vdtype = lookup_dtype(type(value), value)
-    cvalue = ffi.new(f"{vdtype.c_type}*")
-    cvalue[0] = value  # converted by cffi, as the Scalar.value setter does
-    if mask is None:
-        mask_carg = NULL
-        desc = None
-    else:
-        mask_carg = mask.parent._carg
-        desc = descriptor_lookup(
-            output_replace=replace,
-            mask_complement=mask.complement,
-            mask_structure=mask.structure,
-        )
-    desc = NULL if desc is None else desc._carg
-    if output.ndim == 1:
-        args = (output._carg, mask_carg, NULL, cvalue[0], lib.GrB_ALL, output._size, desc)
-        err_code = libget(f"GrB_Vector_assign_{vdtype.name}")(*args)
-    else:
-        nrows, ncols = output._nrows, output._ncols
-        args = (output._carg, mask_carg, NULL, cvalue[0], lib.GrB_ALL, nrows, lib.GrB_ALL, ncols)
-        err_code = libget(f"GrB_Matrix_assign_{vdtype.name}")(*args, desc)
-    if err_code:
-        check_status(err_code, output)
+# The dtype of a Python number, as ``lookup_dtype`` gives it
+_LITERAL_DTYPE_NAMES = {bool: "BOOL", int: "INT64", float: "FP64"}
 
 
 def call(cfunc_name, args):
@@ -107,6 +62,30 @@ def call(cfunc_name, args):
     if rec is not None:
         rec.record(cfunc_name, args)
     return rv
+
+
+def _assign_literal(output, value, mask, accum, replace, opts):
+    """Compute ``output(mask, accum, replace) << value`` for a Python bool, int or float.
+
+    This makes the same GraphBLAS call as ``output(mask, accum, replace)[...] = value``
+    without resolving the indices and creating a Scalar and an expression, which take
+    most of the time when ``output`` is small. An algorithm such as BFS does this once
+    per iteration.
+    """
+    if mask is not None:
+        mask = _check_mask(mask, output, strict_kind=True)
+    desc = descriptor_lookup(
+        mask_complement=mask is not None and mask.complement,
+        mask_structure=mask is not None and mask.structure,
+        output_replace=replace,
+        **opts,
+    )
+    args = [output, mask, accum, value]
+    for size in output.shape:
+        args += [_ALL_INDICES, size]
+    args.append(desc)
+    kind = "Vector" if output.ndim == 1 else "Matrix"
+    call(f"GrB_{kind}_assign_{_LITERAL_DTYPE_NAMES[type(value)]}", args)
 
 
 def _expect_type_message(
@@ -402,25 +381,13 @@ class BaseType:
         return self._update(expr, opts=opts)
 
     def _update(self, expr, mask=None, accum=None, replace=False, input_mask=None, *, opts):
-        # ``w(mask, replace) << x`` for a Python bool, int or float x calls the assign
-        # that the full path ends in, without building another Updater, an index
-        # resolver and a Scalar, which cost about 6 us of Python per call. The full
-        # path still takes an int beyond INT64 (it types one as the target's dtype), a
-        # Scalar or UDT target, accum, input_mask, opts, replace without a mask, a mask
-        # it would convert or reject, and an active Recorder, so that the call is
-        # recorded.
         if (
-            type(expr) in _ASSIGN_LITERAL_TYPES
+            type(expr) in _LITERAL_DTYPE_NAMES
             and not self._is_scalar
-            and accum is None
             and input_mask is None
-            and not opts
-            and (type(expr) is not int or -(2**63) <= expr < 2**63)
-            and not self.dtype._is_udt
-            and (not replace if mask is None else _is_plain_mask(mask, self))
-            and not _is_recording()
+            and _literal_store_dtype(self.dtype, expr) is None
         ):
-            _assign_literal(self, expr, mask, replace)
+            _assign_literal(self, expr, mask, accum, replace, opts)
             return
         if not isinstance(expr, BaseExpression):
             if isinstance(expr, AmbiguousAssignOrExtract):
