@@ -640,7 +640,6 @@ class BinaryOp(OpBase):
             raise TypeError(f"UDF argument must be a function, not {type(func)}")
         if name is None:
             name = getattr(func, "__name__", "<anonymous_binary>")
-        ret_dtype = _validate_ret_dtype(ret_dtype, "binary", is_udt=is_udt, parameterized=False)
         success = False
         # The error model has to be set here, not only in ``_compile_binaryop``.
         # ``.compile(sig)`` further down builds the specialization the wrapper then
@@ -853,8 +852,8 @@ class BinaryOp(OpBase):
 
         """
         cls._check_supports_udf("register_anonymous")
+        ret_dtype = _validate_ret_dtype(ret_dtype, is_udt=is_udt, parameterized=parameterized)
         if parameterized:
-            _validate_ret_dtype(ret_dtype, "binary", is_udt=is_udt, parameterized=True)
             return ParameterizedBinaryOp(name, func, anonymous=True, is_udt=is_udt)
         return cls._build(name, func, anonymous=True, is_udt=is_udt, ret_dtype=ret_dtype)
 
@@ -936,8 +935,7 @@ class BinaryOp(OpBase):
 
         """
         cls._check_supports_udf("register_new")
-        # Validate now, even for lazy=True, so a bad ret_dtype raises here, not on first use.
-        _validate_ret_dtype(ret_dtype, "binary", is_udt=is_udt, parameterized=parameterized)
+        ret_dtype = _validate_ret_dtype(ret_dtype, is_udt=is_udt, parameterized=parameterized)
         module, funcname = cls._remove_nesting(name)
         if lazy:
             module._delayed[funcname] = (

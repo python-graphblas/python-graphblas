@@ -18,7 +18,6 @@ Importing this module needs Numba.
 """
 
 import re
-import weakref
 
 import numba
 import numpy as np
@@ -69,7 +68,6 @@ def _finalize_udt_op(parent_op, dtype, dtype2, ret_type, wrapper, wrapper_sig, t
     ``dtype2`` is ``None`` for a unary op. Returns the cached
     ``typed_user_cls`` instance.
     """
-    raises_on_samples = getattr(wrapper, "_raises_on_samples", None)
     try:
         wrapper = numba.cfunc(wrapper_sig, nopython=True, error_model="numpy")(wrapper)
     except NumbaError as exc:
@@ -100,8 +98,6 @@ def _finalize_udt_op(parent_op, dtype, dtype2, ret_type, wrapper, wrapper_sig, t
         key = (dtype, dtype2)
     parent_op._udt_types[key] = ret_type
     parent_op._udt_ops[key] = op
-    if raises_on_samples is not None:
-        _RAISES_ON_SAMPLES[op] = raises_on_samples
     return op
 
 
@@ -166,86 +162,46 @@ def _summarize_numba_typing_error(exc):
 
 
 def _udt_ret_type(parent_op, numba_ret_type, *dtypes):
-    """Return the op's declared ``ret_dtype``, checked against the UDF's return, or infer one."""
-    if (ret_dtype := parent_op._ret_dtype) is not None:
-        _check_declared_ret_type(ret_dtype, numba_ret_type)
-        return ret_dtype
-    return _resolve_udt_return_type(numba_ret_type, *dtypes)
+    """Return the op's ``ret_dtype``, checked against the UDF's return, or infer the type."""
+    if parent_op._ret_dtype is None:
+        return _resolve_udt_return_type(numba_ret_type, *dtypes)
+    _check_ret_dtype(parent_op._ret_dtype, numba_ret_type)
+    return parent_op._ret_dtype
 
 
-def _check_declared_ret_type(ret_dtype, numba_ret_type):
-    """Reject a UDF whose return cannot be written as the declared ``ret_dtype``.
+def _check_ret_dtype(ret_dtype, numba_ret_type):
+    """Raise ``UdfParseError`` if the UDF's return cannot be written as ``ret_dtype``.
 
-    An inferred type always fits the return, but a declared one may not. Left
-    to the wrapper, a mismatch is a raw Numba error when the wrapper compiles,
-    or a wrong answer with no error when it runs: a longer tuple loses its
-    extra values, and an array written to a scalar keeps its first element.
-    :func:`_check_udf_fills_output` checks shapes, and record leaves that can
-    be ``None``, afterwards.
+    The wrapper would lose the extra values of a longer tuple, and fail to compile on most
+    other mismatches. :func:`_check_udf_fills_output` checks shapes afterwards.
     """
     nt = numba.core.types
     np_type = ret_dtype.np_type
-    if ret_dtype._is_udt and np_type.names is not None:
+    if np_type.names is not None:
         nleaves = len(list(_iter_record_leaves(np_type)))
-        if isinstance(numba_ret_type, nt.BaseTuple):
-            if len(numba_ret_type.types) == nleaves:
-                return
-            # The tuple is flat over the leaves, so a nested record counts
-            # the fields of its inner records, not the inner records.
-            nested = "" if nleaves == len(np_type.names) else " once nested records are flattened"
-            raise UdfParseError(
-                f"UDT UDF returned a tuple of length {len(numba_ret_type.types)}, but "
-                f"ret_dtype={ret_dtype} has {nleaves} fields{nested}. "
-                f"Return one value per field."
-            )
-        if numba_ret_type == ret_dtype.numba_type:
-            return  # a ``ret_dtype`` value, such as an operand of that type
-        wanted = f"a tuple of its {nleaves} fields, or a {ret_dtype} value"
-    elif ret_dtype._is_udt and np_type.subdtype is not None:
-        _refuse_complex_into_real(ret_dtype, np_type.subdtype[0], numba_ret_type)
-        if isinstance(numba_ret_type, (nt.Array, nt.Number, nt.Boolean)):
-            return  # a scalar fills every slot; the shape is checked later
-        wanted = "an array, or a scalar to fill every slot"
-    elif ret_dtype._is_udt:
-        # A date, duration or text UDT; Numba cannot write a number into one
-        if numba_ret_type == ret_dtype.numba_type:
-            return  # such as an operand returned as is
-        wanted = f"a {ret_dtype} value"
+        wanted = f"a tuple of {nleaves} values, one for each field"
+        fits = isinstance(numba_ret_type, nt.BaseTuple) and len(numba_ret_type) == nleaves
+    elif ret_dtype._is_udt and np_type.subdtype is None:
+        wanted = "a value of that type"  # a date, duration or text
+        fits = False
     else:
-        _refuse_complex_into_real(ret_dtype, np_type, numba_ret_type)
-        if isinstance(numba_ret_type, (nt.Number, nt.Boolean)):
-            return
         wanted = "a scalar"
-    if isinstance(numba_ret_type, nt.BaseTuple):
-        returned = f"a tuple of length {len(numba_ret_type.types)}"
-    elif isinstance(numba_ret_type, nt.Array):
-        returned = "an array"
-    elif isinstance(numba_ret_type, nt.Record):
-        returned = f"a record with fields {list(numba_ret_type.fields)}"
-    elif isinstance(numba_ret_type, (nt.Optional, nt.NoneType)):
-        returned = "a value that can be None"
-    else:
-        returned = f"{numba_ret_type}"
-    raise UdfParseError(
-        f"UDT UDF returned {returned}, which cannot be written as "
-        f"ret_dtype={ret_dtype}. Return {wanted}."
-    )
-
-
-def _refuse_complex_into_real(ret_dtype, element, numba_ret_type):
-    """Raise if the UDF returns complex values and ``element`` is real.
-
-    ``element`` is the element type of ``ret_dtype``. Numba has no cast from
-    complex to real, so the wrapper fails to compile, with a message that does
-    not say why (``Failed in nopython mode pipeline``). A bool output is written
-    as ``bool(...)``, which takes a complex value.
-    """
-    nt = numba.core.types
-    returned = numba_ret_type.dtype if isinstance(numba_ret_type, nt.Array) else numba_ret_type
-    if isinstance(returned, nt.Complex) and element.kind not in "cb":
+        element, kinds, returned = np_type, (nt.Number, nt.Boolean), numba_ret_type
+        if ret_dtype._is_udt:
+            wanted = "an array, or a scalar to fill it"
+            element = np_type.subdtype[0]
+            returned = getattr(numba_ret_type, "dtype", numba_ret_type)
+            kinds += (nt.Array,)
+        # Numba does not cast complex to real, and a bool is written as ``bool(...)``
+        is_complex = isinstance(returned, nt.Complex)
+        if is_complex and element.kind not in "cb":
+            kinds = ()
+            wanted = "a real value"
+        fits = isinstance(numba_ret_type, kinds)
+    if not fits and not (ret_dtype._is_udt and numba_ret_type == ret_dtype.numba_type):
         raise UdfParseError(
             f"UDT UDF returned {numba_ret_type}, which cannot be written as "
-            f"ret_dtype={ret_dtype}. Return a real value, or declare a complex ret_dtype."
+            f"ret_dtype={ret_dtype}. Return {wanted}."
         )
 
 
@@ -389,9 +345,9 @@ def _array_udt_view(dtype):
 def _input_operand(dtype, var):
     """Return ``(setup_line, deref_expr, ptr_arg_type)`` for one input operand.
 
-    - ``setup_line`` is the optional ``var = numba.carray(var_ptr, n)`` line
-      to add to the wrapper body, where ``n`` is 1 for a record UDT and the
-      element's shape for an array UDT (empty for non-UDT cases).
+    - ``setup_line`` reads a built-in operand, or views a UDT one with
+      ``var = numba.carray(var_ptr, n)``, where ``n`` is 1 for a record UDT and
+      the element's shape for an array UDT.
     - ``deref_expr`` is the value to pass to ``numba_func`` for this operand.
     - ``ptr_arg_type`` is the Numba ``CPointer(...)`` type for the wrapper signature.
     """
@@ -476,22 +432,16 @@ def _compose_wrapper_body(zkind, zinfo, signature_line, body_setup, call_expr):
     compile a nested-tuple assignment to an outer record field. Array
     returns and array-typed record leaves slice-assign into the caller's
     buffer, so a wrong-shape return cannot overrun it. The ``ValueError`` it
-    raises does not reach the caller, though. :func:`_check_udf_fills_output`
-    rejects a return that cannot fill the output when the op is typed, but it
-    cannot always learn the shape, so this stays the backstop.
+    raises does not reach the caller, though: Numba prints and swallows an
+    exception raised in a cfunc, so the write stops there, and every leaf
+    from that one on keeps whatever SuiteSparse had in the buffer.
+    :func:`_check_udf_fills_output` rejects such a return when the op is
+    typed, but it cannot always learn the shape, so this stays the backstop.
 
-    Numba prints and swallows an exception raised in a cfunc, as it does any
-    exception the UDF raises, and GraphBLAS takes the output as the wrapper
-    left it. So the wrapper sets a built-in output to 0 before it calls the
-    UDF, and an element the UDF raises for gets 0, or False. A select's output
-    is an uninitialized bool in SuiteSparse, which could otherwise keep the
-    entry and corrupt the entry count. A UDT output is not zeroed: it can be
-    an operand too (z = f(z, y) in a reduce), and zeroing it safely would mean
-    copying that operand for every element. Catching the exception to zero the
-    output instead would hide it, since Numba cannot re-raise.
+    A built-in output is set to 0 before the call, so it is 0 (False) if the
+    UDF raises; see ``binary._compile_binaryop``. A UDT output is not, since
+    it can be an operand too, and copying the operand first would cost time.
     """
-    if zkind == "direct" and zinfo[2] == "z_ptr[0]":
-        body_setup = f"{body_setup}    z_ptr[0] = 0\n"
     if zkind == "array_elements":
         return (
             f"{signature_line}\n"
@@ -510,7 +460,8 @@ def _compose_wrapper_body(zkind, zinfo, signature_line, body_setup, call_expr):
         )
         return f"{signature_line}\n{body_setup}    _result = {call_expr}\n{field_assigns}"
     BL, BR, zname = zinfo
-    return f"{signature_line}\n{body_setup}    {zname} = {BL}{call_expr}{BR}\n"
+    zero = "    z_ptr[0] = 0\n" if zname == "z_ptr[0]" else ""
+    return f"{signature_line}\n{body_setup}{zero}    {zname} = {BL}{call_expr}{BR}\n"
 
 
 def _fits_by_broadcast(shape, expected):
@@ -536,36 +487,27 @@ def _fits_by_broadcast(shape, expected):
         return False
 
 
-def _udf_probe_value(dtype, fill=1):
+def _udf_probe_value(dtype):
     """Build a stand-in operand of ``dtype`` for :func:`_run_udf_probe`.
 
-    A UDT stand-in has ``fill`` in every leaf; a built-in one is a fixed sample
-    value. Only the shape of the UDF's result is read, so any values it
-    accepts will do.
+    Only the shape of the UDF's result is read, so any values it accepts
+    will do.
     """
     if dtype._is_udt:
         np_type = dtype.np_type
         if np_type.subdtype is None:
-            return np.full(1, fill, dtype=np_type)[0]
+            return np.ones(1, dtype=np_type)[0]
         base_np_type, shape = np_type.subdtype
-        return np.full(shape, fill, dtype=base_np_type)
+        return np.ones(shape, dtype=base_np_type)
     return _sample_values[dtype]
 
 
 def _run_udf_probe(numba_func, arg_dtypes):
-    """Call the UDF on stand-in operands. Return ``(ran, error)``.
+    """Call the UDF on stand-in operands. Return ``(result,)``, or ``None`` if it raised.
 
-    ``ran`` is ``(result,)`` from stand-ins filled with ones, or ``None`` if
-    the UDF raised on them. Its result is then not checked: a UDF may raise
-    only for some values (``np.linalg.inv`` raises on a matrix of ones), so it
-    still types, and a shape that does not fit is left to the wrapper (see
-    :func:`_compose_wrapper_body`).
-
-    ``error`` is the exception as text when the UDF also raised on stand-ins
-    filled with twos, and neither exception is an ``ArithmeticError``; otherwise
-    it is ``None``. Only :func:`literals._own_scalar_type_for_user_op` reads it (see
-    :data:`_RAISES_ON_SAMPLES`). It is text because the exception's traceback
-    refers to the frames that refer to the op, which would keep the op alive.
+    A UDF that raises on the stand-in values is not checked, so one that
+    also returns a shape that does not fit is left to the wrapper, which
+    fails without telling the caller (see :func:`_compose_wrapper_body`).
     Only the call is guarded, so a mistake in building the operands still
     surfaces.
 
@@ -576,29 +518,14 @@ def _run_udf_probe(numba_func, arg_dtypes):
     record, a scalar), so the call compiles the specialization the wrapper
     needs anyway.
     """
-    error = None
-    for fill in (1, 2):
-        args = [_udf_probe_value(d, fill) for d in arg_dtypes]
-        try:
-            result = numba_func(*args)
-        except NumbaError as exc:  # pragma: no cover (safety)
-            # The wrapper's operands have these types, so it would fail to compile too.
-            raise UdfParseError(_summarize_numba_typing_error(exc)) from exc
-        except ArithmeticError:
-            return None, None
-        except Exception as exc:
-            error = f"{type(exc).__name__}: {exc}"
-            continue
-        return ((result,) if fill == 1 else None), None
-    return None, error
-
-
-# The UDT ops whose UDF raised on both sets of stand-in operands (other than an
-# ArithmeticError), or returned an array of the wrong size for a scalar, with the reason as
-# text. Such an op still types, since the UDF may raise, or return that size, only for some
-# values. But a number used with it is typed as itself rather than as an element, as a Scalar
-# of it would be (``literals._own_scalar_type_for_user_op``).
-_RAISES_ON_SAMPLES = weakref.WeakKeyDictionary()
+    args = [_udf_probe_value(d) for d in arg_dtypes]
+    try:
+        return (numba_func(*args),)
+    except NumbaError as exc:  # pragma: no cover (safety)
+        # The wrapper's operands have these types, so it would fail to compile too.
+        raise UdfParseError(_summarize_numba_typing_error(exc)) from exc
+    except Exception:
+        return None
 
 
 def _raise_unless_fits(shape, expected, return_type, path, *, probed):
@@ -676,9 +603,6 @@ def _check_udf_fills_output(numba_func, numba_ret_type, return_type, zkind, arg_
     length is not in its type, so only running the UDF, on stand-ins built
     from ``arg_dtypes``, can say what shape it has. A UDF that returns no
     built array or list is never run.
-
-    Return text for :data:`_RAISES_ON_SAMPLES` when the UDF raised on every
-    stand-in, or returned an array of the wrong size for a scalar, else None.
     """
     if zkind == "array_elements":
         # (record field path, Numba type, slot shape, index into the tuple)
@@ -694,16 +618,8 @@ def _check_udf_fills_output(numba_func, numba_ret_type, return_type, zkind, arg_
             (path, numba_ret_type.types[i], leaf.shape, i)
             for i, (path, _c, leaf) in enumerate(leaves)
         ]
-    elif isinstance(numba_ret_type, numba.core.types.Array):
-        # An array returned for a scalar (a select's bool, say) must have one value, and
-        # only running the UDF shows its size. A wrong size is recorded, not refused,
-        # since the size may depend on the values (``x[x > 0]``).
-        ran, error = _run_udf_probe(numba_func, arg_dtypes)
-        if ran is not None and np.size(ran[0]) != 1:
-            error = f"returned an array of shape {np.shape(ran[0])} for a scalar"
-        return error
     else:
-        return None
+        return
     unknown = []
     for path, nb_type, expected, i in slots:
         if isinstance(nb_type, (numba.core.types.Optional, numba.core.types.NoneType)):
@@ -732,10 +648,7 @@ def _check_udf_fills_output(numba_func, numba_ret_type, return_type, zkind, arg_
             )
         elif isinstance(nb_type, numba.core.types.List):
             unknown.append((path, expected, i))  # a list's length is not in its type
-    if not unknown:
-        return None
-    ran, error = _run_udf_probe(numba_func, arg_dtypes)
-    if ran is not None:
+    if unknown and (ran := _run_udf_probe(numba_func, arg_dtypes)) is not None:
         for path, expected, i in unknown:
             value = ran[0] if i is None else ran[0][i]
             if isinstance(value, list):
@@ -744,7 +657,6 @@ def _check_udf_fills_output(numba_func, numba_ret_type, return_type, zkind, arg_
                 )
             else:
                 _raise_unless_fits(np.shape(value), expected, return_type, path, probed=True)
-    return error
 
 
 def _get_udt_wrapper(
@@ -774,7 +686,7 @@ def _get_udt_wrapper(
         yarg = ", y_ptr"
         yderef_expr = f", {yderef}"
     wrapper_sig = nt.void(*wrapper_args)
-    error = _check_udf_fills_output(numba_func, numba_ret_type, return_type, zkind, arg_dtypes)
+    _check_udf_fills_output(numba_func, numba_ret_type, return_type, zkind, arg_dtypes)
 
     rcidx = ", row, col" if include_indexes else ""
     signature_line = f"def wrapper(z_ptr, x_ptr{rcidx}{yarg}):"
@@ -789,7 +701,6 @@ def _get_udt_wrapper(
         source_label=f"<gb-udt-wrapper {kind} dtype={dtype} ret={return_type}>",
         extra_ns={"numba_func": numba_func},
     )
-    wrapper._raises_on_samples = error  # for _finalize_udt_op
     return wrapper, wrapper_sig
 
 

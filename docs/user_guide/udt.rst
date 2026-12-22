@@ -304,12 +304,9 @@ smaller array, such as ``x[:3]`` on a 9-element UDT, fills no operand's element 
     head[Nine].return_type  # Three
 
 ``register_anonymous`` and ``register_new`` of ``unary``, ``binary``, ``indexunary`` and
-``indexbinary`` take ``ret_dtype``; ``select`` operators always return BOOL and do not.
-It is the result type for every operand type, so an operator whose result type should
-depend on its operands needs one registration for each result type. The function must
-return something that can be written as ``ret_dtype`` (:ref:`tn_udt_udf_returns`), or
-compiling the operator for a type, with ``op[dtype]`` or on first use, raises
-``UdfParseError``.
+``indexbinary`` take ``ret_dtype``. It is the result type whatever the operand types are, and
+the function must return something that can be written as it (:ref:`tn_udt_udf_returns`).
+A ``select`` operator always returns BOOL.
 
 Example: shortest paths with parents
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

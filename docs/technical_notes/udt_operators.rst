@@ -248,7 +248,7 @@ runs:
   cannot hold ``None``;
 - an array, tuple or list for a field that holds one number;
 - an array that cannot fill the element, such as ``x[:2]`` from a 3-element UDT;
-- a return that cannot be written as ``ret_dtype``, such as a complex value for a real type.
+- a return that cannot be written as ``ret_dtype``.
 
 Numba knows the length of a tuple but not the shape of an array the function builds, so
 for an array result the check calls the function on sample values. A function that raises

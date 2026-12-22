@@ -89,30 +89,15 @@ def _hasop(module, name):
     return name in module.__dict__ or name in module._delayed
 
 
-def _validate_ret_dtype(ret_dtype, opclass, *, is_udt, parameterized):
-    """Return a user's ``ret_dtype`` as a DataType (None stays None), or raise ValueError."""
+def _validate_ret_dtype(ret_dtype, *, is_udt, parameterized):
+    """Return a user's ``ret_dtype`` as a DataType (None stays None)."""
     if ret_dtype is None:
         return None
     if not is_udt:
-        raise ValueError(
-            f"{opclass}: ret_dtype requires is_udt=True. The return type for built-in "
-            f"dtypes comes from compiling the function for each input type, so a single "
-            f"fixed type cannot describe it."
-        )
+        raise ValueError("ret_dtype requires is_udt=True")
     if parameterized:
-        raise ValueError(
-            f"{opclass}: ret_dtype does not work with parameterized=True. "
-            f"A parameterized operator registers the function it builds when called, "
-            f"without a ret_dtype. To declare one, register the built function without "
-            f"parameterized=True."
-        )
-    try:
-        return lookup_dtype(ret_dtype)
-    except (ValueError, TypeError) as exc:
-        raise ValueError(
-            f"{opclass}: ret_dtype={ret_dtype!r} is not a recognized dtype. "
-            f"Pass a DataType, a numpy dtype, or a name such as 'FP64'."
-        ) from exc
+        raise ValueError("ret_dtype does not work with parameterized=True")
+    return lookup_dtype(ret_dtype)
 
 
 class OpPath:

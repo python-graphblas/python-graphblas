@@ -178,7 +178,6 @@ class UnaryOp(OpBase):
             raise TypeError(f"UDF argument must be a function, not {type(func)}")
         if name is None:
             name = getattr(func, "__name__", "<anonymous_unary>")
-        ret_dtype = _validate_ret_dtype(ret_dtype, "unary", is_udt=is_udt, parameterized=False)
         success = False
         # Set on the Dispatcher too, not only on the cfunc wrapper; see the note in
         # ``BinaryOp._build``.
@@ -354,8 +353,8 @@ class UnaryOp(OpBase):
 
         """
         cls._check_supports_udf("register_anonymous")
+        ret_dtype = _validate_ret_dtype(ret_dtype, is_udt=is_udt, parameterized=parameterized)
         if parameterized:
-            _validate_ret_dtype(ret_dtype, "unary", is_udt=is_udt, parameterized=True)
             return ParameterizedUnaryOp(name, func, anonymous=True, is_udt=is_udt)
         return cls._build(name, func, anonymous=True, is_udt=is_udt, ret_dtype=ret_dtype)
 
@@ -407,8 +406,7 @@ class UnaryOp(OpBase):
 
         """
         cls._check_supports_udf("register_new")
-        # Validate now, even for lazy=True, so a bad ret_dtype raises here, not on first use.
-        _validate_ret_dtype(ret_dtype, "unary", is_udt=is_udt, parameterized=parameterized)
+        ret_dtype = _validate_ret_dtype(ret_dtype, is_udt=is_udt, parameterized=parameterized)
         module, funcname = cls._remove_nesting(name)
         if lazy:
             module._delayed[funcname] = (
