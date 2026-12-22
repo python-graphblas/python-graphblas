@@ -1,5 +1,7 @@
+import enum
 import itertools
 import os
+import pickle
 import subprocess
 import sys
 from pathlib import Path
@@ -3118,6 +3120,109 @@ def test_udt_udf_shape_check_runs_udf_only_for_built_arrays(monkeypatch):
     op = BinaryOp.register_anonymous(_no_ones, "_probe_when_raises", is_udt=True)
     assert op[udt].return_type is udt
     assert probed == ["_sum", "_no_ones"]
+
+
+@pytest.mark.skipif("not supports_udfs")
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnraisableExceptionWarning")
+def test_udf_raising_for_some_elements_gives_zeros_there():
+    """An element the UDF raises for gets 0, and a select does not keep it.
+
+    Without the write of 0, a select reads an uninitialized bool to decide. That is often
+    the result for the entry before, so entries to keep come before those that raise.
+    """
+
+    def keep_above(x, i, j, t):  # pragma: no cover (numba)
+        if x < 0:
+            raise ValueError("negative")
+        return x > t
+
+    def times_ten(x):  # pragma: no cover (numba)
+        if x < 0:
+            raise ValueError("negative")
+        return x * 10
+
+    v = Vector.from_coo([0, 1, 2, 3, 4], [5, -1, 2, 7, -3])
+    result = v.select(SelectOp.register_anonymous(keep_above), 3).new()
+    assert result.nvals == 2
+    assert result.to_coo()[0].tolist() == [0, 3]
+    result = v.apply(UnaryOp.register_anonymous(times_ten)).new()
+    assert result.to_coo()[1].tolist() == [50, 0, 20, 70, 0]
+
+    def keep_record(x, i, j, t):  # pragma: no cover (numba)
+        if x.rz_a < 0:
+            raise ValueError("negative")
+        return x.rz_b > t
+
+    rec = dtypes.register_anonymous(np.dtype([("rz_a", np.int64), ("rz_b", np.float64)]))
+    r = Vector(rec, size=4)
+    for i, value in enumerate([(1, 9.0), (-1, 9.0), (1, 0.0), (-2, 9.0)]):
+        r[i] = value
+    keep = SelectOp.register_anonymous(keep_record, is_udt=True)
+    result = r.select(keep, gb.Scalar.from_value(1.0)).new()
+    assert result.nvals == 1
+    assert result.to_coo()[0].tolist() == [0]
+
+
+@pytest.mark.skipif("not supports_udfs")
+def test_udt_user_op_takes_a_number_as_itself_when_it_cannot_take_an_element():
+    """A number becomes an element of the UDT, unless the function fails with one."""
+    r6 = dtypes.register_anonymous(np.dtype((np.float64, (6,))), "_OwnNum6")
+    r2 = dtypes.register_anonymous(np.dtype((np.float64, (2,))), "_OwnNum2")
+    # With a 6-element ``t`` these raise when they run
+    head = IndexUnaryOp.register_anonymous(lambda x, i, j, t: x[:2] * t, is_udt=True, ret_dtype=r2)
+    right = BinaryOp.register_anonymous(lambda x, y: x[:2] * y, is_udt=True, ret_dtype=r2)
+    left = BinaryOp.register_anonymous(lambda x, y: y[:2] * x, is_udt=True, ret_dtype=r2)
+    above = SelectOp.register_anonymous(lambda x, i, j, t: x[0] > t, is_udt=True)
+    v = Vector(r6, size=2)
+    v[0] = np.arange(6.0)
+    v[1] = np.arange(6.0) + 10
+    for number, own in [(3.0, FP64), (3, INT64), (np.float32(3), FP32)]:
+        for expr in [
+            v.apply(head, number),
+            v.apply(right, right=number),
+            v.apply(left, left=number),
+        ]:
+            assert own in {expr.op.type, expr.op._type2}
+            assert expr.new().to_coo()[1].tolist() == [[0.0, 3.0], [30.0, 33.0]]
+        assert v.select(above, number).new().to_coo()[0].tolist() == [1]
+    # A record does not compile with the number as an element
+    rec = dtypes.register_anonymous(np.dtype([("on_a", np.int32), ("on_b", np.float64)]))
+    each = BinaryOp.register_anonymous(lambda x, y: (x.on_a + y, x.on_b + y), is_udt=True)
+    r = Vector(rec, size=1)
+    r[0] = (1, 2.0)
+    assert r.apply(each, right=2).new()[0].new().value.tolist() == (3, 4.0)
+    # These take an element
+    i3 = dtypes.register_anonymous(np.dtype((np.int8, (3,))), "_OwnNumI3")
+    add = IndexUnaryOp.register_anonymous(lambda x, i, j, t: x + t, is_udt=True)
+    same = SelectOp.register_anonymous(lambda x, i, j, t: (x == t).all(), is_udt=True)
+    w = Vector(i3, size=2)
+    w[0] = [1, 2, 3]
+    w[1] = [1, 1, 1]
+    expr = w.apply(add, 1)
+    assert expr.op._type2 is i3
+    assert expr.new().to_coo()[1].tolist() == [[2, 3, 4], [2, 2, 2]]
+    assert w.select(same, 1).new().to_coo()[0].tolist() == [1]
+    with pytest.raises(ValueError, match="does not fit _OwnNumI3"):
+        w.apply(add, 0.5)
+
+
+@pytest.mark.skipif("not supports_udfs")
+def test_udt_user_op_takes_a_subclass_of_a_number():
+    class Level(enum.IntEnum):
+        HIGH = 3
+
+    class Length(float):
+        pass
+
+    udt = dtypes.register_anonymous(np.dtype((np.float64, (3,))))
+    v = Vector(udt, size=1)
+    v[0] = [1, 2, 3]
+    add = BinaryOp.register_anonymous(lambda x, y: x + y, is_udt=True)
+    for number in [Level.HIGH, Length(3)]:
+        for expr in [v.apply(add, right=number), v.apply(add, left=number)]:
+            result = expr.new()
+            assert result.dtype == udt
+            assert result[0].new().value.tolist() == [4, 5, 6]
 
 
 @pytest.mark.skipif("not supports_udfs")
@@ -7137,3 +7242,124 @@ def test_commutes_to_a_builtin_udf_not_compiled_yet():
     binary.rfloordiv._typed_ops.pop(INT64, None)
     assert typed.commutes_to is not None
     assert typed.commutes_to is binary.rfloordiv[INT64]
+
+
+@pytest.mark.skipif("not supports_udfs")
+@pytest.mark.parametrize("name", ["unary", "binary", "indexunary", "indexbinary"])
+def test_udt_ret_dtype(name):
+    """``ret_dtype`` names an output UDT that is not the type of an operand."""
+    if name == "indexbinary" and not hasattr(lib, "GxB_IndexBinaryOp_new"):
+        pytest.skip("needs SuiteSparse:GraphBLAS 9.4")
+    # Shapes unique to this test; see the note in test_udt_array_udf_shape_errors
+    in10 = dtypes.register_anonymous(np.dtype((np.float64, (10,))), "_RetD10")
+    out3 = dtypes.register_anonymous(np.dtype((np.float64, (3,))), "_RetD3")
+    out2 = dtypes.register_anonymous(np.dtype((np.float64, (2,))), "_RetD2")
+    func = {
+        "unary": lambda x: x[:3],
+        "binary": lambda x, y: x[:3] * 1,
+        "indexunary": lambda x, i, j, t: x[:3] + t,
+        "indexbinary": lambda x, ix, jx, y, iy, jy, t: x[:3] + t,
+    }[name]
+    module = getattr(gb, name)
+    v = Vector(in10, size=2)
+    v[1] = np.arange(10.0)
+
+    def check(op_):
+        zero = gb.Scalar.from_value(0.0)
+        expr = {
+            "unary": lambda: v.apply(op_),
+            "binary": lambda: v.ewise_mult(v, op_),
+            "indexunary": lambda: v.apply(op_, zero),
+            "indexbinary": lambda: v.ewise_mult(v, op_(zero)),
+        }[name]()
+        result = expr.new()
+        assert result.dtype is out3
+        assert result.to_coo()[1].tolist() == [[0.0, 1.0, 2.0]]
+
+    check(module.register_anonymous(func, is_udt=True, ret_dtype=out3))
+    module.register_new("_ret_dtype_lazy", func, is_udt=True, lazy=True, ret_dtype=out3)
+    try:
+        check(module._ret_dtype_lazy)
+        assert "_ret_dtype_lazy" not in vars(select)  # only for an op that returns BOOL
+    finally:
+        for ns in (module, op):
+            vars(ns).pop("_ret_dtype_lazy", None)
+            ns._delayed.pop("_ret_dtype_lazy", None)
+    # Three elements do not fill the input type, which is inferred, or out2
+    for kwargs in [{}, {"ret_dtype": out2}]:
+        op_ = module.register_anonymous(func, is_udt=True, **kwargs)
+        with pytest.raises(UdfParseError, match=r"array of shape \(3,\)"):
+            op_[in10] if name == "unary" else op_[in10, in10 if name == "binary" else FP64]
+    for register, args in [(module.register_anonymous, ()), (module.register_new, ("_ret_dtype",))]:
+        with pytest.raises(ValueError, match="requires is_udt=True"):
+            register(*args, func, ret_dtype=out3)
+        with pytest.raises(ValueError, match="parameterized=True"):
+            register(*args, lambda: func, is_udt=True, parameterized=True, ret_dtype=out3)
+        with pytest.raises(ValueError, match="Unknown dtype"):
+            register(*args, func, is_udt=True, ret_dtype="NOPE")
+
+
+@pytest.mark.skipif("not supports_udfs")
+def test_udt_ret_dtype_checks_what_the_udf_returns():
+    # Names and shapes unique to this test; see the note in test_udt_array_udf_shape_errors
+    f8 = np.float64
+    rec = dtypes.register_anonymous(np.dtype([("rdm_a", f8), ("rdm_b", f8)]), "_RetRec")
+    nested = dtypes.register_anonymous(
+        np.dtype([("rdm_c", [("rdm_d", f8), ("rdm_e", f8)]), ("rdm_f", f8)]), "_RetNested"
+    )
+    arr = dtypes.register_anonymous(np.dtype((np.float32, (2,))), "_RetArr")
+    date = dtypes.register_anonymous(np.dtype("M8[s]"))
+    v = Vector.from_coo([0], [3.0])
+    for ret_dtype, func, expected in [
+        (rec, lambda x: (x, 1), (3.0, 1.0)),
+        (nested, lambda x: (x, 1, 2), ((3.0, 1.0), 2.0)),
+        (arr, lambda x: x, [3.0, 3.0]),
+        (INT64, lambda x: x + 0.5, 3),
+        (BOOL, lambda x: x * 1j, True),
+    ]:
+        result = v.apply(UnaryOp.register_anonymous(func, is_udt=True, ret_dtype=ret_dtype)).new()
+        assert result.dtype is ret_dtype
+        assert result.to_coo()[1].tolist() == [expected]
+    for ret_dtype, func, message in [
+        (rec, lambda x: (x, x, x), "Return a tuple of 2 values"),
+        (rec, lambda x: x, "returned float64, .* Return a tuple of 2 values"),
+        (nested, lambda x: ((x, x), x), "Return a tuple of 3 values"),
+        (arr, lambda x: (x, x), "Return an array, or a scalar"),
+        (arr, lambda x: x * 1j, "Return a real value"),
+        (FP64, lambda x: (x, x), "Return a scalar"),
+        (FP64, lambda x: x * 1j, "Return a real value"),
+        (FP64, lambda x: x if x > 0 else None, "Return a scalar"),
+        (date, lambda x: x, "Return a value of that type"),
+    ]:
+        op_ = UnaryOp.register_anonymous(func, is_udt=True, ret_dtype=ret_dtype)
+        with pytest.raises(UdfParseError, match=message):
+            op_[FP64]
+    # A value of the declared type is fine
+    for udt in [rec, arr, date]:
+        op_ = UnaryOp.register_anonymous(lambda x: x, is_udt=True, ret_dtype=udt)
+        assert op_[udt].return_type is udt
+
+
+def _ret_dtype_pickle_udf(x):  # pragma: no cover (numba)
+    return x[:5]
+
+
+@pytest.mark.skipif("not supports_udfs")
+def test_udt_ret_dtype_pickle():
+    """An op keeps ``ret_dtype`` when it is unpickled where its name is not registered."""
+    out5 = dtypes.register_anonymous(np.dtype((np.float32, (5,))), "_RetPickle5")
+    in12 = dtypes.register_anonymous(np.dtype((np.float32, (12,))), "_RetPickle12")
+    name = "_ret_dtype_pickle"
+    kwargs = {"is_udt": True, "ret_dtype": out5}
+    try:
+        named = UnaryOp.register_new(name, _ret_dtype_pickle_udf, **kwargs)
+        anonymous = UnaryOp.register_anonymous(_ret_dtype_pickle_udf, **kwargs)
+        payload = pickle.dumps([named, anonymous])
+        delattr(unary, name)
+        vars(op).pop(name)
+        for old, new in zip([named, anonymous], pickle.loads(payload), strict=True):
+            assert new is not old
+            assert new[in12].return_type is out5
+    finally:
+        vars(unary).pop(name, None)
+        vars(op).pop(name, None)

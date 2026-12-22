@@ -161,6 +161,50 @@ def _summarize_numba_typing_error(exc):
     return "Numba could not compile the function for these input types"
 
 
+def _udt_ret_type(parent_op, numba_ret_type, *dtypes):
+    """Return the op's ``ret_dtype``, checked against the UDF's return, or infer the type."""
+    if parent_op._ret_dtype is None:
+        return _resolve_udt_return_type(numba_ret_type, *dtypes)
+    _check_ret_dtype(parent_op._ret_dtype, numba_ret_type)
+    return parent_op._ret_dtype
+
+
+def _check_ret_dtype(ret_dtype, numba_ret_type):
+    """Raise ``UdfParseError`` if the UDF's return cannot be written as ``ret_dtype``.
+
+    The wrapper would lose the extra values of a longer tuple, and fail to compile on most
+    other mismatches. :func:`_check_udf_fills_output` checks shapes afterwards.
+    """
+    nt = numba.core.types
+    np_type = ret_dtype.np_type
+    if np_type.names is not None:
+        nleaves = len(list(_iter_record_leaves(np_type)))
+        wanted = f"a tuple of {nleaves} values, one for each field"
+        fits = isinstance(numba_ret_type, nt.BaseTuple) and len(numba_ret_type) == nleaves
+    elif ret_dtype._is_udt and np_type.subdtype is None:
+        wanted = "a value of that type"  # a date, duration or text
+        fits = False
+    else:
+        wanted = "a scalar"
+        element, kinds, returned = np_type, (nt.Number, nt.Boolean), numba_ret_type
+        if ret_dtype._is_udt:
+            wanted = "an array, or a scalar to fill it"
+            element = np_type.subdtype[0]
+            returned = getattr(numba_ret_type, "dtype", numba_ret_type)
+            kinds += (nt.Array,)
+        # Numba does not cast complex to real, and a bool is written as ``bool(...)``
+        is_complex = isinstance(returned, nt.Complex)
+        if is_complex and element.kind not in "cb":
+            kinds = ()
+            wanted = "a real value"
+        fits = isinstance(numba_ret_type, kinds)
+    if not fits and not (ret_dtype._is_udt and numba_ret_type == ret_dtype.numba_type):
+        raise UdfParseError(
+            f"UDT UDF returned {numba_ret_type}, which cannot be written as "
+            f"ret_dtype={ret_dtype}. Return {wanted}."
+        )
+
+
 def _resolve_udt_return_type(numba_ret_type, *dtypes):
     """Resolve a Numba return type to a DataType, matching Tuple returns to an input UDT.
 
@@ -301,9 +345,9 @@ def _array_udt_view(dtype):
 def _input_operand(dtype, var):
     """Return ``(setup_line, deref_expr, ptr_arg_type)`` for one input operand.
 
-    - ``setup_line`` is the optional ``var = numba.carray(var_ptr, n)`` line
-      to add to the wrapper body, where ``n`` is 1 for a record UDT and the
-      element's shape for an array UDT (empty for non-UDT cases).
+    - ``setup_line`` reads a built-in operand, or views a UDT one with
+      ``var = numba.carray(var_ptr, n)``, where ``n`` is 1 for a record UDT and
+      the element's shape for an array UDT.
     - ``deref_expr`` is the value to pass to ``numba_func`` for this operand.
     - ``ptr_arg_type`` is the Numba ``CPointer(...)`` type for the wrapper signature.
     """
@@ -321,12 +365,15 @@ def _input_operand(dtype, var):
             var,
             nt.CPointer(base_numba),
         )
+    # A built-in operand is read before the wrapper zeros a built-in output, which
+    # GraphBLAS can pass as an operand too (z = f(z, y) in a reduce).
+    setup = f"    {var}0 = {var}_ptr[0]\n"
     if dtype == BOOL:
         # Numba cannot compile bool pointers (numba/numba#5395; see _bool_to_int8),
         # so read an int8 and convert it.
         # MAINT 2026-10-18: still hits on Numba 0.68; re-test periodically.
-        return "", f"bool({var}_ptr[0])", nt.CPointer(INT8.numba_type)
-    return "", f"{var}_ptr[0]", nt.CPointer(dtype.numba_type)
+        return setup, f"bool({var}0)", nt.CPointer(INT8.numba_type)
+    return setup, f"{var}0", nt.CPointer(dtype.numba_type)
 
 
 def _output_handler(return_type, numba_ret_type):
@@ -390,6 +437,10 @@ def _compose_wrapper_body(zkind, zinfo, signature_line, body_setup, call_expr):
     from that one on keeps whatever SuiteSparse had in the buffer.
     :func:`_check_udf_fills_output` rejects such a return when the op is
     typed, but it cannot always learn the shape, so this stays the backstop.
+
+    A built-in output is set to 0 before the call, so it is 0 (False) if the
+    UDF raises; see ``binary._compile_binaryop``. A UDT output is not, since
+    it can be an operand too, and copying the operand first would cost time.
     """
     if zkind == "array_elements":
         return (
@@ -409,7 +460,8 @@ def _compose_wrapper_body(zkind, zinfo, signature_line, body_setup, call_expr):
         )
         return f"{signature_line}\n{body_setup}    _result = {call_expr}\n{field_assigns}"
     BL, BR, zname = zinfo
-    return f"{signature_line}\n{body_setup}    {zname} = {BL}{call_expr}{BR}\n"
+    zero = "    z_ptr[0] = 0\n" if zname == "z_ptr[0]" else ""
+    return f"{signature_line}\n{body_setup}{zero}    {zname} = {BL}{call_expr}{BR}\n"
 
 
 def _fits_by_broadcast(shape, expected):

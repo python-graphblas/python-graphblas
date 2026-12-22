@@ -23,7 +23,8 @@ from functools import lru_cache
 import numpy as np
 
 from .. import _STANDARD_OPERATOR_NAMES
-from ..dtypes import FP64, lookup_dtype
+from ..dtypes import FP64, UINT64, lookup_dtype
+from ..exceptions import UdfParseError
 from . import utils
 from .dtypes import _nats_in_leaf_units, _view_if_same_layout
 from .operator import IndexUnaryOp, ParameterizedUdf, SelectOp, TypedOpBase, binary_from_string
@@ -111,8 +112,48 @@ def _literal_operand(dtype, value, op, *, left=False):
             literal_type = _literal_type(dtype, value, exact=exact)
             if literal_type is not None:
                 return value, literal_type
+    if (own := _own_scalar_type_for_user_op(dtype, value, op, left)) is not None:
+        return value, own
     _check_literal_fits(dtype, value)
     return value, dtype
+
+
+def _own_scalar_type_for_user_op(dtype, value, op, left):
+    """Return a number's own type if a user's op on UDTs cannot take it as an element, or None.
+
+    A literal for such an op becomes an element of the UDT. ``x[0] > t`` and
+    ``x[:2] * t`` do not work with an array ``t``, so a number is then typed as
+    itself, as a Scalar of it is. A function that raises on the sample operands,
+    or returns an array where a scalar is needed, cannot take the element.
+    """
+    if (
+        not getattr(op, "_is_udt", False)
+        or isinstance(op, (TypedOpBase, Monoid))
+        # lookup_dtype does not take a subclass, such as an IntEnum
+        or not (
+            type(value) in {bool, int, float, complex} or isinstance(value, (np.number, np.bool_))
+        )
+        # lookup_dtype types any int as INT64, which this one overflows
+        or (type(value) is int and not -(2**63) <= value < 2**63)
+        or (own := lookup_dtype(type(value), value))._is_udt
+    ):
+        return None
+
+    from .operator.udf import _run_udf_probe
+
+    indexes = () if isinstance(op, BinaryOp) else (UINT64, UINT64)
+    try:
+        is_udt = op[dtype, dtype].return_type._is_udt
+        ran = _run_udf_probe(op._numba_func, (dtype, *indexes, dtype))
+        if ran is not None and (is_udt or np.size(ran[0]) == 1):
+            return None
+    except UdfParseError:
+        pass
+    try:
+        op[(own, dtype) if left else (dtype, own)]
+    except UdfParseError:
+        return None
+    return own
 
 
 # Built-in ops that compare their operands, and so keep no result type.

@@ -36,6 +36,7 @@ from .base import (
     TypedOpBase,
     _call_op,
     _hasop,
+    _validate_ret_dtype,
 )
 
 if _has_numba:
@@ -47,7 +48,7 @@ if _has_numba:
         _compile_udf_for_udt,
         _finalize_udt_op,
         _get_udt_wrapper,
-        _resolve_udt_return_type,
+        _udt_ret_type,
     )
 if _supports_complex:
     from ...dtypes import FC32, FC64
@@ -462,26 +463,39 @@ def _compile_binaryop(parent, type_, ret_type):
         nt.CPointer(input_type.numba_type),
     )
 
+    # Each wrapper reads its operands, then writes 0 (False) to the output before it
+    # calls the UDF. If the UDF raises, Numba prints the exception and returns, and
+    # GraphBLAS takes the output as it is: a select would read an unwritten bool to
+    # decide whether to keep the entry. The operands are read first because the output
+    # can be one of them (z = f(z, y) in a reduce).
     if type_ == BOOL:
         if ret_type == BOOL:
 
             def binary_wrapper(z, x, y):  # pragma: no cover (numba)
-                z[0] = bool(binary_udf(bool(x[0]), bool(y[0])))
+                x0, y0 = x[0], y[0]
+                z[0] = 0
+                z[0] = bool(binary_udf(bool(x0), bool(y0)))
 
         else:
 
             def binary_wrapper(z, x, y):  # pragma: no cover (numba)
-                z[0] = binary_udf(bool(x[0]), bool(y[0]))
+                x0, y0 = x[0], y[0]
+                z[0] = 0
+                z[0] = binary_udf(bool(x0), bool(y0))
 
     elif ret_type == BOOL:
 
         def binary_wrapper(z, x, y):  # pragma: no cover (numba)
-            z[0] = bool(binary_udf(x[0], y[0]))
+            x0, y0 = x[0], y[0]
+            z[0] = 0
+            z[0] = bool(binary_udf(x0, y0))
 
     else:
 
         def binary_wrapper(z, x, y):  # pragma: no cover (numba)
-            z[0] = binary_udf(x[0], y[0])
+            x0, y0 = x[0], y[0]
+            z[0] = 0
+            z[0] = binary_udf(x0, y0)
 
     binary_wrapper = numba.cfunc(wrapper_sig, nopython=True, error_model="numpy")(binary_wrapper)
     new_binary = ffi_new("GrB_BinaryOp*")
@@ -515,6 +529,7 @@ class BinaryOp(OpBase):
         "_is_udt",
         "_numba_func",
         "_custom_dtype",
+        "_ret_dtype",
     )
     _module = binary
     _modname = "binary"
@@ -620,7 +635,7 @@ class BinaryOp(OpBase):
     }
 
     @classmethod
-    def _build(cls, name, func, *, is_udt=False, anonymous=False, types=None):
+    def _build(cls, name, func, *, is_udt=False, anonymous=False, types=None, ret_dtype=None):
         if not isinstance(func, FunctionType):
             raise TypeError(f"UDF argument must be a function, not {type(func)}")
         if name is None:
@@ -647,7 +662,14 @@ class BinaryOp(OpBase):
                 binary_udf = numba.njit(func, error_model="numpy")
         else:
             binary_udf = numba.njit(func, error_model="numpy")
-        new_type_obj = cls(name, func, anonymous=anonymous, is_udt=is_udt, numba_func=binary_udf)
+        new_type_obj = cls(
+            name,
+            func,
+            anonymous=anonymous,
+            is_udt=is_udt,
+            numba_func=binary_udf,
+            ret_dtype=ret_dtype,
+        )
         return_types = {}
         if types is not None:
             # ``__getitem__`` compiles each dtype when it is first used
@@ -729,7 +751,7 @@ class BinaryOp(OpBase):
                 numba_func, sig, op_kind="binary", op_name=self.name, dtypes=(dtype, dtype2)
             )
             numba_ret_type = numba_func.overloads[sig].signature.return_type
-            ret_type = _resolve_udt_return_type(numba_ret_type, dtype, dtype2)
+            ret_type = _udt_ret_type(self, numba_ret_type, dtype, dtype2)
             binary_wrapper, wrapper_sig = _get_udt_wrapper(
                 numba_func, ret_type, dtype, dtype2, numba_ret_type=numba_ret_type
             )
@@ -787,7 +809,9 @@ class BinaryOp(OpBase):
         return op
 
     @classmethod
-    def register_anonymous(cls, func, name=None, *, parameterized=False, is_udt=False):
+    def register_anonymous(
+        cls, func, name=None, *, parameterized=False, is_udt=False, ret_dtype=None
+    ):
         """Register a BinaryOp without registering it in the ``graphblas.binary`` namespace.
 
         Because it is not registered in the namespace, the name is optional.
@@ -816,19 +840,34 @@ class BinaryOp(OpBase):
             Setting ``is_udt=True`` is also helpful when the left and right
             dtypes need to be different.
 
+        ret_dtype : dtype, optional
+            The dtype the operator returns, whatever the input dtypes. Requires
+            ``is_udt=True``. Without it, the return type is inferred from what
+            the function returns, so it can only be a built-in dtype or one of
+            the input UDTs.
+
         Returns
         -------
         BinaryOp or ParameterizedBinaryOp
 
         """
         cls._check_supports_udf("register_anonymous")
+        ret_dtype = _validate_ret_dtype(ret_dtype, is_udt=is_udt, parameterized=parameterized)
         if parameterized:
             return ParameterizedBinaryOp(name, func, anonymous=True, is_udt=is_udt)
-        return cls._build(name, func, anonymous=True, is_udt=is_udt)
+        return cls._build(name, func, anonymous=True, is_udt=is_udt, ret_dtype=ret_dtype)
 
     @classmethod
     def register_new(
-        cls, name, func, *, parameterized=False, is_udt=False, lazy=False, _types=None
+        cls,
+        name,
+        func,
+        *,
+        parameterized=False,
+        is_udt=False,
+        lazy=False,
+        ret_dtype=None,
+        _types=None,
     ):
         """Register a new BinaryOp and save it to ``graphblas.binary`` namespace.
 
@@ -864,6 +903,10 @@ class BinaryOp(OpBase):
             delay compilation and only compile when the operator is used,
             which is done by setting ``lazy=True``.
 
+        ret_dtype : dtype, optional
+            The dtype the operator returns. Requires ``is_udt=True``.
+            See :meth:`register_anonymous` for details.
+
         Examples
         --------
         >>> def max_zero(x, y):
@@ -892,6 +935,7 @@ class BinaryOp(OpBase):
 
         """
         cls._check_supports_udf("register_new")
+        ret_dtype = _validate_ret_dtype(ret_dtype, is_udt=is_udt, parameterized=parameterized)
         module, funcname = cls._remove_nesting(name)
         if lazy:
             module._delayed[funcname] = (
@@ -901,6 +945,7 @@ class BinaryOp(OpBase):
                     "func": func,
                     "parameterized": parameterized,
                     "is_udt": is_udt,
+                    "ret_dtype": ret_dtype,
                     "_types": _types,
                 },
             )
@@ -908,7 +953,7 @@ class BinaryOp(OpBase):
             binary_op = ParameterizedBinaryOp(name, func, is_udt=is_udt)
             setattr(module, funcname, binary_op)
         else:
-            binary_op = cls._build(name, func, is_udt=is_udt, types=_types)
+            binary_op = cls._build(name, func, is_udt=is_udt, types=_types, ret_dtype=ret_dtype)
             setattr(module, funcname, binary_op)
         # Also save it to `graphblas.op` if not yet defined
         opmodule, funcname = cls._remove_nesting(name, module=op, modname="op", strict=False)
@@ -1129,8 +1174,10 @@ class BinaryOp(OpBase):
         is_positional=False,
         is_udt=False,
         numba_func=None,
+        ret_dtype=None,
     ):
         super().__init__(name, anonymous=anonymous)
+        self._ret_dtype = ret_dtype
         self._monoid = None
         self._commutes_to = None
         self._semiring_commutes_to = None
