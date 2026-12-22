@@ -23,13 +23,12 @@ from ...dtypes import (
     lookup_dtype,
 )
 from ...exceptions import UdfParseError, check_status_carg
-from .. import _has_numba, _supports_udfs, ffi, lib
+from .. import _has_numba, _numba_hint, _supports_udfs, ffi, lib
 from ..dtypes import _sample_values
 from ..expr import InfixExprBase
 
 # Not under ``if _has_numba``: ``_compile_udt`` reads it without Numba too
 from ..udt import BUILTIN_UDT_BINARY_OPS as _BUILTIN_UDT_BINARY_OPS
-from ..udt import _udt_needs_numba_error
 from .base import (
     _SS_OPERATORS,
     OpBase,
@@ -714,9 +713,8 @@ class BinaryOp(OpBase):
                 self.name, py_op, dtype, dtype2
             )
         elif self._numba_func is None:
-            if (error := _udt_needs_numba_error(self, dtype, dtype2)) is not None:
-                raise error
-            raise KeyError(f"{self.name} does not work with {dtypes} types")
+            hint = _numba_hint(*dtypes)
+            raise KeyError(f"{self.name} does not work with {dtypes} types{hint}")
         else:
             numba_func = self._numba_func
             sig = (dtype.numba_type, dtype2.numba_type)

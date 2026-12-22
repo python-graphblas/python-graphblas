@@ -6,8 +6,7 @@ import numpy as np
 from ... import agg, backend, binary, indexunary, monoid, semiring, unary
 from ...dtypes import BOOL, INT64, lookup_dtype
 from ...exceptions import UdfParseError
-from .. import _numba_missing, _supports_udfs
-from ..udt import _udt_needs_numba
+from .. import _numba_hint, _supports_udfs
 from ..utils import output_type
 
 
@@ -171,16 +170,11 @@ class Aggregator:
                 try:
                     typed_monoid = self._monoid[dtype]
                 except (KeyError, TypeError, UdfParseError):
-                    try:
-                        needs_numba = _udt_needs_numba(self._monoid, dtype)
-                    except KeyError:  # the monoid does not lift to it with Numba either
-                        needs_numba = False
-                    if needs_numba:
-                        raise KeyError(_numba_missing(f"{self!r} on {dtype}")) from None
+                    pass
                 else:
                     self.types[dtype] = typed_monoid.return_type
             if dtype not in self.types:
-                raise KeyError(f"{self.name} does not work with {dtype}")
+                raise KeyError(f"{self.name} does not work with {dtype}{_numba_hint(dtype)}")
         if dtype not in self._typed_ops:
             self._typed_ops[dtype] = TypedAggregator(self, dtype)
         return self._typed_ops[dtype]

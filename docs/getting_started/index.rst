@@ -35,9 +35,8 @@ numba supports, numba.
     <../user_guide/udf>`, for the few built-in operators that are UDFs (such as
     ``binary.floordiv``, which ``//`` uses, and ``binary.numpy.mod``, which ``%`` uses), and
     for computing on :doc:`user-defined types <../user_guide/udt>`. Without numba, these raise
-    an error that says to install it. Some ``ss`` methods run in Python without numba, many
-    times slower: ``compactify``, ``selectk``, ``scan``, ``export`` to ``"coor"`` or ``"cooc"``,
-    and ``import_coo`` with both ``sorted_rows`` and ``sorted_cols``.
+    an error that says to install it. Some ``ss`` methods, such as ``compactify``, work without
+    numba but can be many times slower.
   - `pandas <https://pandas.pydata.org/>`__: required for nicer ``__repr__``
   - `matplotlib <https://matplotlib.org>`__: required for basic plotting of graphs
   - `scipy <https://scipy.org/>`__: used in ``io`` module to read/write ``scipy.sparse`` format

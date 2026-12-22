@@ -19,9 +19,8 @@ from ...dtypes import (
     lookup_dtype,
 )
 from ...exceptions import UdfParseError, check_status_carg
-from .. import _has_numba, ffi, lib
+from .. import _has_numba, _numba_hint, ffi, lib
 from ..dtypes import _sample_values
-from ..udt import _udt_needs_numba_error
 from ..utils import output_type
 from .base import (
     _SS_OPERATORS,
@@ -280,9 +279,7 @@ class UnaryOp(OpBase):
                 _maybe_warn_jit_skipped(op._jit_c_info, self.name, dtype.name)
             return op
         if self._numba_func is None:
-            if (error := _udt_needs_numba_error(self, dtype)) is not None:
-                raise error
-            raise KeyError(f"{self.name} does not work with {dtype}")
+            raise KeyError(f"{self.name} does not work with {dtype}{_numba_hint(dtype)}")
 
         numba_func = self._numba_func
         sig = (dtype.numba_type,)

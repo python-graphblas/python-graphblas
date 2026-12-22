@@ -5,7 +5,7 @@ from types import BuiltinFunctionType, ModuleType
 from ... import _STANDARD_OPERATOR_NAMES, backend, op
 from ...dtypes import BOOL, UINT64, _supports_complex, lookup_dtype
 from ...exceptions import UdfParseError
-from .. import _has_numba, _numba_missing, _supports_udfs, ffi, lib
+from .. import _has_numba, _numba_hint, _numba_missing, _supports_udfs, ffi, lib
 from ..expr import InfixExprBase
 from ..utils import output_type
 
@@ -360,11 +360,7 @@ class OpBase:
                 if self._udt_types is None:
                     if self.is_positional:
                         return self._typed_ops[UINT64]
-                    from ..udt import _udt_needs_numba_error
-
-                    if (error := _udt_needs_numba_error(self, type_)) is not None:
-                        raise error
-                    raise KeyError(f"{self.name} does not work with {type_}")
+                    raise KeyError(f"{self.name} does not work with {type_}{_numba_hint(type_)}")
             else:
                 return self._typed_ops[type_]
         # This is a UDT or is able to operate on UDTs such as `first` and `any`
