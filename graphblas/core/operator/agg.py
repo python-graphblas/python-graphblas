@@ -480,49 +480,64 @@ agg.exists = Aggregator(
 
 
 def _logaddexp(agg, updater, expr, opts, *, in_composite, exp, log):
-    """Reduce as ``m + log(sum(exp(x - m)))``, with ``m`` the largest value of each group.
+    """Reduce as ``c + log(sum(exp(x - c)))``, with ``c`` the largest value.
 
-    ``scipy.special.logsumexp`` does the same. Without ``m``, ``exp(x)`` is infinite past
-    709 (1023 for ``exp2``) and 0 below -745 (-1074). ``m`` is 0 where the largest value is
-    not finite, and for complex values, which have no largest.
+    ``scipy.special.logsumexp`` does the same. Without ``c``, ``exp(x)`` is infinite past
+    709 (1023 for ``exp2``) and 0 below -745 (-1074). ``c`` is 0 if the largest value is not
+    finite, and for complex values, which have no largest.
+
+    Rows or columns share one ``c``, which is much faster than one ``c`` for each. If some lie
+    so far below others that their sums underflow, ``_logaddexp_by_group`` computes them all.
     """
     x = expr.args[0]
     dtype = agg.return_type
-    has_max = dtype.np_type.kind != "c"
-    if expr.cfunc_name == "GrB_Matrix_reduce_Aggregator":
-        # Matrix -> Vector
-        rowwise = expr.method_name == "reduce_rowwise"
-        if has_max:
-            m = getattr(x, expr.method_name)(monoid.max).new(dtype, **opts)
-            # A mask of the finite entries, complemented, would also write 0 into every empty
-            # group, and a hypersparse Matrix can have 2**60 of them.
-            not_finite = unary.lnot(unary.isfinite(m).new(**opts)).new(**opts)
-            m(mask=not_finite.V, **opts) << 0.0
-            D = _scaling_diag(expr, unary.ainv(m).new(**opts), opts)
-            x = semiring.any_plus(D @ x if rowwise else x @ D).new(dtype, **opts)
-        y = exp(x).new(dtype, **opts)
-        total = getattr(y, expr.method_name)(monoid.plus).new(**opts)
-        result = log(total).new(**opts)
-        updater << (binary.plus(result & m) if has_max else result)
+    reduce_name = expr.method_name
+    is_to_vector = expr.cfunc_name == "GrB_Matrix_reduce_Aggregator"
+    if is_to_vector and x._is_transposed:
+        x = x._matrix
+        is_rowwise = reduce_name == "reduce_rowwise"
+        reduce_name = "reduce_columnwise" if is_rowwise else "reduce_rowwise"
+    largest = None
+    if dtype.np_type.kind != "c":
+        reduce_all = x.reduce if x.ndim == 1 else x.reduce_scalar
+        largest = reduce_all(monoid.max).new(dtype, **opts).value
+    is_finite = largest is not None and np.isfinite(largest)
+    c = largest if is_finite else 0.0
+    y = x.apply(binary.minus[dtype], right=c).new(**opts)
+    y(**opts) << exp(y)
+    total = getattr(y, reduce_name)(monoid.plus).new(**opts)
+    if is_to_vector:
+        # A double loses precision below 1e-308, so sums of 1e-260 or more are accurate
+        if largest is None or is_finite and total.reduce(monoid.min).new(**opts).value >= 1e-260:
+            total(**opts) << log(total)
+            updater << binary.plus(total, c)
+        else:
+            updater << _logaddexp_by_group(expr, x, reduce_name, dtype, opts, exp=exp, log=log)
         return updater.parent if in_composite else None
-    # Vector or Matrix -> Scalar
-    m = 0.0
-    if has_max:
-        m = getattr(x, expr.method_name)(monoid.max).new(dtype, **opts).value
-        if m is None or not np.isfinite(m):
-            m = 0.0
-        x = x.apply(binary.minus, right=m).new(dtype, **opts)
-    y = exp(x).new(dtype, **opts)
     result = expr._new_vector(dtype, size=1)
-    total = getattr(y, expr.method_name)(monoid.plus).new(**opts)
     if not total.is_empty:
         result[0] = total
         result(**opts) << log(result)
-        result(**opts) << binary.plus(result, m)
+        result(**opts) << binary.plus(result, c)
     if in_composite:
         return result
     _store_element(updater, result[0], opts)
     return None
+
+
+def _logaddexp_by_group(expr, x, reduce_name, dtype, opts, *, exp, log):
+    """Reduce rows or columns of Matrix ``x`` as ``_logaddexp`` does, each with its own ``c``."""
+    c = getattr(x, reduce_name)(monoid.max).new(dtype, **opts)
+    # A mask of the finite entries, complemented, would also write 0 into every empty row or
+    # column, and a hypersparse Matrix can have 2**60 of them.
+    not_finite = unary.lnot(unary.isfinite(c).new(**opts)).new(**opts)
+    c(mask=not_finite.V, **opts) << 0.0
+    D = _scaling_diag(expr, unary.ainv(c).new(**opts), opts)
+    y = semiring.any_plus(D @ x if reduce_name == "reduce_rowwise" else x @ D).new(dtype, **opts)
+    y(**opts) << exp(y)
+    total = getattr(y, reduce_name)(monoid.plus).new(**opts)
+    total(**opts) << log(total)
+    return binary.plus(total & c).new(**opts)
 
 
 # Semiring and finalize

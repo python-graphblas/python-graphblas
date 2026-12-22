@@ -1945,6 +1945,24 @@ def test_reduce_agg_logaddexp_past_the_range_of_exp():
         assert B.dup(int).reduce_scalar(aggr).new().dtype == dtypes.FP64
 
 
+def test_reduce_agg_logaddexp_of_rows_far_from_zero():
+    """Rows and columns whose values are all near -5000 or 5000 reduce as numpy does.
+
+    The other tests have rows far apart from each other, which take another path.
+    """
+    x = np.array([[1.0, 2.0, -3.0], [0.0, -500.0, 4.0]])
+    for offset in [-5000, 0, 5000]:
+        for dtype in ["FP64", "INT32"]:
+            A = Matrix.from_dense(x + offset, dtype=dtype)
+            for aggr, func in [(agg.logaddexp, np.logaddexp), (agg.logaddexp2, np.logaddexp2)]:
+                for B, axis in [(A, 1), (A.T, 0)]:
+                    got = B.reduce_rowwise(aggr).new().to_dense()
+                    np.testing.assert_allclose(got, func.reduce(x + offset, axis=axis), rtol=1e-14)
+                    got = B.reduce_columnwise(aggr).new().to_dense()
+                    expected = func.reduce(x + offset, axis=1 - axis)
+                    np.testing.assert_allclose(got, expected, rtol=1e-14)
+
+
 def test_reduce_agg_logaddexp_past_the_range_of_exp_hypersparse():
     """Reducing a hypersparse Matrix with logaddexp leaves its empty rows empty.
 
@@ -1972,6 +1990,11 @@ def test_reduce_agg_logaddexp_complex():
         np.testing.assert_allclose(got, want, rtol=1e-14)
         got = A.reduce_rowwise(aggr).new().to_coo()[1]
         np.testing.assert_allclose(got, [want, log(base**3j)], rtol=1e-14)
+        # FC32 values are computed in FC64, the result type: exp(100) is infinite in FC32
+        B = Matrix.from_coo([0, 0], [0, 1], [100, 100], dtype="FC32")
+        want = 100 + log(2)
+        np.testing.assert_allclose(B.reduce_scalar(aggr).new().value, want, rtol=1e-14)
+        np.testing.assert_allclose(B.reduce_rowwise(aggr).new()[0].new().value, want, rtol=1e-14)
 
 
 def test_reduce_agg_logaddexp_in_a_composite():
