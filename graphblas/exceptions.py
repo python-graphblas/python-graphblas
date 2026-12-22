@@ -101,10 +101,7 @@ class GpuError(GraphblasException):
 
 
 class OutputIsReadonly(GraphblasException):
-    """SuiteSparse:GraphBLAS cannot write to an output whose data it does not own.
-
-    For example, a Matrix or Vector loaded with ``GxB_IS_READONLY``.
-    """
+    """SuiteSparse:GraphBLAS cannot write to an output whose data it does not own."""
 
 
 # Our errors
