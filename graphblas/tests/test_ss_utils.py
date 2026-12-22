@@ -798,6 +798,68 @@ def test_failed_secure_import_frees_once():
 
 
 @pytest.mark.parametrize("take_ownership", [False, True])
+@pytest.mark.parametrize("secure_import", [False, True])
+@pytest.mark.parametrize("is_iso", [False, True])
+@pytest.mark.parametrize("method", ["import", "pack", "import_any", "pack_any"])
+def test_import_empty_rows(method, is_iso, secure_import, take_ownership):
+    """Rows (or columns) without entries are left out of the list that SuiteSparse gets."""
+    values = [7] if is_iso else [1, 2, 3, 4]
+    expected = Matrix.from_coo(
+        [5, 5, 5, 9], [2, 0, 1, 1], np.broadcast_to(values, 4), nrows=32, ncols=3
+    )
+    row_sums = expected.reduce_rowwise().new()
+    for by_row, nvec in [(True, None), (True, 4), (False, None), (False, 4)]:
+        unused = [] if nvec is None else [0]  # what comes after ``nvec`` is not read
+        rows, cols, name = ("rows", "cols", "hypercsr") if by_row else ("cols", "rows", "hypercsc")
+        kwargs = {
+            rows: np.array([2, 5, 8, 9, *unused], np.uint64),
+            "indptr": np.array([0, 0, 3, 3, 4, *unused], np.uint64),
+            f"{cols[:-1]}_indices": np.array([2, 0, 1, 1], np.uint64),  # row 5 is not sorted
+            "values": np.array(values),
+            "is_iso": is_iso,
+            "nvec": nvec,
+            "take_ownership": take_ownership,
+            "secure_import": secure_import,
+        }
+        shape = {f"n{rows}": 32, f"n{cols}": 3}
+        if method.startswith("import"):
+            func = getattr(Matrix.ss, method if method == "import_any" else f"import_{name}")
+            A = func(**shape, **kwargs)
+        else:
+            A = Matrix(int, **shape)
+            getattr(A.ss, method if method == "pack_any" else f"pack_{name}")(**kwargs)
+        assert A.ss.is_iso == is_iso
+        B = A if by_row else A.T
+        assert expected.isequal(B)
+        assert B.reduce_rowwise().new().isequal(row_sums)
+        assert B.mxv(Vector.from_scalar(1, 3)).new().isequal(row_sums)
+        assert A.ss.export(name)[rows].tolist() == [5, 9]
+
+
+def test_import_without_empty_rows_does_not_copy():
+    rows, indptr = np.array([5, 9], np.uint64), np.array([0, 1, 2], np.uint64)
+    result = gb.core.ss.matrix._drop_empty_vectors(indptr, rows, None, None, secure_import=False)
+    assert result[0] is indptr
+    assert result[1] is rows
+    assert result[2:] == (2, 10)
+
+
+@pytest.mark.parametrize("rows", [[5, 32], [5, 5], [5, 2]])
+def test_secure_import_checks_empty_rows(rows):
+    """An index that is out of range, repeated or out of order raises, as in a row with entries."""
+    for name in ["row", "col"]:
+        with pytest.raises(gb.exceptions.InvalidObject):
+            getattr(Matrix.ss, f"import_hypercs{name[0]}")(
+                nrows=32,
+                ncols=32,
+                indptr=[0, 1, 1],
+                values=[3],
+                secure_import=True,
+                **{f"{name}s": rows, f"{'col' if name == 'row' else 'row'}_indices": [0]},
+            )
+
+
+@pytest.mark.parametrize("take_ownership", [False, True])
 def test_secure_import(take_ownership):
     # Valid data passes a secure import's or pack's check, in every format.
     sparse = Matrix.from_coo([0, 1, 1], [1, 0, 2], [1.0, 2.0, 3.0], nrows=2, ncols=3)

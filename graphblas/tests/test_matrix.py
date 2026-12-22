@@ -4521,6 +4521,48 @@ def test_to_from_edgelist(A):
         Matrix.from_edgelist([[0, 1, 10], [2, 3, 20]], values=0)
 
 
+@pytest.mark.parametrize(
+    "rows",
+    [
+        {2: {}, 5: {0: 9}, 7: {}},
+        {2: {0: 1, 2: 4}, 3: {}, 5: {}, 6: {1: 9}},
+        {0: {1: 3}, 31: {}},
+        {2: {}, 5: {}},
+    ],
+)
+def test_constructors_with_empty_rows(rows):
+    """A row (or column) that is given without entries is like one that is not given."""
+    row_ids = list(rows)
+    indptr = np.cumsum([0] + [len(row) for row in rows.values()])
+    col_ids = [j for row in rows.values() for j in row]
+    values = [val for row in rows.values() for val in row.values()]
+    i = np.repeat(row_ids, np.diff(indptr))
+    expected = Matrix.from_coo(i, col_ids, values, int, nrows=32, ncols=3)
+    full = Vector.from_scalar(1, 3)
+    for A in [
+        Matrix.from_dicts(rows, int, nrows=32, ncols=3),
+        Matrix.from_dcsr(row_ids, indptr, col_ids, values, int, nrows=32, ncols=3),
+        Matrix.from_dicts(rows, int, nrows=3, ncols=32, order="columnwise").T,
+        Matrix.from_dcsc(row_ids, indptr, col_ids, values, int, nrows=3, ncols=32).T,
+    ]:
+        assert expected.isequal(A, check_dtype=True)
+        assert A.reduce_rowwise(monoid.plus).new().isequal(expected.reduce_rowwise().new())
+        assert A.reduce_rowwise(monoid.max).new().isequal(expected.reduce_rowwise("max").new())
+        assert A.reduce_columnwise().new().isequal(expected.reduce_columnwise().new())
+        assert A.mxv(full).new().isequal(expected.mxv(full).new())
+        assert full.vxm(A.T).new().isequal(expected.mxv(full).new())
+    # The last row counts for the shape
+    assert Matrix.from_dicts(rows, int).nrows == row_ids[-1] + 1
+    assert Matrix.from_dicts(rows, int, order="columnwise").ncols == row_ids[-1] + 1
+
+
+def test_constructors_with_one_empty_row():
+    A = Matrix.from_dicts({0: {}}, int, nrows=1, ncols=3)
+    assert A.reduce_rowwise().new().nvals == 0
+    A = Matrix.from_dicts({0: {}}, int, nrows=3, ncols=1, order="columnwise")
+    assert A.reduce_columnwise().new().nvals == 0
+
+
 def test_from_scalar():
     A = Matrix.from_scalar(1, nrows=2, ncols=3)
     B = Matrix(int, nrows=2, ncols=3)
