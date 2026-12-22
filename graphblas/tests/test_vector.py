@@ -223,7 +223,7 @@ def test_update_with_a_python_number_equals_setitem(dtype, value, mask_kind, acc
             with gb.Recorder() as rec:
                 result(mask=mask, accum=accum, replace=replace) << value
                 expected(mask=mask, accum=accum, replace=replace)[...] = value
-            calls = list(rec)
+            calls = [c for c in rec if "_wait(" not in c]  # to finish deletions
             assert len(calls) == 2
             assert calls[0] == calls[1]
             assert result.isequal(expected, check_dtype=True) or np.isnan(value)
@@ -242,6 +242,15 @@ def test_update_with_a_python_number_errors():
     u = Vector(dtypes.UINT64, 2)
     u << 2**64 - 1  # beyond INT64
     assert u.get(0) == 2**64 - 1
+
+
+def test_fill_matrix_with_a_python_number_after_delete():
+    """An unfinished deletion does not make ``nvals`` too small after ``C << 1``."""
+    C = Matrix.from_coo([0, 1, 2], [0, 1, 2], 5, nrows=200, ncols=200)
+    del C[2, 2]
+    C << 1
+    assert C.nvals == 200 * 200
+    assert C.reduce_scalar().new() == 200 * 200
 
 
 def test_from_coo_default_values():
