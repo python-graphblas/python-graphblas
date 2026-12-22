@@ -3792,10 +3792,10 @@ def test_ss_compactify(A, do_iso):
     new_cols = [0, 1, 0, 1, 0, 0, 1, 0, 0, 0, 1, 2]
     orig_cols = [1, 3, 4, 6, 5, 0, 2, 5, 2, 2, 3, 4]
 
-    def check(A, expected, *args, stop=0, **kwargs):
+    def check(A, expected, *args, **kwargs):
         B = A.ss.compactify(*args, **kwargs)
         assert B.isequal(expected)
-        for n in reversed(range(stop, 4)):
+        for n in reversed(range(4)):
             expected = expected[:, :n].new()
             B = A.ss.compactify(*args, n, **kwargs)
             assert B.isequal(expected)
@@ -3803,11 +3803,11 @@ def test_ss_compactify(A, do_iso):
     def reverse(A):
         return A[:, ::-1].new().ss.compactify("first", A.ncols)
 
-    def check_reverse(A, expected, *args, stop=0, **kwargs):
+    def check_reverse(A, expected, *args, **kwargs):
         B = A.ss.compactify(*args, reverse=True, **kwargs)
         C = reverse(expected)
         assert B.isequal(C)
-        for n in reversed(range(stop, 4)):
+        for n in reversed(range(4)):
             C = reverse(expected[:, :n].new())
             B = A.ss.compactify(*args, n, reverse=True, **kwargs)
             assert B.isequal(C)
@@ -3856,10 +3856,12 @@ def test_ss_compactify(A, do_iso):
             nrows=A.nrows,
             ncols=3,
         )
-        check(A, expected, "smallest", asindex=True, stop=2)
-        check_reverse(A, expected, "smallest", asindex=True, stop=2)
-        check(A, reverse(expected), "largest", asindex=True, stop=2)
-        check_reverse(A, reverse(expected), "largest", asindex=True, stop=2)
+        check(A, expected, "smallest", asindex=True)
+        check_reverse(A, expected, "smallest", asindex=True)
+        expected = reverse(expected)
+        expected[3, [0, 1]] = [0, 2]  # the values of row 3 are tied
+        check(A, expected, "largest", asindex=True)
+        check_reverse(A, expected, "largest", asindex=True)
 
     def compare(A, expected, isequal=True, **kwargs):
         for _ in range(1000):
@@ -3947,6 +3949,43 @@ def test_ss_compactify_udt(kind):
         expected = [*indices, values if asindex else udt_values[values]]
         for a, b in zip(result.to_coo(), expected, strict=True):
             assert_array_equal(a, b)
+
+
+@pytest.mark.skipif("not suitesparse")
+def test_ss_compactify_ties():
+    """Tied values are taken by index, smaller first, whatever the type and storage."""
+    n = 100  # numpy and Numba sort short arrays with a stable sort
+    cols = np.arange(n)
+    numbers = cols * 7 % 3
+    record = np.zeros(n, np.dtype([("x", np.int64), ("y", np.float64)], align=True))
+    record["y"] = numbers
+    with_nan = np.where(numbers == 2, np.nan, numbers)
+    one = 1.0  # for an iso Matrix
+    for values, keys in [
+        (numbers, numbers),
+        (with_nan, numbers),
+        (record, numbers),
+        (np.ones(n), np.ones(n)),
+        (one, np.ones(n)),
+    ]:
+        A = Matrix.from_coo(
+            np.repeat([0, 1], n),
+            np.tile(cols, 2),
+            values if values is one else np.tile(values, 2),
+            dtype=values.dtype if values is record else None,
+        )
+        for how, k, reverse in itertools.product(
+            ["smallest", "largest"], [1, 50, n], [False, True]
+        ):
+            expected = np.lexsort([cols, keys if how == "smallest" else -keys])[:k]
+            if reverse:
+                expected = expected[::-1]
+            for order, B in [("rowwise", A), ("columnwise", A.T.new())]:
+                result = B.ss.compactify(how, k, order, reverse=reverse, asindex=True)
+                result = result.to_dense() if order == "rowwise" else result.to_dense().T
+                assert_array_equal(result, [expected, expected])
+            result = A[0, :].new().ss.compactify(how, k, reverse=reverse, asindex=True)
+            assert_array_equal(result.to_dense(), expected)
 
 
 def test_ndim(A):

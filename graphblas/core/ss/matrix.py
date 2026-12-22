@@ -4122,8 +4122,8 @@ class ss:
             How to compress the values:
             - first : take the values furthest to the left (or top)
             - last : take the values furthest to the right (or bottom)
-            - smallest : take the smallest values (if tied, may take any)
-            - largest : take the largest values (if tied, may take any)
+            - smallest : take the smallest values (if tied, those with the smallest index)
+            - largest : take the largest values (if tied, those with the smallest index)
             - random : take values randomly with equal probability and without replacement
               Chosen values may not be ordered randomly
         k : int, optional
@@ -4137,9 +4137,9 @@ class ss:
         reverse : bool, default False
             Reverse the values in each row (or column) when True
         asindex : bool, default False
-            Return the column (or row) index of the value when True.  If there are ties
-            for "smallest" and "largest", then any valid index may be returned.
-            The indices are UINT64.
+            Return the column (or row) index of the value when True.  For "smallest" and
+            "largest", tied values give their indices in ascending order (or in descending
+            order if ``reverse`` is True).  The indices are UINT64.
 
         **THIS API IS EXPERIMENTAL AND MAY CHANGE**
 
@@ -4173,9 +4173,7 @@ class ss:
             nval = N
         if info["is_iso"]:
             if how in {"smallest", "largest"} or how == "random" and not asindex:
-                # order of smallest/largest doesn't matter
                 how = "first"
-                reverse = False
             if not asindex:
                 how = "finished"
                 values_need_trimmed = False
@@ -4204,13 +4202,16 @@ class ss:
                 else:
                     reverse = not reverse
         elif how in {"smallest", "largest"}:
+            # Sort from smallest to largest. For "largest", this is reversed below, so sort
+            # ties by descending index.
             if dtype._is_udt:
                 # Numba cannot sort records or text, so sort in numpy by row, then by rank
-                ranks = np.argsort(np.argsort(values, kind="stable"))
+                step = -1 if how == "largest" else 1
+                ranks = np.argsort(np.argsort(values[::step], kind="stable"))[::step]
                 positions = np.lexsort([ranks, indptr_to_indices(orig_indptr)])
                 values = (info[indices_name] if asindex else values)[positions]
             elif asindex:
-                values = argsort_values(orig_indptr, info[indices_name], values)
+                values = argsort_values(orig_indptr, info[indices_name], values, how == "largest")
             else:
                 values = sort_values(orig_indptr, values)
             if how == "largest":
@@ -4420,12 +4421,15 @@ class ss:
 
 
 @njit(parallel=True)
-def argsort_values(indptr, indices, values):  # pragma: no cover (numba)
+def argsort_values(indptr, indices, values, reverse_ties):  # pragma: no cover (numba)
     rv = np.empty(indptr[-1], dtype=np.uint64)
     for i in prange(indptr.size - 1):
-        rv[indptr[i] : indptr[i + 1]] = indices[
-            np.int64(indptr[i]) + np.argsort(values[indptr[i] : indptr[i + 1]])
-        ]
+        row = values[indptr[i] : indptr[i + 1]]
+        if reverse_ties:
+            order = row.size - 1 - np.argsort(row[::-1], kind="mergesort")
+        else:
+            order = np.argsort(row, kind="mergesort")
+        rv[indptr[i] : indptr[i + 1]] = indices[np.int64(indptr[i]) + order]
     return rv
 
 
