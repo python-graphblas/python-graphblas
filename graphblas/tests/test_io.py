@@ -516,6 +516,43 @@ def test_matrix_market_bad_engine():
 
 
 @pytest.mark.skipif("not ss")
+def test_mmwrite_mmread_round_trip():
+    """Every stored value is written, whatever the format and symmetry of the Matrix."""
+    S = Matrix.from_coo([0, 1], [2, 0], [1.5, -2.0], nrows=2, ncols=3)
+    F = Matrix.from_dense(np.arange(6).reshape(2, 3))
+    iso = Matrix.from_scalar(1.5, 2, 3)
+    matrices = [S, F, iso, S.T, F.T, iso.T]
+    matrices += [Matrix.from_scalar(1.5, 0, 3), Matrix.from_scalar(1.5, 3, 0)]
+    matrices += [
+        # With each missing value read as 0, the first two look symmetric and skew-symmetric
+        Matrix.from_coo([0, 1], [0, 3], [-1, 0], nrows=4, ncols=4),
+        Matrix.from_coo([0, 0, 1], [0, 1, 0], [0, 3, -3]),
+        Matrix.from_coo([0, 1], [1, 0], [True, True]),
+    ]
+    for A in matrices:
+        f = BytesIO()
+        gb.io.mmwrite(f, A, engine="scipy")
+        f.seek(0)
+        # A bool is written as an integer
+        assert gb.io.mmread(f, engine="scipy").isequal(A, check_dtype=A.dtype != bool)
+
+
+@pytest.mark.skipif("not ss")
+def test_mmwrite_symmetry():
+    A = Matrix.from_coo([0, 1, 1], [1, 0, 1], [3, 3, 4])
+    for kwargs, symmetry in [
+        ({}, "general"),
+        ({"symmetry": "symmetric"}, "symmetric"),
+        ({"symmetry": None}, "symmetric"),  # scipy chooses
+    ]:
+        f = BytesIO()
+        gb.io.mmwrite(f, A, engine="scipy", **kwargs)
+        assert f.getvalue().splitlines()[0].decode().endswith(f" integer {symmetry}")
+        f.seek(0)
+        assert gb.io.mmread(f, engine="scipy").isequal(A)
+
+
+@pytest.mark.skipif("not ss")
 @pytest.mark.skipif("fmm is not None")
 def test_matrix_market_fmm_engine_unavailable():
     # Naming the deprecated engine warns before anything else, so the caller hears
@@ -741,63 +778,3 @@ def test_from_pydata_sparse_gcxs_duplicates(axis, dtype):
     assert A.nvals == 3
     np.testing.assert_array_equal(A.to_dense(fill_value=0), s.todense())
     np.testing.assert_array_equal(s.indices, indices)
-
-
-@pytest.mark.skipif("not ss")
-@pytest.mark.parametrize(
-    ("rows", "cols", "values", "dtype", "symmetry"),
-    [
-        # an off-diagonal stored 0 whose mirror is missing: values alone look symmetric
-        ([0, 1], [0, 3], [-1, 0], "INT64", "general"),
-        ([0, 1, 1, 3], [1, 0, 3, 1], [0, 0, 7, 7], "INT64", "symmetric"),
-        ([0, 1], [1, 0], [True, True], "BOOL", "symmetric"),
-        ([0, 1], [1, 0], [3, -3], "INT64", "skew-symmetric"),
-        # skew-symmetric values with a stored 0 on the diagonal, which that format leaves out
-        ([0, 0, 1], [0, 1, 0], [0, 3, -3], "INT64", "general"),
-        ([0, 1, 2], [1, 0, 2], [2.5, 2.5, -1.0], "FP64", "symmetric"),
-        pytest.param(
-            [0, 1],
-            [1, 0],
-            [1 + 2j, 1 - 2j],
-            "FC64",
-            "hermitian",
-            marks=pytest.mark.skipif("not dtypes._supports_complex"),
-        ),
-    ],
-)
-def test_mmwrite_symmetry_keeps_every_entry(rows, cols, values, dtype, symmetry):
-    # mmwrite chooses the symmetry from the stored entries, so a stored 0 is not lost
-    A = Matrix.from_coo(rows, cols, values, dtype, nrows=4, ncols=4)
-    mm = BytesIO()
-    gb.io.mmwrite(mm, A)
-    assert mm.getvalue().decode().splitlines()[0].split()[-1] == symmetry
-    mm.seek(0)
-    assert gb.io.mmread(mm).isequal(A)
-
-
-@pytest.mark.skipif("not ss")
-def test_mmwrite_symmetry_given():
-    # A symmetry the caller passes is used as it is
-    A = Matrix.from_coo([0, 1], [1, 0], [3, 3], nrows=2, ncols=2)
-    mm = BytesIO()
-    gb.io.mmwrite(mm, A, symmetry="general")
-    assert mm.getvalue().decode().splitlines()[0].split()[-1] == "general"
-    mm.seek(0)
-    assert gb.io.mmread(mm).isequal(A)
-
-
-@pytest.mark.skipif("not ss")
-def test_mmwrite_symmetry_skips_non_square(monkeypatch):
-    # A non-square Matrix is written "general" without comparing it with its transpose
-    A = Matrix.from_coo([0, 1], [2, 0], [0, 4], nrows=2, ncols=3)
-
-    def isequal(*args, **kwargs):  # pragma: no cover (must not be called)
-        raise AssertionError("isequal called")
-
-    monkeypatch.setattr(Matrix, "isequal", isequal)
-    mm = BytesIO()
-    gb.io.mmwrite(mm, A)
-    assert mm.getvalue().decode().splitlines()[0].split()[-1] == "general"
-    monkeypatch.undo()
-    mm.seek(0)
-    assert gb.io.mmread(mm).isequal(A)
