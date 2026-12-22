@@ -27,7 +27,7 @@ def _pack_securely(import_, obj, format, opts, **kwargs):
     """Pack ``kwargs`` (data in ``format``, for ``import_``) into ``obj`` with a secure check.
 
     A secure pack whose check fails frees ``obj``'s GraphBLAS object itself
-    (SuiteSparse:GraphBLAS 10.5.2 and earlier), and the Python object keeps the
+    (SuiteSparse:GraphBLAS 10.5.3 and earlier), and the Python object keeps the
     freed handle. A secure import that fails frees only the new object it made.
     So the data is imported securely into a new object, and its content moves
     into ``obj`` with an unpack and a fast pack, which take its arrays as they
