@@ -3,11 +3,14 @@
 ``BaseType._update`` calls ``avoid_bugs`` just before the GraphBLAS call that updates an object.
 Each bug has one function here, and a test in ``test_suitesparse_bugs.py`` that fails without it.
 Both backends need them, since both use SuiteSparse:GraphBLAS, but the vanilla backend does not
-have the semirings of ``_avoid_dot_product``. 9.3.1 through 10.5.3 have all of these bugs.
+have the semirings of ``_avoid_dot_product``. 9.3.1 has all of these bugs, and 10.5.3 has all but
+the first.
 
 =====================  =======================================================  ========
 Function               What goes wrong without it                               Fixed in
 =====================  =======================================================  ========
+_accum_in_two_steps    ``w(m.S, accum) << v`` crashes if v has every entry and  10.0.5
+                       w and m are sparse
 _clear_iso_output      ``w[:] = 0; w << u + v`` gives wrong values or crashes   10.6.0
 _without_full_mask     ``C(M.S, accum) << A`` crashes if M has every entry      10.6.0
 _is_empty_sum          ``A.reduce_rowwise()`` has entries if A has 0 columns;   10.6.0
@@ -37,6 +40,7 @@ from .descriptor import lookup as descriptor_lookup
 from .expr import _ALL_INDICES
 from .ss import version_major, version_minor
 
+_IS_BEFORE_10_1 = (version_major, version_minor) < (10, 1)
 _IS_BEFORE_10_6 = (version_major, version_minor) < (10, 6)
 _SUMS = {"inner", "mxm", "mxv", "reduce_columnwise", "reduce_rowwise", "vxm"}
 _EWISE = {"ewise_add", "ewise_mult", "ewise_union"}
@@ -59,6 +63,9 @@ def avoid_bugs(output, expr, mask, accum, replace, opts):
             return None, None, None
         if mask is not None and accum is not None:
             mask = _without_full_mask(mask)
+            if _IS_BEFORE_10_1 and _may_accum_full(output, expr, mask, replace):
+                _accum_in_two_steps(output, expr, mask, accum, opts)
+                return None, None, None
         elif mask is accum is None and method in _EWISE and not output._is_scalar:
             _clear_iso_output(output, expr, opts)
     if method in _SUMS:
@@ -130,6 +137,27 @@ def _without_full_mask(mask):
 
 def _is_full(x):
     return x._nvals == math.prod(x.shape)
+
+
+def _may_accum_full(output, expr, mask, replace):
+    """Whether the update may accumulate a full object under a mask that is not complemented.
+
+    ``C(M, accum) << A`` reads through a null pointer when A stores a value at every position and
+    C is sparse. The result of an expression, such as A.T, can also be full, which is not known
+    here. But SuiteSparse:GraphBLAS uses the method with the bug for a result only if the output
+    has at least as many entries. For a full result, that is an output with every entry.
+    """
+    if mask is None or mask.complement or replace:
+        return False
+    value = expr.args[0] if expr.method_name == "__setitem__" else None
+    return getattr(value, "ndim", 0) > 0 and _is_full(value) or _is_full(output)
+
+
+def _accum_in_two_steps(output, expr, mask, accum, opts):
+    """Perform ``output(mask, accum) << expr``: apply the mask first, and then accumulate."""
+    masked = type(output)(expr.dtype, *output.shape)
+    masked._update(expr, mask, None, False, opts=opts)
+    output._update(masked, None, accum, False, opts=opts)
 
 
 def _sort_indices(args):

@@ -120,6 +120,50 @@ def test_full_mask_with_accum(kind, dtype, all_true, replace):
     assert D.isequal(C)
 
 
+@pytest.mark.parametrize("kind", ["S", "V"])
+@pytest.mark.parametrize("full_output", [False, True])
+def test_full_input_with_mask_and_accum(kind, full_output):
+    """``C(mask, accum) << A`` is right when A stores a value at every position.
+
+    Without the workaround, this test crashes the process in SuiteSparse:GraphBLAS 9.3.1.
+    """
+    n = 100  # It segfaults if a row of A has more than 32 times the entries of the mask's
+    X = np.arange(n * n).reshape(n, n)
+    in_mask = np.zeros((n, n), bool)
+    in_mask[[0, 0, 2], [1, 5, 3]] = True
+    in_row = in_mask & (np.arange(n) == 0)[:, None]
+    rows, cols = np.nonzero(np.ones((n, n), bool) if full_output else np.eye(n, k=1, dtype=bool))
+    A = Matrix.from_dense(X)
+    M = Matrix.from_coo(*np.nonzero(in_mask), 1, nrows=n, ncols=n)
+    C = Matrix.from_coo(rows, cols, 1000, nrows=n, ncols=n)
+    M, m = getattr(M, kind), getattr(M[0, :].new(), kind)
+    a = A[0, :].new()
+    index = list(range(1, n))
+    for update, selected, values in [
+        (lambda D: D(M, binary.plus).update(A), in_mask, X),
+        (lambda D: D(M, binary.plus).update(A.T), in_mask, X.T),
+        (lambda D: D(M, binary.plus).update(A[:, :]), in_mask, X),
+        (lambda D: D[:, :](M, binary.plus).update(A), in_mask, X),
+        (lambda D: D(M, binary.plus)[0, index].update(a[index].new()), in_row, X),
+        (lambda D: D(m, binary.plus)[0, :].update(a), in_row, X),
+        (lambda D: D[0, :](m, binary.plus).update(a), in_row, X),
+    ]:
+        D = C.dup()
+        update(D)
+        assert_array_equal(D.to_dense(fill_value=0), C.to_dense(fill_value=0) + selected * values)
+        assert D.nvals == np.count_nonzero(selected | (C.to_dense(fill_value=0) != 0))
+    c = C[0, :].new()
+    expected = c.to_dense(fill_value=0) + in_mask[0] * X[0]
+    for update in [
+        lambda d: d(m, binary.plus).update(a),
+        lambda d: d[:](m, binary.plus).update(a),
+        lambda d: d(m, binary.plus)[index].update(a[index].new()),
+    ]:
+        d = c.dup()
+        update(d)
+        assert_array_equal(d.to_dense(fill_value=0), expected)
+
+
 def test_full_udt_mask_with_accum():
     udt = dtypes.register_anonymous(np.dtype([("full_mask", np.int32)]))
     M = Matrix.from_dense(np.ones((1, 3), udt.np_type), dtype=udt)
