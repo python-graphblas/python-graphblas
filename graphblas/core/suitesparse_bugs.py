@@ -39,6 +39,7 @@ from .ss import version_major, version_minor
 
 _IS_BEFORE_10_6 = (version_major, version_minor) < (10, 6)
 _SUMS = {"inner", "mxm", "mxv", "reduce_columnwise", "reduce_rowwise", "vxm"}
+_EWISE = {"ewise_add", "ewise_mult", "ewise_union"}
 
 
 def avoid_bugs(output, expr, mask, accum, replace, opts):
@@ -48,39 +49,36 @@ def avoid_bugs(output, expr, mask, accum, replace, opts):
     as ``expr.args``. ``args`` is None if the update is already done.
     """
     args = expr.args
+    method = expr.method_name
     if _IS_BEFORE_10_6:
-        if _is_empty_sum(expr):
+        if method in _SUMS and 0 in args[0].shape:
+            # There is nothing to combine, so the result has no entries. SuiteSparse:GraphBLAS
+            # returns entries if the operands are iso, and raises DimensionMismatch for some
+            # accumulates into a dense output.
             output._update(expr.construct_output(), mask, accum, replace, opts=opts)
             return None, None, None
         if mask is not None and accum is not None:
             mask = _without_full_mask(mask)
-        elif mask is accum is None and "_eWise" in expr.cfunc_name and not output._is_scalar:
+        elif mask is accum is None and method in _EWISE and not output._is_scalar:
             _clear_iso_output(output, expr, opts)
-    if expr.method_name in {"apply", "transpose"} and not (mask is accum is None):
-        _sort_indices(args)
-    elif (
-        replace
-        and accum is None
-        and expr.method_name == "ewise_mult"
-        and (mask.parent is output or any(arg is output for arg in args))
-        and _is_hypersparse(output)
-    ):
-        args, mask = _copy_output(output, args, mask)
-    elif (
-        mask is not None
-        and accum is not None
-        and expr.method_name == "ewise_mult"
-        and output.ndim == 2
-    ):
-        mask = _turn_mask(output, mask)
-    elif accum is None and _fills_output(output, expr, mask):
+    if method in _SUMS:
+        if expr.op._returns_output_index and any(_is_hypersparse(arg) for arg in args):
+            opts = _avoid_dot_product(opts)
+    elif method in {"apply", "transpose"}:
+        if not (mask is accum is None):
+            _sort_indices(args)
+    elif method == "ewise_mult":
+        if accum is None:
+            if (
+                replace
+                and (mask.parent is output or any(arg is output for arg in args))
+                and _is_hypersparse(output)
+            ):
+                args, mask = _copy_output(output, args, mask)
+        elif mask is not None and output.ndim == 2:
+            mask = _turn_mask(output, mask)
+    elif method == "__setitem__" and accum is None and _fills_output(output, expr, mask):
         output.wait()
-    elif (
-        expr.op is not None
-        and expr.op._returns_output_index
-        and any(_is_hypersparse(arg) for arg in args)
-    ):
-        opts = _avoid_dot_product(opts)
     return args, mask, opts
 
 
@@ -134,16 +132,6 @@ def _is_full(x):
     return x._nvals == math.prod(x.shape)
 
 
-def _is_empty_sum(expr):
-    """Whether ``expr`` is a product or reduction of an operand with a dimension of size 0.
-
-    There is nothing to combine, so the result has no entries. SuiteSparse:GraphBLAS returns
-    entries if the operands are iso, and raises DimensionMismatch for some accumulates into a
-    dense output.
-    """
-    return expr.method_name in _SUMS and 0 in expr.args[0].shape
-
-
 def _sort_indices(args):
     """Sort the indices of the inputs of a masked or accumulated apply or transpose.
 
@@ -194,8 +182,7 @@ def _fills_output(output, expr, mask):
     A complemented value mask may select every element: it does if all its values are false.
     """
     return (
-        expr.method_name == "__setitem__"
-        and "assign_" in expr.cfunc_name  # as in GxB_Vector_subassign_INT64, for a scalar
+        "assign_" in expr.cfunc_name  # as in GxB_Vector_subassign_INT64, for a scalar
         and (mask is None or mask.complement and mask.value)
         and all(
             # A slice does not have the bug. Its count is GxB_BACKWARDS or more
