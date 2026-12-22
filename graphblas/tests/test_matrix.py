@@ -4516,11 +4516,13 @@ def test_ss_compressed_constructors_check_indices(values):
 
 
 @pytest.mark.parametrize("values", [np.arange(5.0), 1.0])
-@pytest.mark.parametrize("func", [Matrix.from_csr, Matrix.from_csc])
-def test_from_csr_finds_repeats_in_unsorted_rows(func, values):
+@pytest.mark.parametrize("fmt", ["csr", "csc", "dcsr", "dcsc"])
+def test_compressed_constructors_find_repeats_in_unsorted_rows(fmt, values):
+    func = getattr(Matrix, f"from_{fmt}")
+    args = ([0, 1, 2],) if fmt.startswith("d") else ()
     with pytest.raises(ValueError, match="Duplicate indices found"):
-        func([0, 1, 1, 5], [2, 3, 1, 0, 1], values)
-    A = func([0, 1, 1, 5], [2, 3, 1, 0, 2], values)
+        func(*args, [0, 1, 1, 5], [2, 3, 1, 0, 1], values)
+    A = func(*args, [0, 1, 1, 5], [2, 3, 1, 0, 2], values)
     assert A.nvals == 5
 
 

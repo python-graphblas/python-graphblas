@@ -146,8 +146,8 @@ def _check_repeats(A, indptr, indices):
             # Sort by row and index, as one integer: much faster than ``np.lexsort``
             rows = np.cumsum(starts_row[:-1], dtype=np.uint64)
             if int(rows[-1]) * int(indices.max()) >= 2**62:
-                indices = np.unique(indices, return_inverse=True)[1]
-            keys = rows * (indices.max() + np.uint64(1)) + indices.astype(np.uint64)
+                indices = np.unique(indices, return_inverse=True)[1].astype(np.uint64)
+            keys = rows * (indices.max() + np.uint64(1)) + indices
             keys.sort()
             repeats = (keys[1:] == keys[:-1]).any()
         if repeats:
@@ -1475,7 +1475,10 @@ class Matrix(BaseType):
                 nrows = int(np.max(compressed_rows)) + 1
             if ncols is None and rows.size == 0:
                 ncols = 0
-        return cls.from_coo(rows, col_indices, values, dtype, nrows=nrows, ncols=ncols, name=name)
+        rv = cls.from_coo(rows, col_indices, values, dtype, nrows=nrows, ncols=ncols, name=name)
+        if rv._nvals < rows.size:  # from_coo keeps a repeat once if ``values`` is a scalar
+            raise ValueError("Duplicate indices found within a row or column")
+        return rv
 
     @classmethod
     def from_dcsc(
@@ -1567,7 +1570,10 @@ class Matrix(BaseType):
                 ncols = int(np.max(compressed_cols)) + 1
             if nrows is None and cols.size == 0:
                 nrows = 0
-        return cls.from_coo(row_indices, cols, values, dtype, nrows=nrows, ncols=ncols, name=name)
+        rv = cls.from_coo(row_indices, cols, values, dtype, nrows=nrows, ncols=ncols, name=name)
+        if rv._nvals < cols.size:  # from_coo keeps a repeat once if ``values`` is a scalar
+            raise ValueError("Duplicate indices found within a row or column")
+        return rv
 
     @classmethod
     def from_scalar(cls, value, nrows, ncols, dtype=None, *, name=None, **opts):
