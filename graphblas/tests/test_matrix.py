@@ -5100,14 +5100,18 @@ def test_ss_import_coo_with_empty_rows_and_columns():
 def test_ss_export_coo_of_an_iso_udt():
     arr = dtypes.register_anonymous(np.dtype((np.int64, (4,))), "_IsoCooArr")
     rec = dtypes.register_anonymous(np.dtype([("a", np.int64), ("b", np.float64)]), "_IsoCooRec")
+    text = np.array([b"abc"], dtypes.register_anonymous(np.dtype("S5"), "_IsoCooText").np_type)
     A = Matrix.ss.import_fullr(values=[[1, 2, 3, 4]], nrows=2, ncols=3, dtype=arr, is_iso=True)
     R = Matrix.ss.import_fullr(
         values=np.array([(1, 2.5)], rec.np_type), nrows=2, ncols=3, is_iso=True
     )
+    S = Matrix.ss.import_fullr(values=text, nrows=2, ncols=3, is_iso=True)
     F = Matrix.ss.import_fullr(values=[2.5], nrows=2, ncols=3, is_iso=True)
-    for M, value in [(A, [[1, 2, 3, 4]]), (R, [(1, 2.5)]), (F, [2.5])]:
+    E = R[:0, :].new()  # with no entries, the one value is zeros
+    cases = [(A, [[1, 2, 3, 4]]), (R, [(1, 2.5)]), (S, [b"abc"]), (F, [2.5]), (E, [(0, 0.0)])]
+    for (M, value), method, sort in itertools.product(cases, ["export", "unpack"], [False, True]):
         assert M.ss.is_iso
-        info = M.ss.export("coo")
+        info = getattr(M.dup().ss, method)("coo", sort=sort)
         assert info["is_iso"]
         assert info["values"].tolist() == value
         B = Matrix.ss.import_any(**info)

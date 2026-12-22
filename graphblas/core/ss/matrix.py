@@ -869,7 +869,10 @@ class ss:
                         [rows, columns, None, _Pointer(scalar), parent],
                     )
                     values = np.zeros(1, dtype)
-                    if nvals:
+                    if not parent.dtype._is_udt:
+                        # Not an element, which GraphBLAS may sort the whole Matrix to extract
+                        values[0] = parent.reduce_scalar(monoid.any, allow_empty=False).new().value
+                    elif nvals:
                         # Not a reduce, which needs Numba for a UDT
                         values[0] = parent[rows.array[0], columns.array[0]].new().value
                     rv = {
