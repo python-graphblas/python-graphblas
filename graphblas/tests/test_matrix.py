@@ -5558,6 +5558,10 @@ def test_ewise_into_iso_output():
         with pytest.raises(DimensionMismatch):
             c << a.ewise_add(b)
         assert c.isequal(cls.from_scalar(7.0, *c.shape))
+        c = cls.from_scalar(7.0, *shape)
+        with pytest.raises(EmptyObject):
+            c << a.ewise_union(b, binary.minus, Scalar(float), 0)
+        assert c.isequal(cls.from_scalar(7.0, *shape))
     A = Matrix.from_dense(x.reshape(2, 2))
     C = Matrix.from_scalar(7.0, 2, 2)
     C << A.T.ewise_mult(A, binary.minus)

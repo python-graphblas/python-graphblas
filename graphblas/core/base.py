@@ -38,8 +38,8 @@ def _clear_iso_output(output, expr):
     first result. A cleared C gets new arrays.
 
     An output that is also an input must keep its values, and needs no clearing, since
-    GraphBLAS does not do this for an iso input. An output of the wrong shape keeps its
-    values too, since the call will raise.
+    GraphBLAS does not do this for an iso input. The output keeps its values too
+    if its shape is wrong or a default of an eWiseUnion is empty, since the call will raise.
 
     SuiteSparse:GraphBLAS 9.3.1 through 10.5.3 need this. ``GB_ewise_fulln.c`` is fixed on
     its dev2 branch, for 10.6.0. Remove this function once that is the oldest supported
@@ -50,7 +50,11 @@ def _clear_iso_output(output, expr):
     is_iso = ffi.new("bool*")
     handle = output.gb_obj[0]
     get_iso(is_iso, handle)  # if this fails, so will the call, which reports it
-    if is_iso[0] and output.shape == expr.shape and all(x._carg != handle for x in expr.args):
+    if (
+        is_iso[0]
+        and output.shape == expr.shape
+        and all(x._carg != handle and not (x.ndim == 0 and x._is_empty) for x in expr.args)
+    ):
         output.clear()
 
 
