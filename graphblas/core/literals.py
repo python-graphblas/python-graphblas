@@ -129,7 +129,10 @@ def _own_scalar_type_for_user_op(dtype, value, op, left):
     if (
         not getattr(op, "_is_udt", False)
         or isinstance(op, (TypedOpBase, Monoid))
-        or not isinstance(value, (bool, int, float, complex, np.number, np.bool_))
+        # lookup_dtype does not take a subclass, such as an IntEnum
+        or not (
+            type(value) in {bool, int, float, complex} or isinstance(value, (np.number, np.bool_))
+        )
         # lookup_dtype types any int as INT64, which this one overflows
         or (type(value) is int and not -(2**63) <= value < 2**63)
         or (own := lookup_dtype(type(value), value))._is_udt

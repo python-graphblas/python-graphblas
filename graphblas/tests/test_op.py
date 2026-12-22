@@ -1,3 +1,4 @@
+import enum
 import itertools
 import os
 import pickle
@@ -3203,6 +3204,25 @@ def test_udt_user_op_takes_a_number_as_itself_when_it_cannot_take_an_element():
     assert w.select(same, 1).new().to_coo()[0].tolist() == [1]
     with pytest.raises(ValueError, match="does not fit _OwnNumI3"):
         w.apply(add, 0.5)
+
+
+@pytest.mark.skipif("not supports_udfs")
+def test_udt_user_op_takes_a_subclass_of_a_number():
+    class Level(enum.IntEnum):
+        HIGH = 3
+
+    class Length(float):
+        pass
+
+    udt = dtypes.register_anonymous(np.dtype((np.float64, (3,))))
+    v = Vector(udt, size=1)
+    v[0] = [1, 2, 3]
+    add = BinaryOp.register_anonymous(lambda x, y: x + y, is_udt=True)
+    for number in [Level.HIGH, Length(3)]:
+        for expr in [v.apply(add, right=number), v.apply(add, left=number)]:
+            result = expr.new()
+            assert result.dtype == udt
+            assert result[0].new().value.tolist() == [4, 5, 6]
 
 
 @pytest.mark.skipif("not supports_udfs")
