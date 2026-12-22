@@ -6,7 +6,7 @@ from suitesparse_graphblas.utils import claim_buffer, claim_buffer_2d
 import graphblas as gb
 
 from ... import binary, monoid
-from ...dtypes import _INDEX, BOOL, INT64, UINT64, lookup_dtype
+from ...dtypes import _INDEX, BOOL, INT64, UINT64, _ml_dtypes_np_type, lookup_dtype
 from ...exceptions import (
     IndexOutOfBound,
     InvalidValue,
@@ -16,7 +16,6 @@ from ...exceptions import (
 )
 from .. import NULL, _has_numba, ffi, lib
 from ..base import call
-from ..dtypes import _ml_dtypes_np_type
 from ..operator import get_typed_op
 from ..utils import (
     _CArray,

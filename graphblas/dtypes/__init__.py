@@ -12,6 +12,8 @@ from ..core.dtypes import (
     UINT32,
     UINT64,
     DataType,
+    _ml_dtypes_np_type,
+    _ml_dtypes_storage_type,
     _supports_complex,
     lookup_dtype,
     register_anonymous,

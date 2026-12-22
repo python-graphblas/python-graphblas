@@ -1,7 +1,7 @@
-from ..core.dtypes import _ml_dtypes_storage_type
 from ..core.matrix import Matrix
 from ..core.utils import output_type
 from ..core.vector import Vector
+from ..dtypes import _ml_dtypes_storage_type
 from ..exceptions import GraphblasException
 from ._scipy import from_scipy_sparse, to_scipy_sparse
 

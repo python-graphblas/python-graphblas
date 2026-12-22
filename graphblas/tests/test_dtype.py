@@ -18,12 +18,12 @@ from graphblas.core.operator.udt_codegen import _has_jit_set
 from graphblas.core.utils import values_to_numpy_buffer
 from graphblas.dtypes import lookup_dtype
 
+suitesparse = gb.backend == "suitesparse"
+
 try:
     import ml_dtypes
 except ImportError:  # optional
     ml_dtypes = None
-
-suitesparse = gb.backend == "suitesparse"
 
 all_dtypes = [
     dtypes.BOOL,

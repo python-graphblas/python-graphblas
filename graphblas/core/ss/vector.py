@@ -6,11 +6,10 @@ from suitesparse_graphblas.utils import claim_buffer
 import graphblas as gb
 
 from ... import binary, monoid
-from ...dtypes import _INDEX, INT64, UINT64, lookup_dtype
+from ...dtypes import _INDEX, INT64, UINT64, _ml_dtypes_np_type, lookup_dtype
 from ...exceptions import InvalidValue, _error_code_lookup, check_status, check_status_carg
 from .. import NULL, ffi, lib
 from ..base import call
-from ..dtypes import _ml_dtypes_np_type
 from ..operator import get_typed_op
 from ..utils import (
     _CArray,
