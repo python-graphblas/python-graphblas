@@ -16,9 +16,11 @@ _sort_indices          ``C(M.S) << A.apply(op)`` changes A, or ``A(M.S) <<``    
                        is wrong, if A is a new product such as ``B @ B``
 _copy_output           ``C(M.S, replace=True) << C.ewise_mult(B)`` corrupts C   not yet
                        if few of its rows have entries
+_turn_mask             ``C(M.S, accum) << A.ewise_mult(B)`` is wrong or        not yet
+                       crashes if M is stored by column and C by row
 _avoid_dot_product     ``semiring.ss.min_firsti`` and others that return an     not yet
                        index are wrong if few rows of an operand have entries
-_fills_matrix          ``del C[2, 2]; C[...] = 1`` leaves out an entry         not yet
+_fills_output          ``del w[0]; w[:] = 1`` leaves out an entry              not yet
 =====================  =======================================================  ========
 
 A workaround is skipped in versions that have the fix. Once we support only those, remove it and
@@ -60,11 +62,18 @@ def avoid_bugs(output, expr, mask, accum, replace, opts):
         replace
         and accum is None
         and expr.method_name == "ewise_mult"
-        and output.ndim == 2
         and (mask.parent is output or any(arg is output for arg in args))
+        and _is_hypersparse(output)
     ):
         args, mask = _copy_output(output, args, mask)
-    elif mask is accum is None and _fills_matrix(expr):
+    elif (
+        mask is not None
+        and accum is not None
+        and expr.method_name == "ewise_mult"
+        and output.ndim == 2
+    ):
+        mask = _turn_mask(output, mask)
+    elif accum is None and _fills_output(output, expr, mask):
         output.wait()
     elif (
         expr.op is not None
@@ -160,17 +169,41 @@ def _copy_output(output, args, mask):
     return args, mask
 
 
-def _fills_matrix(expr):
-    """Whether ``expr`` assigns a scalar to every element of a Matrix.
+def _turn_mask(output, mask):
+    """Return ``mask`` stored by row if ``output`` is, or by column if ``output`` is.
+
+    For ``C(M, accum) << A.ewise_mult(B)``, SuiteSparse:GraphBLAS makes such a copy of M itself.
+    The product may take over the copy's list of non-empty rows, and GraphBLAS then frees the
+    product before it applies the mask.
+    """
+    orientation = _get_option(output, ss_lib.GxB_FORMAT)
+    if _get_option(mask.parent, ss_lib.GxB_FORMAT) == orientation:
+        return mask
+    copy = mask.parent.dup()
+    ss_lib.GxB_Matrix_Option_set_INT32(copy.gb_obj[0], ss_lib.GxB_FORMAT, orientation)
+    return type(mask)(copy)
+
+
+def _fills_output(output, expr, mask):
+    """Whether ``expr`` assigns a scalar to every element of ``output``.
 
     If the output has deletions that are not finished, SuiteSparse:GraphBLAS subtracts them from
     the number of entries of the result. A smaller assign does not have the bug, and must not
     wait, since a loop of them is much faster when their work is finished once.
+
+    A complemented value mask may select every element: it does if all its values are false.
     """
     return (
         expr.method_name == "__setitem__"
-        and expr.cfunc_name.startswith("GrB_Matrix_assign_")
-        and expr.args[1] is expr.args[3] is _ALL_INDICES
+        and "_assign_" in expr.cfunc_name  # as in GrB_Vector_assign_INT64, for a scalar
+        and (mask is None or mask.complement and mask.value)
+        and all(
+            # A slice does not have the bug. Its count is GxB_BACKWARDS or more
+            index is _ALL_INDICES or size <= count.value < ss_lib.GxB_BACKWARDS
+            for index, count, size in zip(
+                expr.args[1::2], expr.args[2::2], output.shape, strict=True
+            )
+        )
     )
 
 
@@ -190,5 +223,12 @@ def _is_hypersparse(x):
         return False
     if x._is_transposed:
         x = x._matrix
-    x.wait()  # A product does this first, and it may change the format
-    return x.ss.format.startswith("hyper")
+    x.wait()  # GraphBLAS does this first, and it may change the format
+    return _get_option(x, ss_lib.GxB_SPARSITY_STATUS) == ss_lib.GxB_HYPERSPARSE
+
+
+def _get_option(x, option):
+    # The vanilla backend has no ``ss.config``
+    value = ffi.new("int32_t*")
+    ss_lib.GxB_Matrix_Option_get_INT32(x.gb_obj[0], option, value)
+    return value[0]

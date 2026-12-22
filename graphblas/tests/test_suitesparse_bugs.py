@@ -306,6 +306,37 @@ def test_ewise_mult_replace_into_its_own_input():
         assert C.isequal(expected)
 
 
+def test_ewise_mult_with_accum_and_turned_mask():
+    """``C(mask, accum) << A.ewise_mult(A)`` is right for M by column and C by row, or reverse.
+
+    Without the workaround, this test may crash the process instead of failing.
+    """
+    n = 1000
+    # Each row of A has 9 entries, and M selects those of row 18
+    rows = np.repeat(np.arange(n), 9)
+    cols = (rows + np.tile(np.arange(9), n)) % n
+    A = Matrix.from_coo(rows, cols, 2, nrows=n, ncols=n)
+    indptr = np.clip(np.arange(n + 1) - 18, 0, 9)
+    M = Matrix.from_csc(indptr, [18] * 9, [True] * 9, nrows=n)
+    C = Matrix.from_csr([0] + [1] * n, [0], [7], ncols=n)
+    expected = Matrix.from_coo([0] + [18] * 9, [0, *range(18, 27)], [7] + [4] * 9, nrows=n, ncols=n)
+    for mask in [M.S, M.V]:
+        for _ in range(5):
+            D = C.dup()
+            D(mask, binary.plus) << A.ewise_mult(A, binary.times)
+            assert D.nvals == 10
+            assert D.isequal(expected)
+    # The same with every row and column exchanged
+    M = Matrix.from_csr(indptr, [18] * 9, [True] * 9, ncols=n)
+    C = Matrix.from_csc([0] + [1] * n, [0], [7], nrows=n)
+    for mask in [M.S, M.V]:
+        for _ in range(5):
+            D = C.dup()
+            D(mask, binary.plus) << A.T.ewise_mult(A.T, binary.times)
+            assert D.nvals == 10
+            assert D.isequal(expected.T.new())
+
+
 @pytest.mark.skipif("not suitesparse")
 @pytest.mark.parametrize("mult", ["firsti", "firsti1", "secondj", "secondj1"])
 @pytest.mark.parametrize("axb_method", ["default", "dot"])
@@ -370,15 +401,32 @@ def test_index_binary_semiring_with_hypersparse():
     assert v.vxm(A.T, op).new().isequal(expected)
 
 
-def test_fill_matrix_after_delete():
-    """Assigning a scalar to a whole Matrix gives every entry after some were deleted."""
+def test_fill_after_delete():
+    """Assigning a scalar to every element gives every entry after some were deleted."""
+    every = list(range(99))
+    all_false = Matrix.from_scalar(False, 99, 99)
     for fill in [
         lambda C: C << 1,
         lambda C: C[...].update(1),
         lambda C: C[:, :].update(Scalar.from_value(1)),
+        lambda C: C[every, :].update(1),
+        lambda C: C[every, every].update(1),
+        lambda C: C(~all_false.V)[...].update(1),
     ]:
         C = Matrix.from_coo(range(99), range(99), 2)
         del C[2, 2]
         fill(C)
         assert C.nvals == 99 * 99
         assert C.reduce_scalar().new() == 99 * 99
+    all_false = Vector.from_scalar(False, 99)
+    for fill in [
+        lambda w: w << 1,
+        lambda w: w[:].update(1),
+        lambda w: w[every].update(1),
+        lambda w: w(~all_false.V)[:].update(1),
+    ]:
+        w = Vector.from_coo([0, 1, 2], 2, size=99)
+        del w[2]
+        fill(w)
+        assert w.nvals == 99
+        assert w.reduce().new() == 99
