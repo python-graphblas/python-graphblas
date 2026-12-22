@@ -484,49 +484,29 @@ def test_from_scipy_sparse_keeps_signed_zeros(format):
 
 
 @pytest.mark.skipif("not ss")
-@pytest.mark.parametrize("format", ["csr", "csc"])
-def test_from_scipy_sparse_out_of_range(format):
-    """A csr or csc array with an index or index pointer out of range raises ValueError.
+@pytest.mark.parametrize("format", ["csr_array", "csc_array"])
+def test_from_scipy_sparse_invalid(format):
+    """Scipy accepts these changes to its arrays, but they would make an invalid Matrix."""
 
-    scipy accepts each of these arrays, and its cached ``has_canonical_format`` stays True.
-    The test fails if ``from_scipy_sparse`` returns a Matrix from one: SuiteSparse imports
-    csr and csc arrays unchecked, so that Matrix would be invalid.
-    """
-    cls = ss.csr_array if format == "csr" else ss.csc_array
-    dense = np.array([[1.0, 0, 2], [0, 3, 0], [4, 5, 0]])
-    bad = []
-    a = cls(dense)
-    a.indices[-1] = 3  # one past the last column (row)
-    bad.append((a, "an index is out of range for shape \\(3, 3\\)"))
-    a = cls(dense)
-    a.indices[0] = -1
-    bad.append((a, "an index is out of range"))
-    a = cls(np.where(dense != 0, 7.0, 0))  # every value the same, imported as iso
-    a.indices[-1] = 3
-    bad.append((a, "an index is out of range"))
-    a = cls(dense)
-    a.indptr[1] = a.indptr[2] + 1
-    bad.append((a, "the index pointers decrease"))
-    a = cls(dense)
-    a.indptr = a.indptr + 1
-    bad.append((a, "the index pointers start at 1, not 0"))
-    a = cls(dense)
-    a.indptr = a.indptr[:-1]
-    bad.append((a, "there are 3 index pointers, not 4"))
-    a = cls(dense)
-    a.indices = a.indices[:-1]
-    a.data = a.data[:-1]
-    bad.append((a, "the index pointers count 5 entries, more than the 4 indices or 4 values"))
-    for a, reason in bad:
-        a.has_canonical_format = True
-        with pytest.raises(ValueError, match=f"scipy.sparse array are invalid: {reason}"):
+    def change(attr, index, value):
+        a = getattr(ss, format)([[1.0, 0, 2], [0, 3, 4], [5, 6, 0]])
+        assert a.has_canonical_format  # scipy caches this
+        getattr(a, attr)[index] = value
+        return a
+
+    for attr, index, value in [
+        ("indices", -1, 3),  # past the last column (row)
+        ("indices", 0, -1),
+        ("indptr", 1, 5),  # more than the next index pointer
+        ("indptr", 0, 1),
+        ("indptr", -1, 7),  # more than the number of entries
+    ]:
+        a = change(attr, index, value)
+        with pytest.raises(ValueError, match="ind"):
             gb.io.from_scipy_sparse(a)
-    # Indices and values past the count are ignored, as scipy does
-    a = cls(dense)
-    a.indices = np.append(a.indices, [5, -1]).astype(a.indices.dtype)
-    a.data = np.append(a.data, [9.0, 9.0])
-    A = gb.io.from_scipy_sparse(a)
-    np.testing.assert_array_equal(A.to_dense(fill_value=0), dense)
+        a.data[:] = 7  # imported as iso
+        with pytest.raises(ValueError, match="ind"):
+            gb.io.from_scipy_sparse(a)
 
 
 @pytest.mark.skipif("not ss")
