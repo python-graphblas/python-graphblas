@@ -10,6 +10,7 @@ from ...dtypes import _INDEX, BOOL, INT64, UINT64, lookup_dtype
 from ...exceptions import (
     IndexOutOfBound,
     InvalidValue,
+    OutputIsReadonly,
     _error_code_lookup,
     check_status,
     check_status_carg,
@@ -33,14 +34,7 @@ from ..utils import (
     values_to_numpy_buffer,
     wrapdoc,
 )
-from ._utils import (
-    _check_owns_arrays,
-    _pack_securely,
-    _resolve_serialized_dtype,
-    _unclaim_taken,
-    njit,
-    prange,
-)
+from ._utils import _pack_securely, _resolve_serialized_dtype, _unclaim_taken, njit, prange
 from .config import BaseConfig
 from .descriptor import get_descriptor
 
@@ -66,6 +60,23 @@ def _claim_values_2d(cdata, cdata_size, nrows, ncols, dtype, is_c_order):
     if is_c_order:
         return values.reshape(nrows, ncols, *dtype.shape)
     return values.reshape(ncols, nrows, *dtype.shape).swapaxes(0, 1)
+
+
+def _check_owns_arrays(A):
+    """Raise OutputIsReadonly if Matrix ``A`` reads arrays in place, as scipy's may be.
+
+    SuiteSparse 10.5 would export such arrays as if it owned them, and NumPy would then free
+    memory that something else owns.
+    """
+    if hasattr(lib, "GxB_IS_READONLY"):  # added in 10.0
+        val = ffi_new("int32_t*")
+        info = lib.GrB_Matrix_get_INT32(A._carg, val, lib.GxB_IS_READONLY)
+        check_status_carg(info, "Matrix", A._carg)
+        if val[0]:
+            raise OutputIsReadonly(
+                f"{A.name} reads arrays it does not own, so it cannot give them away: "
+                "use give_ownership=False to export a copy"
+            )
 
 
 def _values_in_column_order(values, dtype, copy):

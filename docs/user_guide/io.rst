@@ -90,26 +90,14 @@ instead of copying them, which saves memory:
     >>> M.reduce_scalar().value
     4.0
 
+The Matrix is read-only: ``M[0, 0] = 1`` raises :class:`~graphblas.exceptions.OutputIsReadonly`. Use
+``M.dup()`` to get a copy that can change. It shares its memory with ``A``, so a change to ``A.data``
+shows in it. **Do not change the structure of** ``A`` (``A.indices`` and ``A.indptr``, which methods such
+as ``A.eliminate_zeros()`` change in place) while the Matrix exists: using it could then crash Python.
+
 This needs the suitesparse backend with SuiteSparse:GraphBLAS 10.0 or later, and ``A`` in csr or csc
 format with sorted indices and no repeats (``A.sum_duplicates()`` makes them so). Otherwise
-``copy=False`` raises ValueError, and ``copy=None`` copies instead.
-
-Such a Matrix is read-only: an operation that would change it, such as ``M[0, 0] = 1``, raises
-:class:`~graphblas.exceptions.OutputIsReadonly`. ``M.dup()`` makes a copy that can change, and
-``M.clear()`` empties it, after which it no longer reads the arrays and can change.
-
-The Matrix keeps the arrays alive while it exists, and shares their memory with ``A``, so a change to
-``A.data`` shows in it:
-
-.. code-block:: python
-
-    >>> A.data[0] = 10.0
-    >>> M.reduce_scalar().value
-    12.5
-
-Do not change the structure of ``A`` (its ``indices`` and ``indptr``) while the Matrix exists, directly
-or with a method that changes it in place, such as ``A.eliminate_zeros()``: the Matrix would be invalid,
-and using it could crash Python. ``from_scipy_sparse`` checks the indices only when it makes the Matrix.
+``copy=False`` raises ValueError, and ``copy=None`` makes a copy.
 
 PyData.Sparse
 -------------
