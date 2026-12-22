@@ -280,7 +280,10 @@ def cast_for_export(self, dtype):
     """
     if dtype is None:
         return self
-    dtype = lookup_dtype(dtype)
+    try:
+        dtype = lookup_dtype(dtype)
+    except ValueError:
+        return self  # not a GraphBLAS type, so leave it to ``normalize_values``, which raises
     if dtype == self.dtype or dtype._is_udt or self.dtype._is_udt:
         return self
     return self.dup(dtype, name=self.name)
