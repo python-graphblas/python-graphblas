@@ -261,6 +261,12 @@ def test_repr_html_leaves_out_columns(monkeypatch):
         assert table.count("<th>...</th>") == 1
 
 
+def test_repr_escapes_whitespace():
+    udt = dtypes.register_anonymous(np.dtype("U7"))
+    v = Vector.from_coo([0], np.array(["a\tb\nc\rd"], dtype=udt.np_type), dtype=udt)
+    assert get_table(v)[1] == r"value  a\tb\nc\rd"
+
+
 def test_repr_html_escapes_text():
     table = formatting._Table(["", "0"], [["val", "<b>&  1"]])
     assert "<td>&lt;b&gt;&amp;&nbsp;&nbsp;1</td>" in formatting._render_html(table)

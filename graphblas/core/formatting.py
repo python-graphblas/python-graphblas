@@ -305,7 +305,7 @@ def _to_str(val):
         return f"[{', '.join(map(_to_str, val))}]"
     if isinstance(val, tuple):
         return f"({', '.join(map(_to_str, val))}{',' * (len(val) == 1)})"
-    return str(val).replace("\n", r"\n")
+    return str(val).translate({9: r"\t", 10: r"\n", 13: r"\r"})
 
 
 def _format_cells(vals):
