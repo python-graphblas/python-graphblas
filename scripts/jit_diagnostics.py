@@ -12,7 +12,6 @@ import pathlib
 import shutil
 import sys
 import sysconfig
-import time
 
 
 def main():
@@ -126,14 +125,12 @@ def main():
 
             prev_burble = gb.ss.config["burble"]
             gb.ss.config["burble"] = True
-            start = time.perf_counter()
             dtype = dtypes.ss.register_new(
                 "jit_diag_test",
                 "typedef struct { int val ; } jit_diag_test ;",
             )
-            seconds = time.perf_counter() - start
             gb.ss.config["burble"] = prev_burble
-            print(f"  SUCCESS: registered type '{dtype.name}' in {seconds:.2f} s")
+            print(f"  SUCCESS: registered type '{dtype.name}'")
         except Exception as e:
             print(f"  FAILED: {type(e).__name__}: {e}")
             try:
@@ -142,38 +139,6 @@ def main():
                     print(f"  JIT error log: {err_log[:500]}")
             except Exception:
                 pass
-
-    # What GRAPHBLAS_JIT_C_CONTROL=on does at init: it probes the compiler, or
-    # cmake where SuiteSparse compiles with it, and falls back to 'run' if that
-    # fails. Compiling a probe through cmake costs about as little as any new
-    # kernel does there.
-    print("\n--- jit_c_control 'on', as init sets it ---", flush=True)
-    from graphblas.core.ss import jit_config
-
-    probe_seconds = []
-    probe_jit = jit_config._probe_jit
-
-    def timed_probe(cfg):
-        start = time.perf_counter()
-        try:
-            return probe_jit(cfg)
-        finally:
-            probe_seconds.append(time.perf_counter() - start)
-
-    jit_config._probe_jit = timed_probe
-    prev_burble = gb.ss.config["burble"]
-    gb.ss.config["burble"] = True
-    try:
-        jit_config._set_jit_c_control_at_init("on")
-    finally:
-        gb.ss.config["burble"] = prev_burble
-        jit_config._probe_jit = probe_jit
-    print(f"  Result: {gb.ss.config['jit_c_control']}")
-    via = "cmake" if gb.ss.config["jit_use_cmake"] else "the C compiler"
-    if probe_seconds:
-        print(f"  Probe through {via}: {probe_seconds[0]:.2f} s (compile, or load if cached)")
-    else:
-        print(f"  No probe: {via} not found, the cache not writable, or SuiteSparse has no JIT")
 
     print("\n--- Final JIT state ---")
     print(f"  jit_c_control: {gb.ss.config['jit_c_control']}")
