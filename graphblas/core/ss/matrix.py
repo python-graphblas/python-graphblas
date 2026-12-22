@@ -4519,7 +4519,7 @@ class ss:
             P = None
         desc = get_descriptor(transpose_first=order == "columnwise", **opts)
         # GxB_sort ignores pending insertions and deletions (SuiteSparse:GraphBLAS 10.5.3)
-        parent.wait()
+        call_in_context(desc, parent.wait)
         check_status(
             call_in_context(
                 desc,
@@ -4594,7 +4594,7 @@ class ss:
                 _set_object_name(parent, dtype_char)
 
         if get_ident() != _sole[0]:
-            _finish_pending((parent,))
+            call_in_context(desc, _finish_pending, (parent,))
         check_status(
             call_in_context(
                 desc,

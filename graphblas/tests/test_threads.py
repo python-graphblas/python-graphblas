@@ -12,6 +12,7 @@ import subprocess
 import sys
 import threading
 import time
+import types
 from functools import partial
 
 import numpy as np
@@ -20,6 +21,7 @@ import pytest
 import graphblas as gb
 from graphblas import Matrix, Vector
 from graphblas.core import base, lib
+from graphblas.core.descriptor import call_in_context
 from graphblas.core.utils import libget
 
 from .conftest import autocompute
@@ -229,6 +231,46 @@ def test_second_thread_waits_for_a_read_that_has_begun(sole_thread, monkeypatch)
     assert done[-1] == ("first", 13)
 
 
+# The second thread knows a read by the ``_sole`` in it
+_READ = """
+def read(func, *args):
+    _sole
+    func(*args)
+"""
+
+
+@pytest.mark.skipif("not suitesparse")
+@pytest.mark.parametrize("options", [{}, {"nthreads": 2}])
+def test_second_thread_waits_for_a_slow_read_in_context(sole_thread, monkeypatch, options):
+    """The C call then runs in ``call_in_context`` or ``Context._call``, and may take long."""
+    # The second thread waits without a pause, so its patience would end soon
+    monkeypatch.setattr(base, "time", types.SimpleNamespace(sleep=lambda seconds: None))
+    A = deleted_matrix()
+    desc = gb.core.descriptor.lookup(**options)
+    namespace = {"_sole": base._sole}
+    exec(_READ, namespace)  # noqa: S102
+    lock = threading.Lock()
+    done = []
+
+    def first():
+        share(False, threading.get_ident(), threading.get_ident())
+        namespace["read"](call_in_context, desc, lock.acquire)
+
+    threads = [
+        threading.Thread(target=first),
+        threading.Thread(target=lambda: done.append(A.nvals)),
+    ]
+    with lock:
+        for thread in threads:
+            thread.start()
+            thread.join(timeout=0.5)
+        done_early = list(done)
+    for thread in threads:
+        thread.join(timeout=30)
+    assert done_early == []
+    assert done == [13]
+
+
 def test_something_on_top_of_a_read(sole_thread, monkeypatch):
     """A finalizer or a signal handler can run between the check of the first thread and its C call.
 
@@ -390,6 +432,37 @@ def test_every_read_hands_the_object_to_the_guard(sole_thread, finishers):
         read()
         handed[f"{obj.name} {name}"] = handle(obj) in finishers
     assert [key for key, seen in handed.items() if not seen] == []
+
+
+@pytest.mark.skipif("not suitesparse")
+@pytest.mark.parametrize(
+    "read",
+    [
+        lambda v, **opts: v.reduce().new(**opts),
+        lambda v, **opts: v.ss.sort(**opts),
+        lambda v, **opts: v.ss.serialize(**opts),
+        lambda v, **opts: v.diag().ss.sort(**opts),
+        lambda v, **opts: v.diag().ss.serialize(**opts),
+    ],
+    ids=["reduce", "vector_sort", "vector_serialize", "matrix_sort", "matrix_serialize"],
+)
+def test_the_guard_uses_the_options_of_the_call(sole_thread, monkeypatch, read):
+    """``nthreads`` applies to deferred work too, which may take longer than the call itself."""
+    seen = set()
+    for typ, finish in list(base._FINISHERS.items()):
+
+        def spy(obj, _finish=finish):
+            seen.add(gb.core.ss.context.threadlocal.context["nthreads"])
+            _finish(obj)
+
+        monkeypatch.setitem(base._FINISHERS, typ, spy)
+    v = deleted_vector(20)
+    n = gb.ss.config["nthreads"] + 1  # not the global setting
+    use_another_thread()
+    read(v)
+    seen.clear()
+    read(v, nthreads=n)
+    assert n in seen
 
 
 def test_dimensions_skip_the_guard(sole_thread, finishers):

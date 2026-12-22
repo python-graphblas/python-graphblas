@@ -61,13 +61,17 @@ _threads_share = False  # whether reads take the locks; set once the first threa
 _sole_lock = threading.RLock()  # reentrant, for a signal handler that uses GraphBLAS
 
 
+_CALL_IN_CONTEXT = {"call_in_context", "_call"}  # of descriptor.py and of ss.Context
+
+
 def _wait_for_reads(ident):
     """Wait until each read that a thread has begun without a lock is over.
 
     The C call that reads an object is in the function that checks ``_sole``, so a read that
     has begun is in a frame of such a function. During the C call, no other frame is on top of
     it. If one is, of a tracer, a finalizer or a signal handler, the C call may be over, and
-    what runs there may itself wait for this thread. So that gets a second to end.
+    what runs there may itself wait for this thread. So that gets a second to end. The
+    functions that make the C call with the Context of a descriptor get as long as they need.
     """
     begun = None
     patience = 1000
@@ -81,7 +85,7 @@ def _wait_for_reads(ident):
         begun = reads if begun is None else begun & reads
         if not begun:
             return
-        if innermost not in reads:
+        if innermost not in reads and innermost.f_code.co_name not in _CALL_IN_CONTEXT:
             patience -= 1
         time.sleep(0.001)
 
@@ -218,16 +222,21 @@ _DIMENSIONS = frozenset({"GrB_Matrix_nrows", "GrB_Matrix_ncols", "GrB_Vector_siz
 
 
 def call(cfunc_name, args):
+    # A GraphBLAS function takes its descriptor last (see descriptor.call_in_context)
+    context = args[-1]._context if args and type(args[-1]) is Descriptor else None
     if get_ident() != _sole[0] and cfunc_name not in _DIMENSIONS:
-        _finish_pending(args if cfunc_name in _READS_FIRST_ARG else args[1:])
+        objs = args if cfunc_name in _READS_FIRST_ARG else args[1:]
+        if context is None:
+            _finish_pending(objs)
+        else:
+            context._call(_finish_pending, objs)
     call_args = [getattr(x, "_carg", x) if x is not None else NULL for x in args]
     cfunc = libget(cfunc_name)
     try:
-        # A GraphBLAS function takes its descriptor last (see descriptor.call_in_context)
-        if args and type(desc := args[-1]) is Descriptor and desc._context is not None:
-            err_code = desc._context._call(cfunc, *call_args)
-        else:
+        if context is None:
             err_code = cfunc(*call_args)
+        else:
+            err_code = context._call(cfunc, *call_args)
     except TypeError as exc:
         # We should strive to not encounter this during normal usage
         from .recorder import gbstr
