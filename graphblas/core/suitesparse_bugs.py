@@ -14,8 +14,10 @@ _accum_in_two_steps    ``w(m.S, accum) << v`` crashes if v has every entry and  
                        w and m are sparse
 _clear_iso_output      ``w[:] = 0; w << u + v`` gives wrong values or crashes   10.6.0
 _without_full_mask     ``C(M.S, accum) << A`` crashes if M has every entry      10.6.0
-_is_empty_sum          ``A.reduce_rowwise()`` has entries if A has 0 columns;   10.6.0
+_is_empty_result       ``A.reduce_rowwise()`` has entries if A has 0 columns;   10.6.0
                        the same for ``A @ B``
+_is_empty_result       ``(A @ B).new().reduce_rowwise()`` has entries if B      not yet
+                       has none; the same for ``A.kronecker(B)``
 _sort_indices          ``C(M.S) << A.apply(op)`` changes A, or ``A(M.S) <<``    not yet
                        is wrong, if A is a new product such as ``B @ B``
 _copy_output           ``C(M.S, replace=True) << C.ewise_mult(B)`` corrupts C   not yet
@@ -58,13 +60,10 @@ def avoid_bugs(output, expr, mask, accum, replace, opts):
     """
     args = expr.args
     method = expr.method_name
+    if _is_empty_result(method, args):
+        output._update(expr.construct_output(), mask, accum, replace, opts=opts)
+        return None, None, None
     if _IS_BEFORE_10_6:
-        if method in _SUMS and 0 in args[0].shape:
-            # There is nothing to combine, so the result has no entries. SuiteSparse:GraphBLAS
-            # returns entries if the operands are iso, and raises DimensionMismatch for some
-            # accumulates into a dense output.
-            output._update(expr.construct_output(), mask, accum, replace, opts=opts)
-            return None, None, None
         if mask is not None and accum is not None:
             mask = _without_full_mask(mask)
             if _IS_BEFORE_10_1 and _may_accum_full(output, expr, mask, replace):
@@ -215,6 +214,21 @@ def _accum_in_two_steps(output, expr, mask, accum, opts):
     masked = type(output)(expr.dtype, *output.shape)
     masked._update(expr, mask, None, False, opts=opts)
     output._update(masked, None, accum, False, opts=opts)
+
+
+def _is_empty_result(method, args):
+    """Whether there is nothing to combine in a product or reduction, so it gives no entries.
+
+    With a dimension of size 0, SuiteSparse:GraphBLAS returns entries if the operands are iso, and
+    raises DimensionMismatch for some accumulates into a dense output.
+
+    If a hypersparse Matrix is multiplied with one that has no entries, the product can still list
+    the rows or columns of the first. A later sum over it, such as ``reduce_rowwise`` or ``mxv``,
+    then gives a 0 for each of them.
+    """
+    if method in {"kronecker", "mxm"}:
+        return any(x._nvals == 0 for x in args)
+    return _IS_BEFORE_10_6 and method in _SUMS and 0 in args[0].shape
 
 
 def _sort_indices(args):

@@ -213,6 +213,35 @@ def test_combine_over_empty_dimension():
         assert C.isequal(Matrix.from_scalar(1, 3, 4, "UINT8"))
 
 
+def test_sum_of_an_empty_product():
+    """The product with an operand that has no entries has no rows or columns to sum.
+
+    Without the workaround, the sums have a 0 for each row or column of the other operand that
+    has entries, for some hypersparse operands.
+    """
+    A = Matrix.from_coo([2, 5], [0, 0], [10, 20], nrows=32, ncols=1)
+    empty = Matrix(int, 1, 3)
+    if suitesparse:
+        A = Matrix.ss.import_any(**A.ss.export("hypercsr"))
+        empty = Matrix.ss.import_any(**empty.ss.export("hypercsc"))
+    for C in [
+        A.mxm(empty).new(),
+        empty.T.mxm(A.T).new().T.new(),
+        A.mxm(empty, semiring.any_pair).new(),
+        A.kronecker(empty).new(),
+    ]:
+        assert C.nvals == 0
+        assert C.reduce_rowwise().new().nvals == 0
+        assert C.reduce_rowwise(agg.count).new().nvals == 0
+        assert C.mxv(Vector.from_dense([1, 1, 1])).new().nvals == 0
+    C = Matrix.from_coo([0], [0], [7], nrows=32, ncols=3)
+    C(binary.plus) << A.mxm(empty)
+    assert C.isequal(Matrix.from_coo([0], [0], [7], nrows=32, ncols=3))
+    C << A.mxm(empty)
+    assert C.nvals == 0
+    assert C.reduce_rowwise().new().nvals == 0
+
+
 def test_combine_vectors_over_empty_dimension():
     """``v @ A`` and ``v @ w`` over a size of 0 give no entries for iso operands.
 
