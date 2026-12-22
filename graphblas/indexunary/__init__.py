@@ -31,47 +31,39 @@ def __getattr__(key):
 
 
 def _resolve_expr(expr, callname, opname):
-    from ..core.operator.utils import _resolve_index_expr
+    from ..select import _resolve_expr
 
-    return _resolve_index_expr(globals(), "indexunary", expr, callname, opname)
+    return _resolve_expr(expr, callname, opname, "indexunary", globals())
 
 
 def value(expr):
-    """Return the apply of the IndexUnaryOp that a comparison of values names.
+    """Apply a comparison to the values, as True or False for each entry.
 
-    ``gb.indexunary.value(A > 0)`` is ``gb.indexunary.valuegt(A, 0)``, which is True
-    where an entry of ``A`` is greater than 0. The comparison is ``<``, ``<=``, ``>``,
-    ``>=``, ``==`` or ``!=``, with a scalar on its right.
+    ``gb.indexunary.value(A > 0)`` is ``gb.indexunary.valuegt(A, 0)``. The comparison is
+    ``<``, ``<=``, ``>``, ``>=``, ``==`` or ``!=`` with a scalar.
     """
     return _resolve_expr(expr, "value", "value")
 
 
 def row(expr):
-    """Return the apply of the IndexUnaryOp that a comparison of row indices names.
+    """Apply a comparison to the row indices, as True or False for each entry.
 
     ``gb.indexunary.row(A <= 5)`` is ``gb.indexunary.rowle(A, 5)``, which is True for the
-    entries in rows 0 through 5. The comparison is ``<``, ``<=``, ``>`` or ``>=``, with a
-    number or Scalar on its right. For a Vector, ``gb.indexunary.row(v < 4)`` compares
-    indices.
+    entries in rows 0 to 5. The comparison is ``<``, ``<=``, ``>`` or ``>=`` with a scalar.
 
-    ``gb.indexunary.index`` is not a helper like ``gb.select.index`` but the ``rowindex``
-    op, so ``gb.indexunary.index(v < 4)`` gives the index of each entry of ``v < 4``.
+    For a Vector, this compares the indices. (There is no ``index`` helper as in ``select``,
+    since ``gb.indexunary.index`` is the operator that gives the index of each entry.)
     """
     return _resolve_expr(expr, "row", "row")
 
 
 def column(expr):
-    """Return the apply of the IndexUnaryOp that a comparison of column indices names.
+    """Apply a comparison to the column indices, as True or False for each entry.
 
-    ``gb.indexunary.column(A <= 5)`` is ``gb.indexunary.colle(A, 5)``, which is True for
-    the entries in columns 0 through 5. The comparison is ``<``, ``<=``, ``>`` or ``>=``,
-    with a number or Scalar on its right.
+    ``gb.indexunary.column(A <= 5)`` is ``gb.indexunary.colle(A, 5)``, which is True for the
+    entries in columns 0 to 5. The comparison is ``<``, ``<=``, ``>`` or ``>=`` with a scalar.
     """
     return _resolve_expr(expr, "column", "col")
-
-
-# No ``index`` helper here, unlike in ``select``: ``indexunary.index`` is the
-# ``rowindex`` op, and code such as ``v.apply(indexunary.index)`` uses it as one.
 
 
 from ..core import operator  # noqa: E402 isort:skip
