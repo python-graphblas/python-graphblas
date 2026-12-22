@@ -340,9 +340,7 @@ class TypedAggregator:
             v = expr.args[0]
             if agg._applybegin is not None:
                 v = agg._applybegin(v).new(**opts)
-            if agg._from_nvals is not None or not v._nvals:
-                # With no entries the result is empty, so skip the product: in SuiteSparse, a
-                # product over an inner dimension of 0 with iso operands can return an entry
+            if agg._from_nvals is not None:
                 step1 = _from_nvals_vector(expr, agg, v, semiring.return_type)
             elif agg._vector_apply:
                 # SuiteSparse computes `v @ init` below as one dot product, on one thread.  For
@@ -376,8 +374,7 @@ class TypedAggregator:
             if agg._applybegin is not None:
                 A = agg._applybegin(A).new(**opts)
             semiring2 = agg._semiring2[semiring.return_type]
-            if agg._from_nvals is not None or not A._nvals:
-                # With no entries, skip the product, as for a Vector above
+            if agg._from_nvals is not None:
                 step2 = _from_nvals_vector(expr, agg, A, semiring2.return_type)
             else:
                 # In two steps: Matrix -> Vector -> Scalar
