@@ -1628,7 +1628,7 @@ class ss:
         newinfo = dict(
             info,
             values=values,
-            indices=np.arange(size, dtype=np.uint64),
+            indices=np.arange(min(size, info["indices"].size), dtype=np.uint64),
             sorted_index=True,
             size=size,
         )
