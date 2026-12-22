@@ -133,16 +133,22 @@ def _check_repeats(A, indptr, indices):
     """Return ``A``, or raise ValueError if an index repeats within a row (or column).
 
     SuiteSparse checks this in an import, but in a row that is not sorted it finds only
-    repeats that are next to each other. So sort such rows, then have it check again.
+    repeats that are next to each other. So sort such rows, then check again.
     """
-    if backend == "suitesparse":
-        indices = np.ravel(indices)
-        starts_row = np.zeros(indices.size + 1, bool)
-        starts_row[np.ravel(indptr)] = True
-        if not (starts_row[1:-1] | (indices[1:] > indices[:-1])).all():
+    indices = np.ravel(indices)
+    starts_row = np.zeros(indices.size + 1, bool)
+    starts_row[np.ravel(indptr)] = True
+    if not (starts_row[1:-1] | (indices[1:] > indices[:-1])).all():
+        if backend == "suitesparse":
             A.wait()
-            if lib.GxB_Matrix_fprint(A._carg, ffi.NULL, lib.GxB_SILENT, ffi.NULL):
-                raise ValueError("Duplicate indices found within a row or column")
+            repeats = lib.GxB_Matrix_fprint(A._carg, ffi.NULL, lib.GxB_SILENT, ffi.NULL)
+        else:
+            rows = np.cumsum(starts_row[:-1])
+            order = np.lexsort((indices, rows))
+            rows, indices = rows[order], indices[order]
+            repeats = ((rows[1:] == rows[:-1]) & (indices[1:] == indices[:-1])).any()
+        if repeats:
+            raise ValueError("Duplicate indices found within a row or column")
     return A
 
 

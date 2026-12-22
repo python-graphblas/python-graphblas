@@ -4515,6 +4515,15 @@ def test_ss_compressed_constructors_check_indices(values):
             Matrix.from_csc([0, 2], indices, values, nrows=3)
 
 
+@pytest.mark.parametrize("values", [np.arange(5.0), 1.0])
+@pytest.mark.parametrize("func", [Matrix.from_csr, Matrix.from_csc])
+def test_from_csr_finds_repeats_in_unsorted_rows(func, values):
+    with pytest.raises(ValueError, match="Duplicate indices found"):
+        func([0, 1, 1, 5], [2, 3, 1, 0, 1], values)
+    A = func([0, 1, 1, 5], [2, 3, 1, 0, 2], values)
+    assert A.nvals == 5
+
+
 @pytest.mark.skipif("not suitesparse")
 @pytest.mark.parametrize("values", [np.arange(5.0), 1.0])
 def test_ss_compressed_constructors_find_repeats_in_unsorted_rows(values):
