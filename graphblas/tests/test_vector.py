@@ -2073,6 +2073,10 @@ def test_select_positional_thunk_compares_exactly():
         (select.rowgt, Scalar.from_value(2**64 - 1, dtype=dtypes.UINT64), []),
         (select.rowle, 2**64, [0, 1, 2, 3]),
         (indexunary.rowle, np.float32(-0.5), []),
+        (select.indexle, -0.5, []),
+        (select.indexgt, -0.5, [0, 1, 2, 3]),
+        ("index<=", np.nan, []),
+        ("index>", 2**64, []),
     ]:
         assert v.select(op, thunk).new().to_coo()[0].tolist() == kept, (op, thunk)
     assert v.apply(indexunary.rowgt, -0.5).new().to_coo()[1].tolist() == [True] * 4

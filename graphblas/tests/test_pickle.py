@@ -293,6 +293,14 @@ def test_serialize_parameterized():
     pickle.loads(pkl)  # TODO: check results
 
 
+@pytest.mark.parametrize("module", [gb.indexunary, gb.select])
+def test_operator_with_two_names(module):
+    for name, alias in [("rowle", "indexle"), ("rowgt", "indexgt")]:
+        op = getattr(module, alias)
+        assert op is getattr(module, name)
+        assert pickle.loads(pickle.dumps(op)) is op
+
+
 @pytest.mark.skipif("not supports_udfs")
 @pytest.mark.slow
 def test_deserialize_parameterized(extra):
