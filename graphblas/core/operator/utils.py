@@ -434,17 +434,19 @@ def _from_string(string, module, mapping, example):
         raise ValueError(
             f'Bad {name} string: {string!r}.  "]" not matched by "[".  Example usage: {example!r}'
         )
+    names = module.__dir__()  # hasattr is slow if it fails, because it looks for similar names
     if base in mapping:
         op = mapping[base]
         if isinstance(op, str):
             op = mapping[base] = module.from_string(op)
-    elif hasattr(module, base):
-        op = getattr(module, base)
-    elif hasattr(module, "numpy") and hasattr(module.numpy, base):
+    elif base in names:
+        op = getattr(module, base, None)
+    elif "numpy" in names and hasattr(module.numpy, base):
         op = getattr(module.numpy, base)
+    elif "." not in base:
+        op = None
     else:
         *paths, attr = base.split(".")
-        op = None
         cur = module
         for path in paths:
             cur = getattr(cur, path, None)
