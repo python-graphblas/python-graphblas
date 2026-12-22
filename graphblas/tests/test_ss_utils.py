@@ -605,6 +605,7 @@ def test_descriptor_context_freed_on_another_thread():
         ("GrB_Matrix_dup", lambda A, v, n: A.ss.export("csr", nthreads=n)),
         # Calls given the descriptor
         ("GxB_Matrix_diag", lambda A, v, n: gb.ss.diag(v, nthreads=n)),
+        ("GxB_Vector_diag", lambda A, v, n: A.diag(nthreads=n)),
         ("GrB_mxm", lambda A, v, n: (A @ A).new(nthreads=n)),
         ("GxB_Matrix_export_CSR", lambda A, v, n: A.ss.export("csr", nthreads=n)),
         ("GxB_Vector_serialize", lambda A, v, n: v.ss.serialize(nthreads=n)),
@@ -678,9 +679,9 @@ def test_context_that_failed_to_build_leaves_engaged_context(monkeypatch):
 def test_current_context_restored_after_interrupted_finally(monkeypatch):
     """Context._call restores the current Context if its inner ``finally`` is cut short.
 
-    PyPy can raise KeyboardInterrupt at the first bytecode of a ``finally`` block. A
-    stand-in for ``threadlocal`` raises there, at the first restore. It raises an
-    exception of its own, since a KeyboardInterrupt that escaped would stop pytest.
+    A KeyboardInterrupt can come at any point of a ``finally`` block. A stand-in for
+    ``threadlocal`` raises at the first restore. It raises an exception of its own, since
+    a KeyboardInterrupt that escaped would stop pytest.
     """
     from graphblas.core.ss import context as context_module
 

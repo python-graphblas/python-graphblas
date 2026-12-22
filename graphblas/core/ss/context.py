@@ -143,8 +143,8 @@ class Context(BaseConfig):
                 threadlocal.context = prev
                 lib.GxB_Context_engage(prev._carg)
         finally:
-            # Again, because PyPy can raise KeyboardInterrupt at the first bytecode of
-            # the inner ``finally``, before its restore runs. Engaging ``prev`` twice is
+            # Again, because a KeyboardInterrupt can come in the inner ``finally`` before it
+            # has engaged ``prev``, on CPython too. Engaging ``prev`` twice is
             # harmless. Both restores ignore the status: ``prev`` is GxB_CONTEXT_WORLD
             # or a live Context, so engaging it fails only where GraphBLAS disables
             # Contexts (GxB_atfork_child), and there the first engage raised.

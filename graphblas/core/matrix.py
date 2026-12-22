@@ -876,7 +876,7 @@ class Matrix(BaseType):
         if backend == "suitesparse":
             from ..ss._core import diag
 
-            return diag(self, k=k, dtype=dtype, name=name)
+            return diag(self, k=k, dtype=dtype, name=name, **opts)
 
         # GraphBLAS spec could use GrB_Vector_diag
         if dtype is None:
