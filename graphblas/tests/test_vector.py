@@ -2056,6 +2056,15 @@ def test_python_int_beyond_64_bit_element_compares_exactly():
     assert (Vector.from_coo([0], [2.0**63]) == 2**63 + 1).new().to_coo()[1].tolist() == [True]
 
 
+@pytest.mark.parametrize(("dtype", "big"), [("FP32", 2.0**65), ("FP64", 2.0**511)])
+def test_sample_variance_of_large_values(dtype, big):
+    """The square of the sum overflows here, and the sum of the squares does not."""
+    v = Vector.from_coo(range(4), [big, 0, big, 0], dtype=dtype)
+    assert v.reduce(agg.stds).new().isclose(big / 3**0.5, rel_tol=1e-6)
+    A = v._as_matrix()
+    assert A.reduce_columnwise(agg.stds).new()[0].new().isclose(big / 3**0.5, rel_tol=1e-6)
+
+
 def test_select_value_thunk_of_another_type():
     """Select with a value op compares exactly when the thunk's type differs from the values'.
 

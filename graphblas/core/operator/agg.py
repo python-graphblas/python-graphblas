@@ -618,9 +618,10 @@ def _varp_finalize(c, x, x2, opts):
 
 
 def _vars_finalize(c, x, x2, opts):
-    # <x2> / (n-1) - <x>**2 / (n * (n-1))
-    x(**opts) << binary.pow(x, 2)
+    # <x2> / (n-1) - (<x> / n) * <x> / (n-1)
+    # (<x>**2 can overflow where <x2> does not, above all in FP32)
     right = binary.truediv(x & c).new(**opts)
+    right(**opts) << binary.times(right & x)
     c(**opts) << binary.minus(c, 1)
     right(**opts) << binary.truediv(right & c)
     left = binary.truediv(x2 & c).new(**opts)
