@@ -1,0 +1,70 @@
+"""Workarounds for bugs in SuiteSparse:GraphBLAS.
+
+``BaseType._update`` calls ``avoid_bugs`` just before the GraphBLAS call that updates an object.
+Each bug has one function here, and a test in ``test_suitesparse_bugs.py`` that fails without it.
+Both backends need them, since both use SuiteSparse:GraphBLAS. 9.3.1 through 10.5.3 have all of
+these bugs.
+
+=====================  =======================================================  ========
+Function               What goes wrong without it                               Fixed in
+=====================  =======================================================  ========
+_clear_iso_output      ``w[:] = 0; w << u + v`` gives wrong values or crashes   10.6.0
+=====================  =======================================================  ========
+
+A workaround is skipped in versions that have the fix. Once we support only those, remove it and
+its line above. The test can stay.
+"""
+
+from suitesparse_graphblas import lib as ss_lib
+
+from . import ffi
+from .descriptor import lookup as descriptor_lookup
+from .ss import version_major, version_minor
+
+_IS_BEFORE_10_6 = (version_major, version_minor) < (10, 6)
+
+
+def avoid_bugs(output, expr, mask, accum, replace, opts):
+    """Return ``(args, mask, opts)`` for the GraphBLAS call of an update, changed to avoid bugs.
+
+    The update is ``output(mask, accum, replace=replace, **opts) << expr``, and ``args`` starts
+    as ``expr.args``.
+    """
+    args = expr.args
+    if (
+        _IS_BEFORE_10_6
+        and mask is None
+        and accum is None
+        and "_eWise" in expr.cfunc_name
+        and not output._is_scalar
+    ):
+        _clear_iso_output(output, expr, opts)
+    return args, mask, opts
+
+
+def _clear_iso_output(output, expr, opts):
+    """Clear an iso ``output`` before ``expr``, an element-wise expression, replaces it.
+
+    SuiteSparse:GraphBLAS stores one value for an iso object, whose entries are all equal.
+    For C = A + B (also eWiseMult and eWiseUnion) with full A and B that are not iso, it
+    writes every result into the arrays of a C that has every entry, even an iso C, which
+    has room for one value. That writes past the end, and each entry of C then reads as the
+    first result. A cleared C gets new arrays.
+
+    An output that is also an input must keep its values, and needs no clearing, since
+    GraphBLAS does not do this for an iso input. The output keeps its values too if the call
+    will raise: for a wrong shape, an empty default of an eWiseUnion, or an invalid option.
+    """
+    # The vanilla backend needs this too, but its ``lib`` leaves out GxB functions
+    get_iso = ss_lib.GxB_Vector_iso if output.ndim == 1 else ss_lib.GxB_Matrix_iso
+    is_iso = ffi.new("bool*")
+    handle = output.gb_obj[0]
+    get_iso(is_iso, handle)  # if this fails, so will the call, which reports it
+    if (
+        is_iso[0]
+        and output.shape == expr.shape
+        and all(x._carg != handle and not (x.ndim == 0 and x._is_empty) for x in expr.args)
+    ):
+        if opts:
+            descriptor_lookup(**opts)  # raises for an invalid option
+        output.clear()

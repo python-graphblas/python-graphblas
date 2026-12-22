@@ -1,16 +1,15 @@
 from contextvars import ContextVar
 
-from suitesparse_graphblas import lib as ss_lib
-
 from .. import _config_bool, backend
 from .. import replace as replace_singleton
 from ..exceptions import check_status
-from . import NULL, ffi
+from . import NULL
 from .descriptor import lookup as descriptor_lookup
 from .expr import AmbiguousAssignOrExtract, Updater
 from .literals import _literal_store_dtype
 from .mask import Mask, _check_mask
 from .operator import UNKNOWN_OPCLASS, binary_from_string, find_opclass, get_typed_op
+from .suitesparse_bugs import avoid_bugs
 from .udt import _fused_store_expr, _scalar_accum_operand, _store_cast_op
 from .utils import _Pointer, libget, output_type
 
@@ -26,36 +25,6 @@ def record_raw(text):
 def _is_recording():
     """Whether a Recorder is active; fast paths that bypass ``call`` must check this."""
     return _recorder.get(_prev_recorder) is not None
-
-
-def _clear_iso_output(output, expr):
-    """Clear an iso ``output`` before ``expr``, an element-wise expression, replaces it.
-
-    SuiteSparse:GraphBLAS stores one value for an iso object, whose entries are all equal.
-    For C = A + B (also eWiseMult and eWiseUnion) with full A and B that are not iso, it
-    writes every result into the arrays of a C that has every entry, even an iso C, which
-    has room for one value. That writes past the end, and each entry of C then reads as the
-    first result. A cleared C gets new arrays.
-
-    An output that is also an input must keep its values, and needs no clearing, since
-    GraphBLAS does not do this for an iso input. The output keeps its values too
-    if its shape is wrong or a default of an eWiseUnion is empty, since the call will raise.
-
-    SuiteSparse:GraphBLAS 9.3.1 through 10.5.3 need this. ``GB_ewise_fulln.c`` is fixed on
-    its dev2 branch, for 10.6.0. Remove this function once that is the oldest supported
-    version; ``test_ewise_into_iso_output`` checks either way.
-    """
-    # The vanilla backend needs this too, but its ``lib`` leaves out GxB functions
-    get_iso = ss_lib.GxB_Vector_iso if output.ndim == 1 else ss_lib.GxB_Matrix_iso
-    is_iso = ffi.new("bool*")
-    handle = output.gb_obj[0]
-    get_iso(is_iso, handle)  # if this fails, so will the call, which reports it
-    if (
-        is_iso[0]
-        and output.shape == expr.shape
-        and all(x._carg != handle and not (x.ndim == 0 and x._is_empty) for x in expr.args)
-    ):
-        output.clear()
 
 
 def call(cfunc_name, args):
@@ -532,15 +501,17 @@ class BaseType:
             return
 
         # Normalize mask and separate out complement and structural flags
-        if mask is None:
-            complement = False
-            structure = False
-        else:
+        if mask is not None:
             # Assignment (`method_name == "__setitem__"`) may target a Matrix
             # row/column with a Vector mask, so only enforce the strict
             # mask-kind match for full-tensor operations.
             strict_kind = expr.method_name != "__setitem__"
             mask = _check_mask(mask, self, strict_kind=strict_kind)
+        expr_args, mask, opts = avoid_bugs(self, expr, mask, accum, replace, opts)
+        if mask is None:
+            complement = False
+            structure = False
+        else:
             complement = mask.complement
             structure = mask.structure
 
@@ -575,11 +546,9 @@ class BaseType:
         else:
             args = [self, mask, accum]
             cfunc_name = expr.cfunc_name
-            if mask is None and accum is None and "_eWise" in cfunc_name:
-                _clear_iso_output(self, expr)
         if expr.op is not None:
             args.append(expr.op)
-        args.extend(expr.args)
+        args.extend(expr_args)
         args.append(desc)
         # Make the GraphBLAS call
         call(cfunc_name, args)
