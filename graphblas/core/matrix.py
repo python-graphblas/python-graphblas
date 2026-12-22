@@ -891,14 +891,12 @@ class Matrix(BaseType):
         else:
             size = max(0, min(self._ncols - k, self._nrows))
         rv = Vector(dtype, size=size, name=name)
-        if k == 0:
+        if size == self._nrows:
             rv(**opts) << D.reduce_rowwise(monoid.any)
         else:
             d = D.reduce_rowwise(monoid.any).new(name="diag_temp", **opts)
-            if k < 0:
-                rv(**opts) << d[d._size - rv._size :]
-            else:
-                rv(**opts) << d[: rv._size]
+            first_row = max(0, -k)
+            rv(**opts) << d[first_row : first_row + size]
         return rv
 
     def wait(self, how="materialize"):
