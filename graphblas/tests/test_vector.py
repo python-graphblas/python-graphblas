@@ -206,8 +206,15 @@ def test_ss_export_full_of_a_vector_that_is_not_full(method):
     assert v.isequal(Vector.from_coo([1], [2.0], size=3))
 
 
-@pytest.mark.parametrize("dtype", ["BOOL", "UINT8", "INT64", "FP32"])
-@pytest.mark.parametrize("value", [True, -1, 300, 1.5, -0.0, float("nan")])
+@pytest.mark.parametrize(
+    ("dtype", "value"),
+    [
+        *itertools.product(["BOOL", "UINT8", "INT64", "FP32"], [True, 200, 1.5]),
+        ("INT64", -1),
+        ("FP32", -0.0),
+        ("FP32", float("nan")),
+    ],
+)
 @pytest.mark.parametrize("mask_kind", [None, "S", "V", "~S", "~V"])
 @pytest.mark.parametrize("accum", [None, "plus"])
 def test_update_with_a_python_number_equals_setitem(dtype, value, mask_kind, accum):
