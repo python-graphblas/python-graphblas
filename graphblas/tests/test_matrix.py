@@ -5088,7 +5088,7 @@ def test_ss_coo_indptr_without_numba_sums_the_counts_in_place(monkeypatch):
     """
     from graphblas.core.ss import matrix as ss_matrix
 
-    monkeypatch.setattr(ss_matrix, "_has_numba", False)
+    monkeypatch.setattr(ss_matrix, "_has_numba", False, raising=False)
     size = 2**20
     rows = np.repeat(np.arange(0, size, 2, dtype=np.uint64), 3)  # 3 entries in each even row
     counts = np.zeros(size, np.uint64)
