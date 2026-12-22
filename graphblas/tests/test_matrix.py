@@ -3035,6 +3035,7 @@ def test_normalize_chunks():
     assert normalize_chunks((None, np.array([10, 10])), shape) == [[20], [10, 10]]
     assert normalize_chunks([[5, None], (None, 6)], shape) == [[5, 15], [14, 6]]
     assert normalize_chunks(np.array([10, 10]), shape) == [[10, 10], [10, 10]]
+    assert normalize_chunks(10, (0, 20)) == [[0], [10, 10]]
 
     with pytest.raises(TypeError, match="chunks argument must be a list"):
         normalize_chunks(None, shape)
@@ -3054,6 +3055,8 @@ def test_normalize_chunks():
     with pytest.raises(ValueError, match="Chunksize must be greater than 0"):
         normalize_chunks(-10, shape)
     with pytest.raises(ValueError, match="Chunksize must be greater than 0"):
+        normalize_chunks(0, shape)
+    with pytest.raises(ValueError, match="Chunksize must be greater than 0"):
         normalize_chunks([-10, -10], shape)
     with pytest.raises(ValueError, match="Chunksize must be greater than 0"):
         normalize_chunks([[-10, 30], [-10, 30]], shape)
@@ -3063,24 +3066,6 @@ def test_normalize_chunks():
         normalize_chunks([[30, None], 10], shape)
     with pytest.raises(ValueError, match="Chunksize must be greater than 0"):
         normalize_chunks([10, np.array([-1, 2])], shape)
-
-
-@pytest.mark.skipif("not suitesparse")
-def test_ss_split_edge_chunks():
-    # A chunk size of 0 is refused with a ValueError, and a 0-length axis splits into one
-    # 0-length tile, as with None or an explicit [0]
-    A = Matrix.from_coo([0], [1], [1], nrows=2, ncols=3)
-    for chunks in [0, (0, 3), (2, 0)]:
-        with pytest.raises(ValueError, match="greater than 0"):
-            A.ss.split(chunks)
-    for nrows, ncols in [(0, 3), (2, 0), (0, 0)]:
-        B = Matrix(int, nrows, ncols)
-        expected = B.ss.split([[1] * nrows or [0], [1] * ncols or [0]])
-        tiles = B.ss.split(1)
-        assert [[t.shape for t in row] for row in tiles] == [
-            [t.shape for t in row] for row in expected
-        ]
-        assert len(tiles) == max(nrows, 1)
 
 
 @pytest.mark.skipif("not suitesparse")
