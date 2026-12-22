@@ -412,6 +412,7 @@ def test_fill_after_delete():
         lambda C: C[every, :].update(1),
         lambda C: C[every, every].update(1),
         lambda C: C(~all_false.V)[...].update(1),
+        lambda C: C[...](~all_false.V).update(1),
     ]:
         C = Matrix.from_coo(range(99), range(99), 2)
         del C[2, 2]
@@ -424,6 +425,7 @@ def test_fill_after_delete():
         lambda w: w[:].update(1),
         lambda w: w[every].update(1),
         lambda w: w(~all_false.V)[:].update(1),
+        lambda w: w[:](~all_false.V).update(1),
     ]:
         w = Vector.from_coo([0, 1, 2], 2, size=99)
         del w[2]

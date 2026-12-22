@@ -195,7 +195,7 @@ def _fills_output(output, expr, mask):
     """
     return (
         expr.method_name == "__setitem__"
-        and "_assign_" in expr.cfunc_name  # as in GrB_Vector_assign_INT64, for a scalar
+        and "assign_" in expr.cfunc_name  # as in GxB_Vector_subassign_INT64, for a scalar
         and (mask is None or mask.complement and mask.value)
         and all(
             # A slice does not have the bug. Its count is GxB_BACKWARDS or more
