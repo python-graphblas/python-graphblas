@@ -18,6 +18,7 @@ _copy_output           ``C(M.S, replace=True) << C.ewise_mult(B)`` corrupts C   
                        if few of its rows have entries
 _avoid_dot_product     ``semiring.ss.min_firsti`` and others that return an     not yet
                        index are wrong if few rows of an operand have entries
+_fills_matrix          ``del C[2, 2]; C[...] = 1`` leaves out an entry         not yet
 =====================  =======================================================  ========
 
 A workaround is skipped in versions that have the fix. Once we support only those, remove it and
@@ -31,6 +32,7 @@ from suitesparse_graphblas import lib as ss_lib
 from ..select import valuene
 from . import ffi
 from .descriptor import lookup as descriptor_lookup
+from .expr import _ALL_INDICES
 from .ss import version_major, version_minor
 
 _IS_BEFORE_10_6 = (version_major, version_minor) < (10, 6)
@@ -62,6 +64,8 @@ def avoid_bugs(output, expr, mask, accum, replace, opts):
         and (mask.parent is output or any(arg is output for arg in args))
     ):
         args, mask = _copy_output(output, args, mask)
+    elif mask is accum is None and _fills_matrix(expr):
+        output.wait()
     elif (
         expr.op is not None
         and expr.op._returns_output_index
@@ -154,6 +158,20 @@ def _copy_output(output, args, mask):
     if mask.parent is output:
         mask = type(mask)(copy)
     return args, mask
+
+
+def _fills_matrix(expr):
+    """Whether ``expr`` assigns a scalar to every element of a Matrix.
+
+    If the output has deletions that are not finished, SuiteSparse:GraphBLAS subtracts them from
+    the number of entries of the result. A smaller assign does not have the bug, and must not
+    wait, since a loop of them is much faster when their work is finished once.
+    """
+    return (
+        expr.method_name == "__setitem__"
+        and expr.cfunc_name.startswith("GrB_Matrix_assign_")
+        and expr.args[1] is expr.args[3] is _ALL_INDICES
+    )
 
 
 def _avoid_dot_product(opts):

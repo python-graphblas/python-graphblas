@@ -368,3 +368,17 @@ def test_index_binary_semiring_with_hypersparse():
     assert A.mxv(v, op).new().isequal(expected)
     op = semiring.register_anonymous(monoid.min, indexbinary.register_anonymous(jy)["INT64"](0))
     assert v.vxm(A.T, op).new().isequal(expected)
+
+
+def test_fill_matrix_after_delete():
+    """Assigning a scalar to a whole Matrix gives every entry after some were deleted."""
+    for fill in [
+        lambda C: C << 1,
+        lambda C: C[...].update(1),
+        lambda C: C[:, :].update(Scalar.from_value(1)),
+    ]:
+        C = Matrix.from_coo(range(99), range(99), 2)
+        del C[2, 2]
+        fill(C)
+        assert C.nvals == 99 * 99
+        assert C.reduce_scalar().new() == 99 * 99
