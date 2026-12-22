@@ -9,14 +9,18 @@ these bugs.
 Function               What goes wrong without it                               Fixed in
 =====================  =======================================================  ========
 _clear_iso_output      ``w[:] = 0; w << u + v`` gives wrong values or crashes   10.6.0
+_without_full_mask     ``C(M.S, accum) << A`` crashes if M has every entry      10.6.0
 =====================  =======================================================  ========
 
 A workaround is skipped in versions that have the fix. Once we support only those, remove it and
 its line above. The test can stay.
 """
 
+import math
+
 from suitesparse_graphblas import lib as ss_lib
 
+from ..select import valuene
 from . import ffi
 from .descriptor import lookup as descriptor_lookup
 from .ss import version_major, version_minor
@@ -31,14 +35,11 @@ def avoid_bugs(output, expr, mask, accum, replace, opts):
     as ``expr.args``.
     """
     args = expr.args
-    if (
-        _IS_BEFORE_10_6
-        and mask is None
-        and accum is None
-        and "_eWise" in expr.cfunc_name
-        and not output._is_scalar
-    ):
-        _clear_iso_output(output, expr, opts)
+    if _IS_BEFORE_10_6:
+        if mask is not None and accum is not None:
+            mask = _without_full_mask(mask)
+        elif mask is accum is None and "_eWise" in expr.cfunc_name and not output._is_scalar:
+            _clear_iso_output(output, expr, opts)
     return args, mask, opts
 
 
@@ -68,3 +69,25 @@ def _clear_iso_output(output, expr, opts):
         if opts:
             descriptor_lookup(**opts)  # raises for an invalid option
         output.clear()
+
+
+def _without_full_mask(mask):
+    """Return a mask equivalent to ``mask`` that is not full, or None if no mask is needed.
+
+    ``C(M, accum) << A`` reads through a null pointer when M stores a value at every position
+    and A is sparse. A structural M then selects every position, which is no mask, and a value M
+    selects the same positions as the structure of its true values.
+    """
+    if mask.complement or not _is_full(mask.parent):
+        return mask
+    if mask.value:
+        if mask.parent.dtype._is_udt:
+            return mask  # GraphBLAS raises for it
+        mask = valuene(mask.parent).new().S  # faster than mask.new() for a full mask
+        if not _is_full(mask.parent):
+            return mask
+    return None
+
+
+def _is_full(x):
+    return x._nvals == math.prod(x.shape)
