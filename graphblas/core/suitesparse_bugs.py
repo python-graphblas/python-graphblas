@@ -84,7 +84,7 @@ def avoid_bugs(output, expr, mask, accum, replace, opts):
         elif _IS_BEFORE_10_1 and mask is None and accum is not None:
             args = _cast_inputs(output, expr.op, args)
         if expr.op._returns_output_index and (
-            _asks_for_dot_product(opts) or any(_is_hypersparse(arg) for arg in args)
+            _get_method(opts) == "dot" or any(_is_hypersparse(arg) for arg in args)
         ):
             opts = _avoid_dot_product(opts)
     elif method in {"apply", "transpose"}:
@@ -377,10 +377,8 @@ def _may_never_return(output, method, args, mask, opts):
     is_dense_mask = _is_dense(mask.parent) or _is_denser_than_switch(mask.parent, 1)
     if not (mask.value if _is_full(mask.parent) else is_dense_mask):
         return False
-    if method not in _REDUCTIONS:
-        for key, val in opts.items():
-            if key.lower() == "axb_method" and str(val).lower() in {"dot", "gustavson"}:
-                return False  # these have no hash table
+    if method not in _REDUCTIONS and _get_method(opts) in {"dot", "gustavson"}:
+        return False  # these have no hash table
     sparse = [x._nvals for x in args if not (_is_dense(x) and _is_denser_than_switch(x, 0.5))]
     if not sparse or max(sparse) <= 256:
         return False
@@ -434,10 +432,8 @@ def _choose_method(output, expr):
     return "gustavson" if work > much else None
 
 
-def _asks_for_dot_product(opts):
-    return any(
-        key.lower() == "axb_method" and str(val).lower() == "dot" for key, val in opts.items()
-    )
+def _get_method(opts):
+    return next((str(val).lower() for key, val in opts.items() if key.lower() == "axb_method"), "")
 
 
 def _set_method(opts, method):
