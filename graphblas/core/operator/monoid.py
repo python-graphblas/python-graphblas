@@ -130,7 +130,7 @@ class TypedBuiltinMonoid(TypedOpBase):
             from ..recorder import skip_record
             from ..vector import Vector
 
-            with skip_record:
+            with skip_record():
                 self._identity = (
                     Vector(self.type, size=1, name="").reduce(self, allow_empty=False).new().value
                 )

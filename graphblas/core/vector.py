@@ -258,7 +258,7 @@ class Vector(BaseType):
         from .formatting import format_vector
         from .recorder import skip_record
 
-        with skip_record:
+        with skip_record():
             return format_vector(self, mask=mask, expr=expr)
 
     def _repr_html_(self, mask=None, collapse=False, expr=None):
@@ -268,7 +268,7 @@ class Vector(BaseType):
         from .formatting import format_vector_html
         from .recorder import skip_record
 
-        with skip_record:
+        with skip_record():
             return format_vector_html(self, mask=mask, collapse=collapse, expr=expr)
 
     @property
