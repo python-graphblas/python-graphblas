@@ -109,6 +109,14 @@ def output_type(val):
 
 def ints_to_numpy_buffer(array, dtype, *, name="array", copy=False, ownable=False, order="C"):
     if (
+        type(array) is np.ndarray
+        and array.dtype == dtype
+        and not (copy or ownable)
+        and order == "C"
+        and array.flags.c_contiguous
+    ):
+        return array  # Fast path: ``np.array`` below would return it too
+    if (
         isinstance(array, np.ndarray)
         and not np.issubdtype(array.dtype, np.integer)
         and not np.issubdtype(array.dtype, np.bool_)

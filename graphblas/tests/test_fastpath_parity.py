@@ -22,10 +22,12 @@ import pytest
 import graphblas as gb
 from graphblas import Matrix, Vector, binary, dtypes
 from graphblas.core import _supports_udfs as supports_udfs  # noqa: F401
-from graphblas.core import automethods
+from graphblas.core import automethods, ffi
 from graphblas.core.expr import Updater
 from graphblas.core.recorder import Recorder
-from graphblas.core.scalar import Scalar
+from graphblas.core.scalar import Scalar, _as_scalar
+from graphblas.core.utils import ints_to_numpy_buffer
+from graphblas.dtypes import _INDEX
 
 suitesparse = gb.backend == "suitesparse"
 
@@ -1130,3 +1132,66 @@ def test_sizes_of_objects_that_suitesparse_makes():
     if Y is not None:
         _check_sizes(Y, (5000, Y.shape[1], Y._nvals))
         assert Y.shape[1] > 0
+
+
+# --------------------------------------------------------------------------- #
+# _as_scalar for an index, and ints_to_numpy_buffer
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize("i", [0, 1, 2**63, 2**64 - 1])
+def test_index_scalar(i):
+    fast = _as_scalar(i, _INDEX, is_cscalar=True)
+    slow = Scalar.from_value(i, _INDEX, is_cscalar=True, name="")
+    for s in (fast, slow):
+        assert s.value == i
+        assert type(s.value) is int
+        assert s.dtype is _INDEX
+        assert s.is_cscalar
+        assert not s.is_empty
+        assert s.nvals == 1
+        assert s.name == ""
+        assert s._carg == i
+    assert ffi.typeof(fast.gb_obj) is ffi.typeof(slow.gb_obj)
+
+
+@pytest.mark.parametrize("i", [-1, 2**64])
+def test_index_scalar_out_of_range(i):
+    fast = _capture(lambda: _as_scalar(i, _INDEX, is_cscalar=True))
+    slow = _capture(lambda: Scalar.from_value(i, _INDEX, is_cscalar=True, name=""))
+    assert fast == slow
+    assert fast[:2] == ("exc", "OverflowError")
+
+
+def test_index_scalar_other_types():
+    for i in (True, np.int64(3), np.uint8(3), Scalar.from_value(3)):
+        s = _as_scalar(i, _INDEX, is_cscalar=True)
+        assert s.value == i
+        assert s.dtype == _INDEX
+    s = _as_scalar(3, _INDEX, is_cscalar=False)  # pragma: is_grbscalar
+    assert not s.is_cscalar
+    assert s.value == 3
+
+
+def test_ints_to_numpy_buffer():
+    a = np.arange(12, dtype=np.uint64)
+    a2 = a.reshape(3, 4)
+    for x, kwargs in [
+        (a, {}),
+        (a2, {}),
+        (a, {"copy": True}),
+        (a[::2], {}),
+        (a.astype(np.int64), {}),
+        (a.astype(">u8"), {}),
+        (a2, {"order": "F"}),
+        (a2.T, {}),
+        (np.ma.array(a), {}),
+    ]:
+        fast = ints_to_numpy_buffer(x, np.uint64, **kwargs)
+        slow = np.array(x, np.uint64, **{"copy": None, "order": "C", **kwargs})
+        assert type(fast) is type(slow) is np.ndarray
+        assert fast.dtype == slow.dtype
+        assert fast.flags.c_contiguous == slow.flags.c_contiguous
+        assert fast.flags.f_contiguous == slow.flags.f_contiguous
+        assert np.shares_memory(fast, a) == np.shares_memory(slow, a)
+        assert (fast == slow).all()

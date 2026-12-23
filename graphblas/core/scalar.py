@@ -48,6 +48,9 @@ else:
 ffi_new = ffi.new
 
 
+_MAX_INDEX = 2**64
+
+
 def _scalar_index(name):
     """Fast way to create scalars with GrB_Index type; used internally."""
     self = object.__new__(Scalar)
@@ -126,6 +129,8 @@ class Scalar(BaseType):
         return self
 
     def __del__(self):
+        if getattr(self, "_is_cscalar", True):
+            return  # cffi frees it
         gb_obj = getattr(self, "gb_obj", None)
         if gb_obj is not None and lib is not None and "GB_Scalar_opaque" in str(gb_obj):
             # it's difficult/dangerous to record the call, b/c `self.name` may not exist
@@ -1241,6 +1246,12 @@ def _scalar_eq(scalar, other, within):
 
 
 def _as_scalar(scalar, dtype=None, *, is_cscalar):
+    if dtype is _INDEX and is_cscalar and type(scalar) is int and 0 <= scalar < _MAX_INDEX:
+        # Fast path: every operation passes a few indices or sizes to GraphBLAS
+        rv = _scalar_index("")
+        rv.gb_obj[0] = scalar
+        rv._empty = False
+        return rv
     if type(scalar) is not Scalar:
         return Scalar.from_value(scalar, dtype, is_cscalar=is_cscalar, name="")
     if scalar._is_cscalar != is_cscalar or dtype is not None and scalar.dtype != dtype:
