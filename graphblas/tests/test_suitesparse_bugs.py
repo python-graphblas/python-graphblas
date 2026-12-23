@@ -451,7 +451,12 @@ def test_positional_semiring_with_hypersparse(mult, axb_method):
         del P[i, i % 10]
     F = Matrix.from_scalar(1, 10, 10)
     v = Vector.from_scalar(1, 10)
+    # Not hypersparse, but the copies are that a dot product makes to transpose them
+    S = Matrix.from_coo([1, 39], [0, 0], 1, nrows=40, ncols=2)
+    S.ss.config["format"] = "by_col"
+    R = S.T.new()
     exprs = [
+        S.mxm(R, op),
         A.mxm(B, op),
         A.mxm(F, op),
         F.mxm(B, op),

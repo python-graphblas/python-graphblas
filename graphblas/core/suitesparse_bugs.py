@@ -83,7 +83,9 @@ def avoid_bugs(output, expr, mask, accum, replace, opts):
             _sort_indices(args)
         elif _IS_BEFORE_10_1 and mask is None and accum is not None:
             args = _cast_inputs(output, expr.op, args)
-        if expr.op._returns_output_index and any(_is_hypersparse(arg) for arg in args):
+        if expr.op._returns_output_index and (
+            _asks_for_dot_product(opts) or any(_is_hypersparse(arg) for arg in args)
+        ):
             opts = _avoid_dot_product(opts)
     elif method in {"apply", "transpose"}:
         if not (mask is accum is None):
@@ -348,6 +350,9 @@ def _avoid_dot_product(opts):
 
     A dot product with a hypersparse operand gives the index's position among the non-empty rows
     or columns instead of the index. The other methods are kinds of saxpy, and they are right.
+
+    If the caller asks for a dot product, SuiteSparse:GraphBLAS may first transpose an operand that
+    is not hypersparse, and the copy can be.
     """
     return _set_method(opts, "saxpy")
 
@@ -427,6 +432,12 @@ def _choose_method(output, expr):
         y_counts = y.reduce_rowwise(agg.count).new()
         work = (x_counts @ y_counts).new().value or 0
     return "gustavson" if work > much else None
+
+
+def _asks_for_dot_product(opts):
+    return any(
+        key.lower() == "axb_method" and str(val).lower() == "dot" for key, val in opts.items()
+    )
 
 
 def _set_method(opts, method):
