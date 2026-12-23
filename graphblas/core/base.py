@@ -56,18 +56,29 @@ _threads_share = False  # whether reads take the locks; set once the first threa
 _sole_lock = threading.RLock()  # reentrant, for a signal handler that uses GraphBLAS
 
 
-def _reads_begun(ident):
-    """Return the innermost frames of a thread that are in ``graphblas.core``.
+def _wait_for_reads(ident):
+    """Wait until each read that a thread has begun without a lock is over.
 
-    Between the check of ``_sole`` and the end of the C call, a thread runs nothing but
-    functions of ``graphblas.core``, so a read that has begun is among these frames.
+    The C call that reads an object is in the function that checks ``_sole``, so a read that
+    has begun is in a frame of such a function. During the C call, no other frame is on top of
+    it. If one is, of a tracer, a finalizer or a signal handler, the C call may be over, and
+    what runs there may itself wait for this thread. So that gets a second to end.
     """
-    frames = set()
-    frame = sys._current_frames().get(ident)
-    while frame is not None and frame.f_globals.get("__name__", "").startswith("graphblas.core"):
-        frames.add(frame)
-        frame = frame.f_back
-    return frames
+    begun = None
+    patience = 1000
+    while patience:
+        reads = set()
+        frame = innermost = sys._current_frames().get(ident)
+        while frame is not None:
+            if "_sole" in frame.f_code.co_names and frame.f_globals.get("_sole") is _sole:
+                reads.add(frame)
+            frame = frame.f_back
+        begun = reads if begun is None else begun & reads
+        if not begun:
+            return
+        if innermost not in reads:
+            patience -= 1
+        time.sleep(0.001)
 
 
 def _is_sole_thread():
@@ -87,9 +98,7 @@ def _is_sole_thread():
             _first_thread = _sole[0] = ident
             return True
         _sole[0] = None
-        begun = _reads_begun(_first_thread)
-        while not begun.isdisjoint(_reads_begun(_first_thread)):
-            time.sleep(0.0001)
+        _wait_for_reads(_first_thread)
         _threads_share = True
         return False
 
@@ -169,8 +178,8 @@ def _pending_finisher(get_int32, wait):
 def _finish_pending(objs):
     """Finish the deferred work of each object in ``objs`` that GraphBLAS is about to read.
 
-    Call it only if ``get_ident() != _sole[0]``, right before the C call, and with nothing but
-    functions of ``graphblas.core`` in between (see ``_reads_begun``).
+    Call it only if ``get_ident() != _sole[0]``, in the function that makes the C call (see
+    ``_wait_for_reads``).
     Objects of other types (operators, descriptors, C scalars, arrays) are skipped.
     """
     if not _threads_share and _is_sole_thread():

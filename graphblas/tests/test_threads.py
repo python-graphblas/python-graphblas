@@ -7,9 +7,12 @@ under a lock once a second thread has used GraphBLAS (see ``_finish_pending``).
 
 import os
 import pathlib
+import queue
 import subprocess
 import sys
 import threading
+import time
+from functools import partial
 
 import numpy as np
 import pytest
@@ -17,6 +20,7 @@ import pytest
 import graphblas as gb
 from graphblas import Matrix, Vector
 from graphblas.core import base, lib
+from graphblas.core.utils import libget
 
 from .conftest import autocompute
 
@@ -152,31 +156,28 @@ def test_the_first_thread_registers_itself(sole_thread, finishers):
     assert finishers == []
 
 
-# A function that seems to be in ``graphblas.core``: it reads until ``lock`` is released
-_SLOW_READ = """
-def slow_read(started, lock):
-    started.set()
-    with lock:
-        pass
-"""
-
-
-def test_second_thread_waits_for_a_read_that_has_begun(sole_thread):
+def test_second_thread_waits_for_a_read_that_has_begun(sole_thread, monkeypatch):
     """The first thread takes no lock until a second one comes, which waits for its last read.
 
     A third thread waits as well, and the first one can go on reading.
     """
-    namespace = {"__name__": "graphblas.core.slow"}
-    exec(_SLOW_READ, namespace)  # noqa: S102
     A = deleted_matrix()
     B = deleted_matrix()
     lock = threading.Lock()
     started, may_read, may_end = threading.Event(), threading.Event(), threading.Event()
     done = []
 
+    def slow_libget(name):  # ``call`` uses it after its check; the C call takes the lock
+        if name != "slow":
+            return libget(name)
+        started.set()
+        return lock.acquire
+
+    monkeypatch.setattr(base, "libget", slow_libget)
+
     def first():
         share(False, threading.get_ident(), threading.get_ident())
-        namespace["slow_read"](started, lock)
+        base.call("slow", [True])
         may_read.wait()
         done.append(("first", B.nvals))
         may_end.wait()
@@ -201,6 +202,47 @@ def test_second_thread_waits_for_a_read_that_has_begun(sole_thread):
     may_end.set()
     threads[0].join(timeout=30)
     assert done[-1] == ("first", 13)
+
+
+def test_something_on_top_of_a_read(sole_thread, monkeypatch):
+    """A finalizer or a signal handler can run between the check of the first thread and its C call.
+
+    The second thread waits for it, but not forever, since it may wait for the second thread.
+    """
+    A = deleted_matrix()
+    done = []
+    second = threading.Thread(target=lambda: done.append(A.nvals))
+
+    def on_top(name):
+        monkeypatch.setattr(base, "libget", libget)
+        second.start()
+        second.join(timeout=0.2)
+        assert done == []
+        second.join(timeout=30)
+        assert done == [13]
+        return libget(name)
+
+    monkeypatch.setattr(base, "libget", on_top)
+    assert A.nvals == 13
+    assert done == [13]
+
+
+def test_second_thread_does_not_wait_for_other_functions(sole_thread):
+    """The first thread waits in ``from_edgelist``, which is no read, for the second one."""
+    A = deleted_matrix()
+    edges = queue.SimpleQueue()
+
+    def second():
+        time.sleep(0.1)  # until the first thread waits; if it does not yet, nothing is tested
+        edges.put((0, A.nvals))
+        edges.put(None)
+
+    thread = threading.Thread(target=second)
+    thread.start()
+    # A partial has no frame of its own, so ``from_edgelist`` is the innermost one
+    B = Matrix.from_edgelist(iter(partial(edges.get, timeout=30), None), values=1.0)
+    thread.join()
+    assert B.to_coo()[1].tolist() == [13]
 
 
 def test_first_thread_reads_while_the_second_waits(sole_thread, finishers):
