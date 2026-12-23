@@ -26,7 +26,9 @@ from graphblas import (
     unary,
 )
 from graphblas.core import _supports_udfs as supports_udfs
+from graphblas.core import base
 from graphblas.core.operator.indexbinary import _has_idxbinop
+from graphblas.core.utils import libget
 from graphblas.exceptions import DimensionMismatch, DomainMismatch, EmptyObject
 
 from .conftest import op_items
@@ -904,3 +906,25 @@ def check_masked_products():
         assert_array_equal(result.to_dense(fill_value=0), expected)
         with pytest.raises(ValueError, match="bad_option"):
             plus_times(v @ sparse(many)).new(mask=bitmap[0, :].new().S, bad_option=1)
+
+
+@pytest.mark.skipif("not suitesparse")
+def test_workaround_uses_the_options(monkeypatch):
+    """``nthreads`` applies to every call that a workaround makes."""
+    n = 1200
+    A = Matrix.from_coo(np.zeros(600, int), np.arange(600), 1.0, nrows=n, ncols=n)
+    M = Matrix.from_scalar(True, n, n)
+    del M[0, 0]
+    C = Matrix(float, n, n)
+    nthreads = gb.ss.config["nthreads"] + 1  # not the global setting
+    seen = {}
+
+    def spy(name):
+        seen.setdefault(name, set()).add(gb.core.ss.context.threadlocal.context["nthreads"])
+        return libget(name)
+
+    monkeypatch.setattr(base, "libget", spy)
+    C(M.S, nthreads=nthreads) << semiring.plus_times(A @ A)
+    assert "GrB_mxv" in seen  # it counts the work
+    assert "GrB_Matrix_wait" in seen
+    assert {name: found for name, found in seen.items() if found != {nthreads}} == {}
