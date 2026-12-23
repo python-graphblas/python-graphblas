@@ -379,12 +379,19 @@ def _may_never_return(output, method, args, mask, opts):
     """
     if mask is None or mask.complement or max(output.shape) <= 257:
         return False
+    nvals = [x._nvals for x in args]
+    if max(nvals) <= 256:
+        return False  # no row can have more; this is quick, so check it first
     is_dense_mask = _is_dense(mask.parent) or _is_denser_than_switch(mask.parent, 1)
     if not (mask.value if _is_full(mask.parent) else is_dense_mask):
         return False
     if method not in _REDUCTIONS and _get_method(opts) in {"dot", "gustavson"}:
         return False  # these have no hash table
-    sparse = [x._nvals for x in args if not (_is_dense(x) and _is_denser_than_switch(x, 0.5))]
+    sparse = [
+        nval
+        for nval, x in zip(nvals, args, strict=True)
+        if not (_is_dense(x) and _is_denser_than_switch(x, 0.5))
+    ]
     if not sparse or max(sparse) <= 256:
         return False
     # A reduction is a product with a full Vector. If an operand and the mask are dense, so is the
