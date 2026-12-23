@@ -19,9 +19,9 @@ import numpy as np
 import pytest
 
 import graphblas as gb
-from graphblas import Matrix, Vector
+from graphblas import Matrix, Recorder, Vector
 from graphblas.core import _supports_udfs as supports_udfs  # noqa: F401
-from graphblas.core import base, lib
+from graphblas.core import base, lib, matrix
 from graphblas.core.descriptor import call_in_context
 from graphblas.core.ss.jit_config import jit_lock
 from graphblas.core.utils import libget
@@ -307,7 +307,8 @@ def test_second_thread_waits_without_the_jit_lock(sole_thread):
     assert v.nvals == 1
 
 
-def test_something_on_top_of_a_read(sole_thread, monkeypatch):
+@pytest.mark.parametrize("record", [False, True])
+def test_something_on_top_of_a_read(sole_thread, monkeypatch, record):
     """A finalizer or a signal handler can run between the check of the first thread and its C call.
 
     The second thread waits for it, but not forever, since it may wait for the second thread.
@@ -316,17 +317,25 @@ def test_something_on_top_of_a_read(sole_thread, monkeypatch):
     done = []
     second = threading.Thread(target=lambda: done.append(A.nvals))
 
-    def on_top(name):
-        monkeypatch.setattr(base, "libget", libget)
+    # What runs between the check and the C call: ``nvals`` uses ``call`` only for a Recorder
+    module, name = (base, "libget") if record else (matrix, "ffi_new")
+    original = getattr(module, name)
+
+    def on_top(arg):
+        monkeypatch.setattr(module, name, original)
         second.start()
         second.join(timeout=0.2)
         assert done == []
         second.join(timeout=30)
         assert done == [13]
-        return libget(name)
+        return original(arg)
 
-    monkeypatch.setattr(base, "libget", on_top)
-    assert A.nvals == 13
+    monkeypatch.setattr(module, name, on_top)
+    if record:
+        with Recorder():
+            assert A.nvals == 13
+    else:
+        assert A._nvals == 13
     assert done == [13]
 
 
@@ -583,7 +592,7 @@ warnings.simplefilter("ignore", DeprecationWarning)  # fork() of a process with 
 import graphblas as gb
 
 gb.init(sys.argv[1], blocking=False)
-from graphblas import Matrix, Vector
+from graphblas import Matrix, Recorder, Vector
 from graphblas.core import base, ffi, lib
 
 held, stop = threading.Event(), threading.Event()
