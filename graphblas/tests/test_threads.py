@@ -177,7 +177,7 @@ def test_second_thread_waits_for_a_read_that_has_begun(sole_thread, monkeypatch)
 
     def first():
         share(False, threading.get_ident(), threading.get_ident())
-        base.call("slow", [True])
+        base.call("slow", [])
         may_read.wait()
         done.append(("first", B.nvals))
         may_end.wait()
