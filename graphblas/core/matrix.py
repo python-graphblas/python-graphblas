@@ -4189,7 +4189,7 @@ class MatrixIndexExpr(AmbiguousAssignOrExtract):
 
 
 class TransposedMatrix:
-    __slots__ = "_matrix", "_ncols", "_nrows", "__weakref__"
+    __slots__ = "_matrix", "__weakref__"
     ndim = 2
     _is_scalar = False
     _is_transposed = True
@@ -4199,8 +4199,22 @@ class TransposedMatrix:
 
     def __init__(self, matrix):
         self._matrix = matrix
-        self._nrows = matrix._ncols
-        self._ncols = matrix._nrows
+
+    # Ask the Matrix each time, because it may be resized
+    @property
+    def _nrows(self):
+        return self._matrix._ncols
+
+    @property
+    def _ncols(self):
+        return self._matrix._nrows
+
+    def __reduce__(self):
+        return TransposedMatrix, (self._matrix,)
+
+    def __setstate__(self, state):
+        # For pickles of version 2026.11.0 and before, which also hold the shape
+        self._matrix = state[1]["_matrix"]
 
     def __repr__(self):
         from .formatting import format_matrix

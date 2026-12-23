@@ -251,6 +251,33 @@ def test_resize(A):
     assert A.nvals == 1
 
 
+def test_transpose_follows_resize():
+    A = Matrix.from_coo([0, 3], [1, 4], [1, 2], nrows=4, ncols=5)
+    T = A.T
+    A.resize(7, 2)
+    assert T.shape == (T.nrows, T.ncols) == (2, 7)
+    expected = Matrix.from_coo([1], [0], [1], nrows=2, ncols=7)
+    assert T.new().isequal(expected)
+    assert T.isequal(expected)
+    assert T.dup(clear=True).shape == (2, 7)
+    assert T[-1, 0].new() == 1
+    assert T.reduce_rowwise().new().size == 2
+    assert T.ewise_mult(T, "first").new().isequal(expected)
+    assert T.T is A
+
+
+def test_pickle_transpose():
+    A = Matrix.from_coo([0, 3], [1, 4], [1, 2], nrows=4, ncols=5)
+    T = pickle.loads(pickle.dumps(A.T))
+    assert T.shape == (5, 4)
+    assert T.isequal(A.T)
+    # Versions up to 2026.11.0 pickled a transpose with this state
+    T = type(A.T).__new__(type(A.T))
+    T.__setstate__((None, {"_matrix": A, "_nrows": 5, "_ncols": 4}))
+    assert T.shape == (5, 4)
+    assert T.T is A
+
+
 def test_nrows(A):
     assert A.nrows == 7
 
