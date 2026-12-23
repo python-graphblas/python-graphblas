@@ -683,6 +683,27 @@ def check_masked_products():
     check(plus_times(B @ A), product)
     check(plus_times(A.T @ B.T), product.T)
     check(plus_times(Vector.from_scalar(1, 6) @ sparse(many[:6])), 2 * row)
+
+    # GraphBLAS copies a mask that is stored by the other dimension, and the copy is bitmap. The
+    # mask is not, if it was imported with a single value.
+    A = sparse(few)
+    B = Matrix.from_coo([0], [1], 1, nrows=4, ncols=4)
+    expected = np.where(selected, few[[1, 0, 0, 0]], 0)
+    by_col = Matrix.from_csc(*bitmap.to_csc()[:2], True, nrows=4)
+    by_row = Matrix.from_csr(*bitmap.T.new().to_csr()[:2], True, ncols=4)
+    result = plus_times(B @ A).new(mask=by_col.S)
+    assert_array_equal(result.to_dense(fill_value=0), expected)
+    result = plus_times(A.T @ B.T).new(mask=by_row.S)
+    assert_array_equal(result.to_dense(fill_value=0), expected.T)
     if suitesparse:
+        # This operand is still bitmap after its entries are deleted one by one, but a copy is not
+        A = Matrix(int, 4, n)
+        A.ss.config["format"] = "by_col"
+        A << sparse(np.where((few == 0) & (np.arange(n) < 1000), 1, few))
+        assert A.ss.format == "bitmapc"
+        for i, j in np.argwhere(few[:, :1000] == 0).tolist():
+            del A[i, j]
+        result = plus_times(B @ A).new(mask=bitmap.S, axb_method="saxpy")
+        assert_array_equal(result.to_dense(fill_value=0), expected)
         with pytest.raises(ValueError, match="bad_option"):
-            plus_times(v @ A).new(mask=bitmap[0, :].new().S, bad_option=1)
+            plus_times(v @ sparse(many)).new(mask=bitmap[0, :].new().S, bad_option=1)

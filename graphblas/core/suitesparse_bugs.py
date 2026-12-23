@@ -330,16 +330,22 @@ def _may_never_return(output, method, args, mask, opts):
     the same by column, and a Vector or a reduction is a product too.
 
     We do not look for such a row, which would take too long, but only whether there can be one.
+
+    What counts is the format during the product. If GraphBLAS needs a mask or operand stored by
+    the other dimension, it makes a copy, and chooses its format anew: bitmap if the density is
+    above ``bitmap_switch``, and not bitmap if it is at most half of that. The original may have
+    another format, if it was imported or if entries were deleted from it one by one.
     """
     if mask is None or mask.complement or max(output.shape) <= 257:
         return False
-    if not (mask.value if _is_full(mask.parent) else _is_dense(mask.parent)):
+    is_dense_mask = _is_dense(mask.parent) or _is_denser_than_switch(mask.parent, 1)
+    if not (mask.value if _is_full(mask.parent) else is_dense_mask):
         return False
     if method not in _REDUCTIONS:
         for key, val in opts.items():
             if key.lower() == "axb_method" and str(val).lower() in {"dot", "gustavson"}:
                 return False  # these have no hash table
-    sparse = [x._nvals for x in args if not _is_dense(x)]
+    sparse = [x._nvals for x in args if not (_is_dense(x) and _is_denser_than_switch(x, 0.5))]
     if not sparse or max(sparse) <= 256:
         return False
     # A reduction is a product with a full Vector. If an operand and the mask are dense, so is the
@@ -397,6 +403,15 @@ def _is_hypersparse(x):
 
 def _is_dense(x):
     return _get_sparsity(x) in {ss_lib.GxB_BITMAP, ss_lib.GxB_FULL}
+
+
+def _is_denser_than_switch(x, factor):
+    x = _get_matrix(x)
+    if x.ndim == 1:
+        return factor < 1  # GraphBLAS does not turn a Vector
+    switch = ffi.new("double*")
+    ss_lib.GxB_Matrix_Option_get_FP64(x.gb_obj[0], ss_lib.GxB_BITMAP_SWITCH, switch)
+    return x._nvals > factor * switch[0] * math.prod(x.shape)
 
 
 def _get_matrix(x):
