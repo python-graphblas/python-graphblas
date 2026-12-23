@@ -5,6 +5,7 @@ from ... import (
     _config_bool,
     backend,
     binary,
+    core,
     indexbinary,
     indexunary,
     monoid,
@@ -102,14 +103,12 @@ def get_typed_op(op, dtype, dtype2=None, *, kind=None):
     if isinstance(op, TypedOpBase):
         return op
 
-    from .agg import Aggregator, TypedAggregator
-
-    if isinstance(op, Aggregator):
+    if isinstance(op, core.operator.agg.Aggregator):
         # agg._any_dtype basically serves the same purpose as op._custom_dtype
         if op._any_dtype is not None and op._any_dtype is not True:
             return op[op._any_dtype]
         return op[dtype]
-    if isinstance(op, TypedAggregator):
+    if isinstance(op, core.operator.agg.TypedAggregator):
         return op
     if isinstance(op, str):
         if kind == "unary":

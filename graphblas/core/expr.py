@@ -1,6 +1,6 @@
 import numpy as np
 
-from .. import backend
+from .. import backend, core
 from ..dtypes import _INDEX
 from . import lib, utils
 from .descriptor import call_in_context
@@ -104,15 +104,12 @@ class IndexerResolver:
     def __init__(self, obj, indices):
         self.obj = obj
         if indices is Ellipsis:
-            from .scalar import _as_scalar
-            from .vector import Vector
-
-            if type(obj) is Vector:
+            if type(obj) is core.vector.Vector:
                 self.indices = [
                     AxisIndex(
                         obj._size,
                         _ALL_INDICES,
-                        _as_scalar(obj._size, _INDEX, is_cscalar=True),
+                        core.scalar._as_scalar(obj._size, _INDEX, is_cscalar=True),
                         obj._size,
                     )
                 ]
@@ -122,13 +119,13 @@ class IndexerResolver:
                     AxisIndex(
                         obj._nrows,
                         _ALL_INDICES,
-                        _as_scalar(obj._nrows, _INDEX, is_cscalar=True),
+                        core.scalar._as_scalar(obj._nrows, _INDEX, is_cscalar=True),
                         obj._nrows,
                     ),
                     AxisIndex(
                         obj._ncols,
                         _ALL_INDICES,
-                        _as_scalar(obj._ncols, _INDEX, is_cscalar=True),
+                        core.scalar._as_scalar(obj._ncols, _INDEX, is_cscalar=True),
                         obj._ncols,
                     ),
                 ]
@@ -175,8 +172,6 @@ class IndexerResolver:
         return out
 
     def parse_index(self, index, typ, size):
-        from .scalar import _as_scalar
-
         if typ is int:
             # Fast path for a Python int, the common case: it skips the two
             # np.issubdtype checks below, about 125 ns each. ``typ`` is ``int`` only
@@ -188,7 +183,9 @@ class IndexerResolver:
                 index = index + size
                 if index < 0:
                     raise IndexError(f"Index out of range: index={index - size}, size={size}")
-            return AxisIndex(None, _as_scalar(index, _INDEX, is_cscalar=True), None, size)
+            return AxisIndex(
+                None, core.scalar._as_scalar(index, _INDEX, is_cscalar=True), None, size
+            )
         if np.issubdtype(typ, np.integer):
             if index >= size:
                 raise IndexError(f"Index out of range: index={index}, size={size}")
@@ -196,13 +193,13 @@ class IndexerResolver:
                 index = index + size
                 if index < 0:
                     raise IndexError(f"Index out of range: index={index - size}, size={size}")
-            return AxisIndex(None, _as_scalar(int(index), _INDEX, is_cscalar=True), None, size)
+            return AxisIndex(
+                None, core.scalar._as_scalar(int(index), _INDEX, is_cscalar=True), None, size
+            )
         if typ is list:
             pass
         elif typ is slice:
-            from .slice import slice_to_index
-
-            return slice_to_index(index, size)
+            return core.slice.slice_to_index(index, size)
 
         elif typ is np.ndarray:
             if len(index.shape) != 1:
@@ -217,12 +214,13 @@ class IndexerResolver:
                         bad_index = index[index < 0][0] - size
                         raise IndexError(f"Index out of range: index={bad_index}, size={size}")
             return AxisIndex(
-                len(index), _CArray(index), _as_scalar(len(index), _INDEX, is_cscalar=True), size
+                len(index),
+                _CArray(index),
+                core.scalar._as_scalar(len(index), _INDEX, is_cscalar=True),
+                size,
             )
         else:
-            from .scalar import Scalar
-
-            if typ is Scalar:
+            if typ is core.scalar.Scalar:
                 if not np.issubdtype(index.dtype.np_type, np.integer):
                     raise TypeError(f"An integer is required for indexing.  Got: {index.dtype}")
                 value = int(index)
@@ -230,12 +228,11 @@ class IndexerResolver:
                     value = value + size
                     if value < 0:
                         raise IndexError(f"Index out of range: index={value - size}, size={size}")
-                return AxisIndex(None, _as_scalar(value, _INDEX, is_cscalar=True), None, size)
+                return AxisIndex(
+                    None, core.scalar._as_scalar(value, _INDEX, is_cscalar=True), None, size
+                )
 
-            from .matrix import Matrix, TransposedMatrix
-            from .vector import Vector
-
-            if typ is Vector or typ is Matrix:
+            if typ is core.vector.Vector or typ is core.matrix.Matrix:
                 raise TypeError(
                     f"Invalid type for index: {typ.__name__}.\n"
                     "If you want to apply a mask, perhaps do something like "
@@ -243,14 +240,12 @@ class IndexerResolver:
                     "If you want to assign with a mask, perhaps do something like "
                     f"`x(mask={index.name}.S) << value`."
                 )
-            if typ is TransposedMatrix:
+            if typ is core.matrix.TransposedMatrix:
                 raise TypeError(f"Invalid type for index: {typ.__name__}.")
             try:
                 index = list(index)
             except Exception:
-                from .mask import Mask
-
-                if isinstance(index, Mask):
+                if isinstance(index, core.mask.Mask):
                     raise TypeError(
                         f"Invalid type for index: {typ.__name__}.\n"
                         "If you want to apply a mask, perhaps do something like "
@@ -338,9 +333,7 @@ class AmbiguousAssignOrExtract:
         if input_mask is not None:
             if mask is not None:
                 raise TypeError("mask and input_mask arguments cannot both be given")
-            from .mask import _check_mask
-
-            input_mask = _check_mask(input_mask, self.parent)
+            input_mask = core.mask._check_mask(input_mask, self.parent)
             mask = self._input_mask_to_mask(input_mask, **opts)
         delayed_extractor = self.parent._prep_for_extract(self.resolved_indexes)
         return delayed_extractor.new(dtype, mask=mask, name=name, **opts)
@@ -350,9 +343,10 @@ class AmbiguousAssignOrExtract:
         return self.parent._prep_for_extract(self.resolved_indexes)
 
     def _input_mask_to_mask(self, input_mask, **opts):
-        from .vector import Vector
-
-        if type(input_mask.parent) is Vector and type(self.parent) is not Vector:
+        if (
+            type(input_mask.parent) is core.vector.Vector
+            and type(self.parent) is not core.vector.Vector
+        ):
             rowidx, colidx = self.resolved_indexes.indices
             if rowidx.size is None:
                 if self.parent._ncols != input_mask.parent._size:
@@ -377,7 +371,7 @@ class AmbiguousAssignOrExtract:
                     "only valid when extracting from a single row or column."
                 )
         elif input_mask.parent.shape != self.parent.shape:
-            if type(self.parent) is Vector:
+            if type(self.parent) is core.vector.Vector:
                 attr = "size"
                 shape1 = self.parent._size
                 shape2 = input_mask.parent._size
@@ -473,9 +467,7 @@ class Updater:
             self.parent._delete_element(resolved_indexes)
         else:
             # Delete selection by assigning an empty scalar
-            from .scalar import Scalar
-
-            scalar = Scalar(
+            scalar = core.scalar.Scalar(
                 self.parent.dtype, is_cscalar=False, name="s_empty"  # pragma: is_grbscalar
             )
             self._setitem(resolved_indexes, scalar, is_submask=False)

@@ -3,7 +3,7 @@ from threading import get_ident
 
 import numpy as np
 
-from .. import _config_bool, backend, binary, monoid
+from .. import _config_bool, backend, binary, core, monoid
 from ..dtypes import _INDEX, FP64, INT64, UINT64, _index_dtypes, lookup_dtype, unify
 from ..exceptions import EmptyObject, check_status
 from . import _has_numba, _supports_udfs, automethods, ffi, lib, utils
@@ -624,17 +624,15 @@ class Scalar(BaseType):
 
         This casts to a Vector when using GrB_Scalar from SuiteSparse.
         """
-        from .vector import Vector
-
         if backend == "suitesparse" and not self._is_cscalar:
-            return Vector._from_obj(
+            return core.vector.Vector._from_obj(
                 ffi.cast("GrB_Vector*", self.gb_obj),
                 self.dtype,
                 1,
                 parent=self,
                 name=f"(GrB_Vector){self.name or 's_temp'}" if name is None else name,
             )
-        rv = Vector(self.dtype, size=1, name=name)
+        rv = core.vector.Vector(self.dtype, size=1, name=name)
         if not self._is_empty:
             rv[0] = self
         return rv
@@ -644,10 +642,8 @@ class Scalar(BaseType):
 
         This casts to a Matrix when using GrB_Scalar from SuiteSparse.
         """
-        from .matrix import Matrix
-
         if backend == "suitesparse" and not self._is_cscalar:
-            return Matrix._from_obj(
+            return core.matrix.Matrix._from_obj(
                 ffi.cast("GrB_Matrix*", self.gb_obj),
                 self.dtype,
                 1,
@@ -655,7 +651,7 @@ class Scalar(BaseType):
                 parent=self,
                 name=f"(GrB_Matrix){self.name or 's_temp'}" if name is None else name,
             )
-        rv = Matrix(self.dtype, ncols=1, nrows=1, name=name)
+        rv = core.matrix.Matrix(self.dtype, ncols=1, nrows=1, name=name)
         if not self._is_empty:
             rv[0, 0] = self
         return rv
@@ -702,16 +698,14 @@ class Scalar(BaseType):
     def _ewise_add(self, other, op=monoid.plus, is_infix=False):
         method_name = "ewise_add"
         if is_infix:
-            from .infix import ScalarEwiseAddExpr
-
             # This is a little different than how we handle ewise_add for Vector and
             # Matrix where we are super-careful to handle dtypes well to support UDTs.
             # For Scalar, we're going to let dtypes in expressions resolve themselves.
             # Scalars are more challenging, because they may be literal scalars.
             # Also, we have not yet resolved `op` here, so errors may be different.
-            if isinstance(self, ScalarEwiseAddExpr):
+            if isinstance(self, core.infix.ScalarEwiseAddExpr):
                 self = op(self).new()
-            if isinstance(other, ScalarEwiseAddExpr):
+            if isinstance(other, core.infix.ScalarEwiseAddExpr):
                 other = op(other).new()
             if output_type(self) is not Scalar:  # A literal on the left, as in `op(1 | s)`
                 self = _literal_scalar(other, self, op, within=method_name, argname="left")
@@ -767,16 +761,14 @@ class Scalar(BaseType):
         method_name = "ewise_mult"
         given = other
         if is_infix:
-            from .infix import ScalarEwiseMultExpr
-
             # This is a little different than how we handle ewise_mult for Vector and
             # Matrix where we are super-careful to handle dtypes well to support UDTs.
             # For Scalar, we're going to let dtypes in expressions resolve themselves.
             # Scalars are more challenging, because they may be literal scalars.
             # Also, we have not yet resolved `op` here, so errors may be different.
-            if isinstance(self, ScalarEwiseMultExpr):
+            if isinstance(self, core.infix.ScalarEwiseMultExpr):
                 self = op(self).new()
-            if isinstance(other, ScalarEwiseMultExpr):
+            if isinstance(other, core.infix.ScalarEwiseMultExpr):
                 other = op(other).new()
             if output_type(self) is not Scalar:  # A literal on the left, as in `op(1 & s)`
                 self = _literal_scalar(other, self, op, within=method_name, argname="left")
@@ -836,16 +828,14 @@ class Scalar(BaseType):
     def _ewise_union(self, other, op, left_default, right_default, is_infix=False):
         method_name = "ewise_union"
         if is_infix:
-            from .infix import ScalarEwiseAddExpr
-
             # This is a little different than how we handle ewise_union for Vector and
             # Matrix where we are super-careful to handle dtypes well to support UDTs.
             # For Scalar, we're going to let dtypes in expressions resolve themselves.
             # Scalars are more challenging, because they may be literal scalars.
             # Also, we have not yet resolved `op` here, so errors may be different.
-            if isinstance(self, ScalarEwiseAddExpr):
+            if isinstance(self, core.infix.ScalarEwiseAddExpr):
                 self = op(self, left_default=left_default, right_default=right_default).new()
-            if isinstance(other, ScalarEwiseAddExpr):
+            if isinstance(other, core.infix.ScalarEwiseAddExpr):
                 other = op(other, left_default=left_default, right_default=right_default).new()
             if output_type(self) is not Scalar:  # A literal on the left, as in `op(1 | s)`
                 self = _literal_scalar(other, self, op, within=method_name, argname="left")

@@ -5,7 +5,7 @@ from threading import get_ident
 
 import numpy as np
 
-from .. import backend, binary, monoid, select, semiring
+from .. import backend, binary, core, monoid, select, semiring
 from ..dtypes import _INDEX, FP64, INT64, lookup_dtype, unify
 from ..exceptions import (
     DimensionMismatch,
@@ -2199,11 +2199,15 @@ class Matrix(BaseType):
     def _ewise_add(self, other, op=monoid.plus, is_infix=False):
         method_name = "ewise_add"
         if is_infix:
-            from .infix import MatrixEwiseAddExpr, VectorEwiseAddExpr
-
             other = self._expect_type(
                 other,
-                (Matrix, TransposedMatrix, Vector, MatrixEwiseAddExpr, VectorEwiseAddExpr),
+                (
+                    Matrix,
+                    TransposedMatrix,
+                    Vector,
+                    core.infix.MatrixEwiseAddExpr,
+                    core.infix.VectorEwiseAddExpr,
+                ),
                 within=method_name,
                 argname="other",
                 op=op,
@@ -2211,7 +2215,7 @@ class Matrix(BaseType):
             op = _get_typed_op_from_exprs(op, self, other, kind="binary")
             # Per the spec, op may be a semiring, but this is weird, so don't.
             self._expect_op(op, ("BinaryOp", "Monoid"), within=method_name, argname="op")
-            if isinstance(self, MatrixEwiseAddExpr):
+            if isinstance(self, core.infix.MatrixEwiseAddExpr):
                 self = op(self).new()
             if isinstance(other, InfixExprBase):
                 other = op(other).new()
@@ -2298,11 +2302,15 @@ class Matrix(BaseType):
     def _ewise_mult(self, other, op=binary.times, is_infix=False):
         method_name = "ewise_mult"
         if is_infix:
-            from .infix import MatrixEwiseMultExpr, VectorEwiseMultExpr
-
             other = self._expect_type(
                 other,
-                (Matrix, TransposedMatrix, Vector, MatrixEwiseMultExpr, VectorEwiseMultExpr),
+                (
+                    Matrix,
+                    TransposedMatrix,
+                    Vector,
+                    core.infix.MatrixEwiseMultExpr,
+                    core.infix.VectorEwiseMultExpr,
+                ),
                 within=method_name,
                 argname="other",
                 op=op,
@@ -2310,7 +2318,7 @@ class Matrix(BaseType):
             op = _get_typed_op_from_exprs(op, self, other, kind="binary")
             # Per the spec, op may be a semiring, but this is weird, so don't.
             self._expect_op(op, ("BinaryOp", "Monoid"), within=method_name, argname="op")
-            if isinstance(self, MatrixEwiseMultExpr):
+            if isinstance(self, core.infix.MatrixEwiseMultExpr):
                 self = op(self).new()
             if isinstance(other, InfixExprBase):
                 other = op(other).new()
@@ -2393,11 +2401,15 @@ class Matrix(BaseType):
     def _ewise_union(self, other, op, left_default, right_default, is_infix=False):
         method_name = "ewise_union"
         if is_infix:
-            from .infix import MatrixEwiseAddExpr, VectorEwiseAddExpr
-
             other = self._expect_type(
                 other,
-                (Matrix, TransposedMatrix, Vector, MatrixEwiseAddExpr, VectorEwiseAddExpr),
+                (
+                    Matrix,
+                    TransposedMatrix,
+                    Vector,
+                    core.infix.MatrixEwiseAddExpr,
+                    core.infix.VectorEwiseAddExpr,
+                ),
                 within=method_name,
                 argname="other",
                 op=op,
@@ -2433,7 +2445,7 @@ class Matrix(BaseType):
             op = op.binaryop
 
         if is_infix:
-            if isinstance(self, MatrixEwiseAddExpr):
+            if isinstance(self, core.infix.MatrixEwiseAddExpr):
                 self = op(self, left_default=left, right_default=right).new()
             if isinstance(other, InfixExprBase):
                 other = op(other, left_default=left, right_default=right).new()
@@ -2513,16 +2525,18 @@ class Matrix(BaseType):
     def _mxv(self, other, op=semiring.plus_times, is_infix=False):
         method_name = "mxv"
         if is_infix:
-            from .infix import MatrixMatMulExpr, VectorMatMulExpr
-
             other = self._expect_type(
-                other, (Vector, VectorMatMulExpr), within=method_name, argname="other", op=op
+                other,
+                (Vector, core.infix.VectorMatMulExpr),
+                within=method_name,
+                argname="other",
+                op=op,
             )
             op = _get_typed_op_from_exprs(op, self, other, kind="semiring")
             self._expect_op(op, "Semiring", within=method_name, argname="op")
-            if isinstance(self, MatrixMatMulExpr):
+            if isinstance(self, core.infix.MatrixMatMulExpr):
                 self = op(self).new()
-            if isinstance(other, VectorMatMulExpr):
+            if isinstance(other, core.infix.VectorMatMulExpr):
                 other = op(other).new()
         else:
             other = self._expect_type(other, Vector, within=method_name, argname="other", op=op)
@@ -2574,20 +2588,18 @@ class Matrix(BaseType):
     def _mxm(self, other, op=semiring.plus_times, is_infix=False):
         method_name = "mxm"
         if is_infix:
-            from .infix import MatrixMatMulExpr
-
             other = self._expect_type(
                 other,
-                (Matrix, TransposedMatrix, MatrixMatMulExpr),
+                (Matrix, TransposedMatrix, core.infix.MatrixMatMulExpr),
                 within=method_name,
                 argname="other",
                 op=op,
             )
             op = _get_typed_op_from_exprs(op, self, other, kind="semiring")
             self._expect_op(op, "Semiring", within=method_name, argname="op")
-            if isinstance(self, MatrixMatMulExpr):
+            if isinstance(self, core.infix.MatrixMatMulExpr):
                 self = op(self).new()
-            if isinstance(other, MatrixMatMulExpr):
+            if isinstance(other, core.infix.MatrixMatMulExpr):
                 other = op(other).new()
         else:
             other = self._expect_type(

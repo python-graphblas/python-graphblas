@@ -2,7 +2,7 @@ from functools import lru_cache
 from operator import getitem
 from types import BuiltinFunctionType, ModuleType
 
-from ... import _STANDARD_OPERATOR_NAMES, backend, op
+from ... import _STANDARD_OPERATOR_NAMES, backend, core, op
 from ...dtypes import BOOL, UINT64, _supports_complex, lookup_dtype
 from ...exceptions import UdfParseError
 from .. import _build_delayed, _has_numba, _supports_udfs, ffi, lib
@@ -132,26 +132,29 @@ def _call_op(op, left, right=None, thunk=None, **kwargs):
         )
 
     # op(A, 1) -> apply (or select if thunk provided)
-    from ..matrix import Matrix, TransposedMatrix
-    from ..vector import Vector
-
-    if (left_type := output_type(left)) in {Vector, Matrix, TransposedMatrix}:
+    if (left_type := output_type(left)) in {
+        core.vector.Vector,
+        core.matrix.Matrix,
+        core.matrix.TransposedMatrix,
+    }:
         if thunk is not None:
             return left.select(op, thunk=thunk, **kwargs)
         return left.apply(op, right=right, **kwargs)
-    if (right_type := output_type(right)) in {Vector, Matrix, TransposedMatrix}:
+    if (right_type := output_type(right)) in {
+        core.vector.Vector,
+        core.matrix.Matrix,
+        core.matrix.TransposedMatrix,
+    }:
         return right.apply(op, left=left, **kwargs)
 
-    from ..scalar import Scalar, _as_scalar
-
-    if left_type is Scalar:
+    if left_type is core.scalar.Scalar:
         if thunk is not None:
             return left.select(op, thunk=thunk, **kwargs)
         return left.apply(op, right=right, **kwargs)
-    if right_type is Scalar:
+    if right_type is core.scalar.Scalar:
         return right.apply(op, left=left, **kwargs)
     try:
-        left_scalar = _as_scalar(left, is_cscalar=False)
+        left_scalar = core.scalar._as_scalar(left, is_cscalar=False)
     except Exception:
         pass
     else:

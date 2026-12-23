@@ -671,3 +671,6 @@ _ewise_mult_expr_types = (MatrixEwiseMultExpr, VectorEwiseMultExpr, ScalarEwiseM
 
 # Import infixmethods, which has side effects
 from . import infixmethods  # noqa: E402, F401 isort:skip
+
+# Import slice so that ``core.slice`` works everywhere
+from . import slice as _slice  # noqa: E402, F401 isort:skip

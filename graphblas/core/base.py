@@ -5,7 +5,9 @@ import time
 from contextvars import ContextVar
 from threading import get_ident
 
-from .. import _config_bool, backend
+# Modules that import this one are used as ``core.infix`` etc. An import inside a function would
+# take about 0.5 us in each call
+from .. import _config_bool, backend, core
 from .. import replace as replace_singleton
 from ..exceptions import DomainMismatch, NotImplementedException, check_status
 from . import NULL, ffi, lib
@@ -562,58 +564,46 @@ class BaseType:
         )
 
     def __or__(self, other):
-        from .infix import _ewise_infix_expr, _ewise_mult_expr_types
-
-        if isinstance(other, _ewise_mult_expr_types):
+        if isinstance(other, core.infix._ewise_mult_expr_types):
             raise TypeError(
                 "Cannot mix `|` (ewise_add) with `&` (ewise_mult) expressions due to Python"
                 " operator precedence. Use explicit method calls instead."
             )
-        return _ewise_infix_expr(self, other, method="ewise_add", within="__or__")
+        return core.infix._ewise_infix_expr(self, other, method="ewise_add", within="__or__")
 
     def __ror__(self, other):
-        from .infix import _ewise_infix_expr, _ewise_mult_expr_types
-
-        if isinstance(other, _ewise_mult_expr_types):
+        if isinstance(other, core.infix._ewise_mult_expr_types):
             raise TypeError(
                 "Cannot mix `|` (ewise_add) with `&` (ewise_mult) expressions due to Python"
                 " operator precedence. Use explicit method calls instead."
             )
-        return _ewise_infix_expr(other, self, method="ewise_add", within="__ror__")
+        return core.infix._ewise_infix_expr(other, self, method="ewise_add", within="__ror__")
 
     def __and__(self, other):
-        from .infix import _ewise_add_expr_types, _ewise_infix_expr
-
-        if isinstance(other, _ewise_add_expr_types):
+        if isinstance(other, core.infix._ewise_add_expr_types):
             raise TypeError(
                 "Cannot mix `&` (ewise_mult) with `|` (ewise_add) expressions due to Python"
                 " operator precedence. Use explicit method calls instead."
             )
-        return _ewise_infix_expr(self, other, method="ewise_mult", within="__and__")
+        return core.infix._ewise_infix_expr(self, other, method="ewise_mult", within="__and__")
 
     def __rand__(self, other):
-        from .infix import _ewise_add_expr_types, _ewise_infix_expr
-
-        if isinstance(other, _ewise_add_expr_types):
+        if isinstance(other, core.infix._ewise_add_expr_types):
             raise TypeError(
                 "Cannot mix `&` (ewise_mult) with `|` (ewise_add) expressions due to Python"
                 " operator precedence. Use explicit method calls instead."
             )
-        return _ewise_infix_expr(other, self, method="ewise_mult", within="__rand__")
+        return core.infix._ewise_infix_expr(other, self, method="ewise_mult", within="__rand__")
 
     def __matmul__(self, other):
         if self._is_scalar:
             return NotImplemented
-        from .infix import _matmul_infix_expr
-
-        return _matmul_infix_expr(self, other, within="__matmul__")
+        return core.infix._matmul_infix_expr(self, other, within="__matmul__")
 
     def __rmatmul__(self, other):
         if self._is_scalar:
             return NotImplemented
-        from .infix import _matmul_infix_expr
-
-        return _matmul_infix_expr(other, self, within="__rmatmul__")
+        return core.infix._matmul_infix_expr(other, self, within="__rmatmul__")
 
     def __imatmul__(self, other):
         if self._is_scalar:
@@ -691,9 +681,7 @@ class BaseType:
                 ] = expr
                 return
             elif self._is_scalar:
-                from .infix import InfixExprBase
-
-                if isinstance(expr, InfixExprBase):
+                if isinstance(expr, core.infix.InfixExprBase):
                     # s << (v @ v)
                     expr = expr._to_expr()
                 elif accum is not None:
@@ -705,59 +693,55 @@ class BaseType:
                         descriptor_lookup(**opts)  # Check opts
                     self.value = expr
                     return
-            else:
-                from .infix import InfixExprBase
-                from .matrix import Matrix, MatrixExpression, TransposedMatrix
-
-                if type(expr) is TransposedMatrix and type(self) is Matrix:
-                    if (
-                        cast_op := _store_cast_op(expr.dtype, self.dtype, is_value=True)
-                    ) is not None:
-                        # C << A.T of another UDT type: the cast reads A transposed.
-                        expr = expr.apply(cast_op)
-                    else:
-                        # Transpose (C << A.T)
-                        expr = MatrixExpression(
-                            "transpose",
-                            "GrB_transpose",
-                            [expr],
-                            expr_repr="{0}",
-                            dtype=expr.dtype,
-                            nrows=expr._nrows,
-                            ncols=expr._ncols,
-                        )
-                elif isinstance(expr, InfixExprBase):
-                    # w << (v & v)
-                    expr = expr._to_expr()
+            elif type(expr) is core.matrix.TransposedMatrix and type(self) is core.matrix.Matrix:
+                if (cast_op := _store_cast_op(expr.dtype, self.dtype, is_value=True)) is not None:
+                    # C << A.T of another UDT type: the cast reads A transposed.
+                    expr = expr.apply(cast_op)
                 else:
-                    from .scalar import Scalar
-
-                    if type(expr) is Scalar:
-                        scalar = expr
-                    else:
-                        dtype = _literal_store_dtype(self.dtype, expr)
-                        try:
-                            scalar = Scalar.from_value(expr, dtype, is_cscalar=None, name="")
-                        except TypeError:
-                            raise TypeError(
-                                "Assignment value must be a valid expression type, not "
-                                f"{type(expr)}.\n\nValid expression types include "
-                                f"{type(self).__name__}, {type(self).__name__}Expression, "
-                                "AmbiguousAssignOrExtract, and scalars."
-                            ) from None
-                    updater = self(
-                        mask=mask, accum=accum, replace=replace, input_mask=input_mask, **opts
+                    # Transpose (C << A.T)
+                    expr = core.matrix.MatrixExpression(
+                        "transpose",
+                        "GrB_transpose",
+                        [expr],
+                        expr_repr="{0}",
+                        dtype=expr.dtype,
+                        nrows=expr._nrows,
+                        ncols=expr._ncols,
                     )
-                    updater[...] = scalar
-                    return
+            elif isinstance(expr, core.infix.InfixExprBase):
+                # w << (v & v)
+                expr = expr._to_expr()
+            else:
+                if type(expr) is core.scalar.Scalar:
+                    scalar = expr
+                else:
+                    dtype = _literal_store_dtype(self.dtype, expr)
+                    try:
+                        scalar = core.scalar.Scalar.from_value(
+                            expr, dtype, is_cscalar=None, name=""
+                        )
+                    except TypeError:
+                        raise TypeError(
+                            "Assignment value must be a valid expression type, not "
+                            f"{type(expr)}.\n\nValid expression types include "
+                            f"{type(self).__name__}, {type(self).__name__}Expression, "
+                            "AmbiguousAssignOrExtract, and scalars."
+                        ) from None
+                updater = self(
+                    mask=mask, accum=accum, replace=replace, input_mask=input_mask, **opts
+                )
+                updater[...] = scalar
+                return
 
         if type(self) is not expr.output_type:
             if expr.output_type._is_scalar and _config_bool("autocompute"):
                 self._update(expr.new(), mask, accum, replace, input_mask, opts=opts)
                 return
-            from .scalar import Scalar
-
-            valid = (Scalar, type(self), type(type(self).__name__ + "Expression", (), {}))
+            valid = (
+                core.scalar.Scalar,
+                type(self),
+                type(type(self).__name__ + "Expression", (), {}),
+            )
             valid = valid[1:] if self._is_scalar else valid
             self._expect_type(expr, valid, within="update")
 
@@ -996,24 +980,18 @@ class BaseExpression:
 
         This is useful for supporting other graphblas-compatible APIs in recipes.
         """
-        from .scalar import Scalar
-
-        return Scalar(dtype, is_cscalar=is_cscalar, name=name)
+        return core.scalar.Scalar(dtype, is_cscalar=is_cscalar, name=name)
 
     def _new_vector(self, dtype, size=0, *, name=None):
         """Create a new empty Vector.
 
         This is useful for supporting other graphblas-compatible APIs in recipes.
         """
-        from .vector import Vector
-
-        return Vector(dtype, size, name=name)
+        return core.vector.Vector(dtype, size, name=name)
 
     def _new_matrix(self, dtype, nrows=0, ncols=0, *, name=None):
         """Create a new empty Matrix.
 
         This is useful for supporting other graphblas-compatible APIs in recipes.
         """
-        from .matrix import Matrix
-
-        return Matrix(dtype, nrows, ncols, name=name)
+        return core.matrix.Matrix(dtype, nrows, ncols, name=name)
