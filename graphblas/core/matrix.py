@@ -662,18 +662,22 @@ class Matrix(BaseType):
     @property
     def nrows(self):
         """Number of rows in the Matrix."""
-        scalar = _scalar_index("s_nrows")
-        # TransposedMatrix shares this, and reports against its Matrix (no error function)
+        # TransposedMatrix shares this as ncols, and reports against its Matrix (no error function)
         matrix = self._matrix if self._is_transposed else self
+        if not _is_recording():
+            return matrix._nrows
+        scalar = _scalar_index("s_nrows")
         call("GrB_Matrix_nrows", [_Pointer(scalar, exc_arg=matrix), self])
         return scalar.gb_obj[0]
 
     @property
     def ncols(self):
         """Number of columns in the Matrix."""
-        scalar = _scalar_index("s_ncols")
-        # TransposedMatrix shares this, and reports against its Matrix (no error function)
+        # TransposedMatrix shares this as nrows, and reports against its Matrix (no error function)
         matrix = self._matrix if self._is_transposed else self
+        if not _is_recording():
+            return matrix._ncols
+        scalar = _scalar_index("s_ncols")
         call("GrB_Matrix_ncols", [_Pointer(scalar, exc_arg=matrix), self])
         return scalar.gb_obj[0]
 
@@ -685,6 +689,8 @@ class Matrix(BaseType):
     @property
     def nvals(self):
         """Number of non-empty values in the Matrix."""
+        if not _is_recording():
+            return self._nvals
         scalar = _scalar_index("s_nvals")
         # TransposedMatrix shares this, and reports against its Matrix (no error function)
         matrix = self._matrix if self._is_transposed else self

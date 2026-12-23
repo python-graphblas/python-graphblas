@@ -1072,3 +1072,61 @@ def test_indexparse_fancy_unaffected():
     (fi, fx), (si, sx) = fast[1], slow[1]
     assert np.array_equal(fi, si)
     assert np.array_equal(fx, sx)
+
+
+# --------------------------------------------------------------------------- #
+# nrows, ncols, size, nvals
+# --------------------------------------------------------------------------- #
+
+
+def _sizes(x):
+    return (x.size, x.nvals) if x.ndim == 1 else (x.nrows, x.ncols, x.nvals)
+
+
+def _check_sizes(x, expected):
+    """Compare the sizes that ``x`` remembers with those that GraphBLAS gives while recording."""
+    fast = _sizes(x)
+    with Recorder() as rec:
+        slow = _sizes(x)
+    assert fast == slow == expected
+    assert list(map(type, fast)) == list(map(type, slow)) == [int] * len(expected)
+    assert len(rec.data) == len(expected)
+
+
+def test_sizes():
+    v = Vector.from_coo(np.array([0, 3]), 1, size=np.int32(5))
+    A = Matrix.from_coo([0, 3], [1, 1], 1, nrows=np.uint8(5), ncols=2)
+    _check_sizes(v, (5, 2))
+    _check_sizes(A, (5, 2, 2))
+    _check_sizes(A.T, (2, 5, 2))
+    _check_sizes(A.T.T, (5, 2, 2))
+    _check_sizes(v._as_matrix(), (5, 1, 2))
+    del A[0, 1]
+    v[1] = 2  # may be pending
+    _check_sizes(v, (5, 3))
+    _check_sizes(A, (5, 2, 1))
+    v.resize(3)
+    A.resize(np.int64(7), 1)
+    _check_sizes(v, (3, 2))
+    _check_sizes(A, (7, 1, 0))
+    _check_sizes(A.dup(), (7, 1, 0))
+    _check_sizes(Matrix(int), (0, 0, 0))
+
+
+@pytest.mark.skipif("not suitesparse")
+def test_sizes_of_objects_that_suitesparse_makes():
+    v = Vector.from_coo([0, 3], 1, size=5)
+    A = Matrix.from_coo([0, 3], [1, 1], 1, nrows=5, ncols=2)
+    _check_sizes(Vector.ss.deserialize(v.ss.serialize()), (5, 2))
+    _check_sizes(Matrix.ss.deserialize(A.ss.serialize()), (5, 2, 2))
+    _check_sizes(A.ss.reshape(2, 5), (2, 5, 2))
+    A.ss.reshape(10, 1, inplace=True)
+    _check_sizes(A, (10, 1, 2))
+    for tile, ncols in zip(A.ss.split([10, [1]])[0], [1], strict=True):
+        _check_sizes(tile, (10, ncols, 2))
+    H = Matrix.from_coo([0, 3000], [1, 1], 1, nrows=5000, ncols=5000)
+    H.ss.config["sparsity_control"] = "hypersparse"
+    Y = H.ss.unpack_hyperhash(compute=True)
+    if Y is not None:
+        _check_sizes(Y, (5000, Y.shape[1], Y._nvals))
+        assert Y.shape[1] > 0

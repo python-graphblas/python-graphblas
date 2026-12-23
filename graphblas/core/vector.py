@@ -572,6 +572,8 @@ class Vector(BaseType):
     @property
     def size(self):
         """Size of the Vector."""
+        if not _is_recording():
+            return self._size
         scalar = _scalar_index("s_size")
         call("GrB_Vector_size", [_Pointer(scalar, exc_arg=self), self])
         return scalar.gb_obj[0]
@@ -584,6 +586,8 @@ class Vector(BaseType):
     @property
     def nvals(self):
         """Number of non-empty values in the Vector."""
+        if not _is_recording():
+            return self._nvals
         scalar = _scalar_index("s_nvals")
         call("GrB_Vector_nvals", [_Pointer(scalar, exc_arg=self), self])
         return scalar.gb_obj[0]
