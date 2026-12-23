@@ -17,8 +17,7 @@ import numpy as np
 import graphblas as gb
 from graphblas import Matrix, Scalar, Vector, binary, dtypes, semiring
 from graphblas.core import _supports_udfs, lib
-from graphblas.core.ss import version_major, version_minor
-from graphblas.core.ss.jit_config import jit_compiler_is_usable
+from graphblas.core.ss.jit_config import _enable_jit_for_udt
 
 print("package:", gb.__file__)
 N = 100
@@ -42,10 +41,13 @@ def load_kernel(k):
     lib.GrB_Matrix_wait(A.gb_obj[0], lib.GrB_MATERIALIZE)
     return np.array_equal(A.to_coo()[2], expected)
 
-config["jit_c_control"] = "on"
-usable = jit_compiler_is_usable() and load_kernel(2) and config["jit_c_control"] == "on"
+# Through cmake (on Windows) each kernel would take several seconds
+usable = not config["jit_use_cmake"] and _enable_jit_for_udt()
 print("usable:", usable)
-print("shows the bug:", usable and not load_kernel(3))
+if not usable:
+    raise SystemExit
+load_kernel(2)
+print("shows the bug:", not load_kernel(3))
 
 def first(x):
     return tuple(int(i[0]) for i in x.to_coo(values=False)[:x.ndim])
@@ -156,7 +158,12 @@ def test_deleted_entries_of_udts_are_removed_correctly(tmp_path):
     # The wrong kernel must not get into the user's cache
     env = dict(os.environ, PYTHONPATH=pythonpath, GRAPHBLAS_CACHE_PATH=str(tmp_path))
     result = subprocess.run(
-        [sys.executable, "-c", _SCRIPT], capture_output=True, text=True, check=False, env=env
+        [sys.executable, "-c", _SCRIPT],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=env,
+        timeout=600,
     )
     report = f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
     assert result.returncode == 0, report
