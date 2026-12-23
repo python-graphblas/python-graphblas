@@ -664,7 +664,8 @@ class Matrix(BaseType):
         """Number of rows in the Matrix."""
         # TransposedMatrix shares this as ncols, and reports against its Matrix (no error function)
         matrix = self._matrix if self._is_transposed else self
-        if not _is_recording():
+        # An exported object is NULL, and GraphBLAS raises the error for it
+        if matrix.gb_obj[0] and not _is_recording():
             return matrix._nrows
         scalar = _scalar_index("s_nrows")
         call("GrB_Matrix_nrows", [_Pointer(scalar, exc_arg=matrix), self])
@@ -675,7 +676,8 @@ class Matrix(BaseType):
         """Number of columns in the Matrix."""
         # TransposedMatrix shares this as nrows, and reports against its Matrix (no error function)
         matrix = self._matrix if self._is_transposed else self
-        if not _is_recording():
+        # An exported object is NULL, and GraphBLAS raises the error for it
+        if matrix.gb_obj[0] and not _is_recording():
             return matrix._ncols
         scalar = _scalar_index("s_ncols")
         call("GrB_Matrix_ncols", [_Pointer(scalar, exc_arg=matrix), self])

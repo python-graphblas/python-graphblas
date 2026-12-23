@@ -572,7 +572,8 @@ class Vector(BaseType):
     @property
     def size(self):
         """Size of the Vector."""
-        if not _is_recording():
+        # An exported object is NULL, and GraphBLAS raises the error for it
+        if self.gb_obj[0] and not _is_recording():
             return self._size
         scalar = _scalar_index("s_size")
         call("GrB_Vector_size", [_Pointer(scalar, exc_arg=self), self])
