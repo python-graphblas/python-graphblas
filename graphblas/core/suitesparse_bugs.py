@@ -273,9 +273,14 @@ def _cast_inputs(output, op, args):
     If ``C(accum) << A @ B`` uses the same operator to accumulate as to add, and C has every
     entry, SuiteSparse:GraphBLAS adds to C in place. That method reads the values of A and B as if
     they had the types of the operator. For example, it reads the integer 10 as the float 4.9e-323.
+
+    A UDT cannot be cast. If it is not the type of the operator, then its values are not used, as in
+    ``plus_pair``.
     """
     dtypes = (op.type, op.type if op._type2 is None else op._type2)
-    casts = [x.dtype != dtype for x, dtype in zip(args, dtypes, strict=False)]
+    casts = [
+        x.dtype != dtype and not x.dtype._is_udt for x, dtype in zip(args, dtypes, strict=False)
+    ]
     if not any(casts) or not _is_full(output):
         return args
     return [
