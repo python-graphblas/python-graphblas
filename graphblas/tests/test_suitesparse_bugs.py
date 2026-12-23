@@ -589,6 +589,63 @@ def test_delete_from_object_that_becomes_full(n, dtype):
                 assert_array_equal(y.to_coo()[-1], values[:-1])
 
 
+@pytest.mark.parametrize("dtypes", [("FP64", "INT64"), ("BOOL", "FP64"), ("FP32", "INT8")])
+@pytest.mark.parametrize("name", ["plus_times", "min_plus", "plus_first", "plus_second"])
+def test_accum_product_of_mixed_types(dtypes, name):
+    """A product of two types is right if it is accumulated into an output with every entry.
+
+    Without the workaround, the values of an input are read as if they had the other type.
+    """
+    x = np.array([[1, 0], [0, 1], [0, 1], [0, 0]])  # 0 is missing
+    y = np.array([[10, 20], [30, 40]])
+    left, right = dtypes
+    op = getattr(semiring, name)
+    accum = getattr(binary, name.split("_")[0])
+    for first, second in [(left, right), (right, left)]:
+        A = Matrix.from_dense(x, dtype=first, missing_value=0)
+        B = Matrix.from_dense(y, dtype=second)
+        v = B[0, :].new()
+        A_by_column = A.T.new()
+        B_by_column = B.T.new()
+        for expr in [
+            A.mxv(v, op),
+            A_by_column.T.mxv(v, op),
+            v.vxm(A.T, op),
+            v.vxm(A_by_column, op),
+            A.mxm(B, op),
+            A.mxm(B_by_column.T, op),
+            v.inner(v.dup(first), op),
+        ]:
+            product = expr.new()
+            cls = type(product)
+            for value in [100, 5]:
+                shape = product.shape
+                if product.ndim == 0:
+                    output = Scalar.from_value(value, dtype=product.dtype)
+                    expected = output.dup()
+                else:
+                    output = cls.from_scalar(value, *shape, dtype=product.dtype)
+                    expected = output.dup()
+                output(accum) << expr
+                expected(accum) << product
+                assert output.isequal(expected)
+
+
+def test_accum_reduction_with_other_type():
+    """A reduction to another type is right if it is accumulated into an output with every entry."""
+    x = np.array([[1, 2], [0, 3], [4, 0]])
+    for dtype in ["INT64", "FP32", "INT8"]:
+        A = Matrix.from_dense(x, dtype=dtype, missing_value=0)
+        for expr, axis in [
+            (A.reduce_rowwise(monoid.plus["FP64"]), 1),
+            (A.T.reduce_columnwise(monoid.plus["FP64"]), 1),
+            (A.reduce_columnwise(monoid.plus["FP64"]), 0),
+        ]:
+            w = Vector.from_scalar(100.0, x.shape[1 - axis])
+            w(binary.plus) << expr
+            assert_array_equal(w.to_dense(), 100 + x.sum(axis))
+
+
 def test_masked_product_returns():
     """A product returns if its mask is dense and an operand has a row of more than 256 entries.
 

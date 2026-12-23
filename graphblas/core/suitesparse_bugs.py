@@ -27,6 +27,8 @@ _turn_mask             ``C(M.S, accum) << A.ewise_mult(B)`` is wrong or        n
                        crashes if M is stored by column and C by row
 _avoid_dot_product     ``semiring.ss.min_firsti`` and others that return an     not yet
                        index are wrong if few rows of an operand have entries
+_cast_inputs           ``w(plus) << A @ v`` is wrong if A and v have            10.0.0
+                       different types and w has every entry
 _avoid_hash_method     ``w(m.S) << v @ A`` never returns if m is bitmap and a   not yet
                        row of A has more than 256 entries
 _fills_output          ``del w[0]; w[:] = 1`` leaves out an entry              not yet
@@ -79,6 +81,8 @@ def avoid_bugs(output, expr, mask, accum, replace, opts):
     if method in _SUMS:
         if _IS_BEFORE_10_1 and expr.op.is_positional:
             _sort_indices(args)
+        elif _IS_BEFORE_10_1 and mask is None and accum is not None:
+            args = _cast_inputs(output, expr.op, args)
         if expr.op._returns_output_index and any(_is_hypersparse(arg) for arg in args):
             opts = _avoid_dot_product(opts)
     elif method in {"apply", "transpose"}:
@@ -259,6 +263,33 @@ def _sort_indices(args):
     for arg in args:
         if getattr(arg, "ndim", 0) > 0:  # a C scalar of a UDT has no ndim
             arg.wait()
+
+
+def _cast_inputs(output, op, args):
+    """Cast the inputs of a product or reduction to the types of its operator.
+
+    If ``C(accum) << A @ B`` uses the same operator to accumulate as to add, and C has every
+    entry, SuiteSparse:GraphBLAS adds to C in place. That method reads the values of A and B as if
+    they had the types of the operator. For example, it reads the integer 10 as the float 4.9e-323.
+    """
+    dtypes = (op.type, op.type if op._type2 is None else op._type2)
+    casts = [x.dtype != dtype for x, dtype in zip(args, dtypes, strict=False)]
+    if not any(casts) or not _is_full(output):
+        return args
+    return [
+        _cast(x, dtype) if cast else x for x, dtype, cast in zip(args, dtypes, casts, strict=False)
+    ]
+
+
+def _cast(x, dtype):
+    """Return a copy of ``x`` with another type, stored by row if ``x`` is, or by column."""
+    parent = _get_matrix(x)
+    copy = type(parent)(dtype, *parent.shape)
+    if x.ndim == 2:
+        orientation = _get_option(parent, ss_lib.GxB_FORMAT)
+        ss_lib.GxB_Matrix_Option_set_INT32(copy.gb_obj[0], ss_lib.GxB_FORMAT, orientation)
+    copy[...] = parent
+    return copy if parent is x else copy.T
 
 
 def _copy_output(output, args, mask):
