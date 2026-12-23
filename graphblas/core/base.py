@@ -302,6 +302,10 @@ def _assign_literal(output, value, mask, accum, replace, opts):
 def _call_deleting(cfunc_name, args):
     """``call`` that may delete entries of ``args[0]``, which has a UDT; see udt_deletes.py."""
     output = args[0]
+    if get_ident() != _sole[0]:
+        # Here, a new thread waits for a read of the first thread, which may itself wait for
+        # the lock of ``jit_paused``
+        _finish_pending(())
     if type(output.gb_obj) is DeletedEntries:
         output.gb_obj = output.gb_obj.gb_obj  # no need to remove them yet
     try:

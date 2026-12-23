@@ -20,8 +20,10 @@ import pytest
 
 import graphblas as gb
 from graphblas import Matrix, Vector
+from graphblas.core import _supports_udfs as supports_udfs  # noqa: F401
 from graphblas.core import base, lib
 from graphblas.core.descriptor import call_in_context
+from graphblas.core.ss.jit_config import jit_lock
 from graphblas.core.utils import libget
 
 from .conftest import autocompute
@@ -269,6 +271,39 @@ def test_second_thread_waits_for_a_slow_read_in_context(sole_thread, monkeypatch
         thread.join(timeout=30)
     assert done_early == []
     assert done == [13]
+
+
+@pytest.mark.skipif("not supports_udfs")
+def test_second_thread_waits_without_the_jit_lock(sole_thread):
+    """The read that the second thread waits for may need the lock that pauses the JIT.
+
+    The second thread takes that lock too, to delete an entry of a UDT. If it held it while it
+    waits, neither thread would go on for a while.
+    """
+    udt = gb.dtypes.register_anonymous(np.dtype([("x", np.int64), ("y", np.int8)]), "JitLock")
+    v = Vector.from_coo([0, 1], np.zeros(2, udt.np_type), dtype=udt)
+    namespace = {"_sole": base._sole}
+    exec(_READ, namespace)  # noqa: S102
+    lock = threading.Lock()
+
+    def first():
+        share(False, threading.get_ident(), threading.get_ident())
+        namespace["read"](lock.acquire)
+
+    threads = [threading.Thread(target=first), threading.Thread(target=lambda: v.__delitem__(0))]
+    with lock:
+        for thread in threads:
+            thread.start()
+            thread.join(timeout=0.3)
+        waits = threads[1].is_alive()
+        is_free = jit_lock.acquire(blocking=False)
+        if is_free:
+            jit_lock.release()
+    for thread in threads:
+        thread.join(timeout=30)
+    assert waits
+    assert is_free
+    assert v.nvals == 1
 
 
 def test_something_on_top_of_a_read(sole_thread, monkeypatch):
