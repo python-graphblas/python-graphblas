@@ -214,7 +214,7 @@ def test_fork_while_the_jit_is_paused():
     repo_root = pathlib.Path(__file__).resolve().parents[2]
     pythonpath = os.pathsep.join(filter(None, [str(repo_root), os.environ.get("PYTHONPATH")]))
     result = subprocess.run(
-        [sys.executable, "-c", _FORK_SCRIPT],
+        [sys.executable, "-X", "faulthandler", "-c", _FORK_SCRIPT],
         capture_output=True,
         text=True,
         check=False,
