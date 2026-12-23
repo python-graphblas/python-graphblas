@@ -174,3 +174,51 @@ def test_deleted_entries_of_udts_are_removed_correctly(tmp_path):
     assert "done" in lines, report
     assert "wrong" not in lines, report
     assert "control changed" not in lines, report
+
+
+_FORK_SCRIPT = """
+import os, signal, threading, warnings
+warnings.simplefilter("ignore", DeprecationWarning)  # fork() of a process with threads
+import numpy as np
+import graphblas as gb
+from graphblas import Vector
+from graphblas.core.udt_deletes import jit_paused
+
+v = Vector.from_coo([0, 1], np.zeros((2, 3)), size=3)
+control = gb.ss.config["jit_c_control"]
+paused, stop = threading.Event(), threading.Event()
+
+def pause():
+    with jit_paused():
+        paused.set()
+        stop.wait()
+
+thread = threading.Thread(target=pause)
+thread.start()
+paused.wait()
+pid = os.fork()
+if pid == 0:
+    signal.alarm(30)  # ends the child if it waits for the lock
+    del v[0]
+    os._exit(0 if v.nvals == 1 and gb.ss.config["jit_c_control"] == control else 3)
+_, status = os.waitpid(pid, 0)
+stop.set()
+thread.join()
+print("child exit", os.waitstatus_to_exitcode(status))
+"""
+
+
+@pytest.mark.skipif("not suitesparse or not hasattr(os, 'fork')")
+def test_fork_while_the_jit_is_paused():
+    """The child has neither the lock of the parent's thread nor its pause of the JIT."""
+    repo_root = pathlib.Path(__file__).resolve().parents[2]
+    pythonpath = os.pathsep.join(filter(None, [str(repo_root), os.environ.get("PYTHONPATH")]))
+    result = subprocess.run(
+        [sys.executable, "-c", _FORK_SCRIPT],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=dict(os.environ, PYTHONPATH=pythonpath),
+        timeout=120,
+    )
+    assert "child exit 0" in result.stdout, f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"

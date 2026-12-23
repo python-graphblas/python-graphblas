@@ -15,6 +15,7 @@ We make such a call with ``base.call_deleting``. It pauses the JIT, and leaves a
 MAINT 2026-12-22: remove this when we need SuiteSparse:GraphBLAS 10.6 or newer.
 """
 
+import os
 import threading
 from contextlib import contextmanager
 from weakref import ref
@@ -27,6 +28,7 @@ from .ss import version_major, version_minor
 # The vanilla backend never compiles kernels
 HAS_BUG = backend == "suitesparse" and (version_major, version_minor) < (10, 6)
 jit_lock = threading.RLock()  # the JIT control is global
+_paused = []  # the JIT controls to return to, one for each ``jit_paused`` that is active
 
 
 @contextmanager
@@ -34,11 +36,25 @@ def jit_paused():
     control = ffi.new("int32_t*")
     with jit_lock:
         lib.GxB_Global_Option_get_INT32(lib.GxB_JIT_C_CONTROL, control)
+        _paused.append(control[0])
         lib.GxB_Global_Option_set_INT32(lib.GxB_JIT_C_CONTROL, lib.GxB_JIT_PAUSE)
         try:
             yield
         finally:
             lib.GxB_Global_Option_set_INT32(lib.GxB_JIT_C_CONTROL, control[0])
+            del _paused[-1:]
+
+
+def _reinit_after_fork():
+    """In a forked child, end the pause of a thread that only the parent has."""
+    jit_lock._at_fork_reinit()
+    if _paused:
+        lib.GxB_Global_Option_set_INT32(lib.GxB_JIT_C_CONTROL, _paused[0])
+        _paused.clear()
+
+
+if hasattr(os, "register_at_fork"):  # pragma: no branch (not on Windows)
+    os.register_at_fork(after_in_child=_reinit_after_fork)
 
 
 class DeletedEntries:
