@@ -639,11 +639,11 @@ def test_accum_product_of_mixed_types(dtypes, name):
 def test_accum_product_that_ignores_a_udt():
     """An input with a UDT may be accumulated if the operator does not use its values."""
     udt = dtypes.register_anonymous(np.dtype([("x", np.int64), ("y", np.int64)], align=True))
-    U = Matrix.from_coo([0, 0, 1], [0, 1, 1], np.ones(3, dtype=udt.np_type), dtype=udt)
+    U = Matrix.from_scalar((1, 1), 2, 2, dtype=udt)
     A = Matrix.from_dense([[1, 2], [3, 4]])
     for expr, expected in [
-        (semiring.plus_pair(U @ A), [[9, 9], [8, 8]]),
-        (semiring.plus_first["FP64"](A @ U), [[8, 10], [10, 14]]),
+        (semiring.plus_pair(U @ A), [[9, 9], [9, 9]]),
+        (semiring.plus_first["FP64"](A @ U), [[10, 10], [14, 14]]),
     ]:
         C = Matrix.from_scalar(7, 2, 2, dtype=expr.dtype)
         C(binary.plus) << expr
