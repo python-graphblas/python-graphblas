@@ -245,6 +245,16 @@ def test_second_thread_does_not_wait_for_other_functions(sole_thread):
     assert B.to_coo()[1].tolist() == [13]
 
 
+def test_after_the_first_thread_has_ended(sole_thread, finishers):
+    """The next thread to use GraphBLAS is then the only one, as after a thread that loads data."""
+    share(False, None, 0)
+    run_in_thread(lambda: Vector.from_coo([0], 1).nvals)
+    assert deleted_matrix().nvals == 13
+    assert base._sole[0] == threading.get_ident()
+    assert not base._threads_share
+    assert finishers == []
+
+
 def test_first_thread_reads_while_the_second_waits(sole_thread, finishers):
     """The first thread takes the locks as soon as a second one comes, without waiting for it."""
     A = deleted_matrix()
@@ -421,12 +431,12 @@ def test_a_null_handle_is_left_to_the_call(sole_thread):
 
 
 @pytest.mark.skipif("not hasattr(os, 'register_at_fork')")  # Windows locks lack the reset
-def test_reinit_frees_held_locks():
-    """``_reinit_pending_locks``, which a forked child runs, frees a lock left held."""
+def test_reinit_frees_held_locks(sole_thread):
+    """``_reinit_after_fork``, which a forked child runs, frees a lock left held."""
     lock = base._pending_locks[0]
     lock.acquire()  # as the parent's thread, which the child does not have, held it
     try:
-        base._reinit_pending_locks()
+        base._reinit_after_fork()
         assert not lock.locked()
     finally:
         if lock.locked():  # pragma: no cover (safety: keep later tests from waiting on it)
@@ -439,28 +449,31 @@ warnings.simplefilter("ignore", DeprecationWarning)  # fork() of a process with 
 import graphblas as gb
 
 gb.init(sys.argv[1], blocking=False)
-from graphblas import Matrix
+from graphblas import Matrix, Vector
 from graphblas.core import base, ffi, lib
 
 held, stop = threading.Event(), threading.Event()
 
 
 def hold():
-    # As threads finishing objects, and a second thread that waits, would at the fork
+    # As threads finishing objects, and one that is the second to use GraphBLAS, at the fork
+    Vector.from_coo([0], 1).nvals
     for lock in (base._sole_lock, *base._pending_locks):
         lock.acquire()
     held.set()
     stop.wait()
 
 
+Vector.from_coo([0], 1).nvals
 threading.Thread(target=hold, daemon=True).start()
 held.wait()
+assert base._threads_share
 pid = os.fork()
 if pid == 0:
     A = Matrix.from_coo(list(range(20)), list(range(20)), 1.0)
     for i in range(0, 20, 3):
         del A[i, i]
-    # Only one thread has used GraphBLAS, so a read leaves the deleted entries
+    # The child has one thread, so a read leaves the deleted entries
     one_thread = base._sole[0] == threading.get_ident()
     field = getattr(lib, "GxB_WILL_WAIT", None) if gb.backend == "suitesparse" else None
     if field is not None:
@@ -484,8 +497,8 @@ def test_fork_while_a_thread_holds_a_lock():
     """A child forked while another thread holds a stripe lock can still read with threads.
 
     The child gets the locks as they were, held by a thread it does not have; without
-    ``os.register_at_fork`` its first threaded read of an object would wait forever. The
-    thread that forked is still the only one to use GraphBLAS, so its reads leave deferred work.
+    ``os.register_at_fork`` its first threaded read of an object would wait forever. Two threads
+    of the parent have used GraphBLAS, but the child has one, so its reads leave deferred work.
     """
     package_root = pathlib.Path(gb.__file__).resolve().parents[1]
     pythonpath = os.pathsep.join(filter(None, [str(package_root), os.environ.get("PYTHONPATH")]))

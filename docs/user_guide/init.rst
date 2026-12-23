@@ -144,7 +144,8 @@ entries are removed later, and a lookup table for a very sparse Matrix is built 
 Matrix is new and unchanged. The next operation that reads the object does that work in place. If
 several threads read the object at once, each would do it at the same time, and the object would
 be corrupted. So once a second thread uses python-graphblas, that work is done once, under a
-lock, before GraphBLAS reads the object. ``wait()`` does the work ahead of time.
+lock, before GraphBLAS reads the object. ``wait()`` does the work ahead of time. The first use by a
+second thread waits until an operation that the first thread is running has ended.
 
 As long as only one thread uses python-graphblas, nothing changes, even if other threads run, as
 they do in Jupyter. After a second thread has used it, and until the program ends, each read of a

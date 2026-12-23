@@ -48,8 +48,9 @@ def _is_recording():
 # the threads that come later find nothing to do.
 #
 # ``_sole[0]`` is the thread that may read without this: the first one to use GraphBLAS, until
-# another one does. It is 0 before the first and None after the second, for good. Threads that
-# never use GraphBLAS do not count: a Jupyter kernel always runs several of its own.
+# another one does while the first still runs. It is 0 before the first and None after the
+# second, for good. Threads that never use GraphBLAS do not count: a Jupyter kernel always runs
+# several of its own.
 _sole = [0]
 _first_thread = None
 _threads_share = False  # whether reads take the locks; set once the first thread's read ended
@@ -94,7 +95,7 @@ def _is_sole_thread():
     with _sole_lock:
         if _threads_share:
             return False
-        if _first_thread is None:
+        if _first_thread not in sys._current_frames():  # None, or it has ended
             _first_thread = _sole[0] = ident
             return True
         _sole[0] = None
@@ -112,14 +113,18 @@ _PENDING_STRIPES = 61
 _pending_locks = tuple(threading.Lock() for _ in range(_PENDING_STRIPES))
 
 
-def _reinit_pending_locks():
-    """In a forked child, free the locks a thread of the parent held at the fork."""
+def _reinit_after_fork():
+    """In a forked child, which has one thread, free the locks and start anew."""
+    global _first_thread, _threads_share
     for lock in (_sole_lock, *_pending_locks):
         lock._at_fork_reinit()
+    _threads_share = False
+    _first_thread = None
+    _sole[0] = 0
 
 
 if hasattr(os, "register_at_fork"):  # pragma: no branch (not on Windows)
-    os.register_at_fork(after_in_child=_reinit_pending_locks)
+    os.register_at_fork(after_in_child=_reinit_after_fork)
 # What GraphBLAS reads when handed an object of a type, as ``finish(obj)``: a Matrix or a
 # Vector (``_pending_finisher``, registered by matrix.py and vector.py), or what a
 # TransposedMatrix or a mask reads. GrB_Scalar has no deferred work.
