@@ -1,11 +1,16 @@
 """Updates that are wrong, or crash, without the workarounds in core/suitesparse_bugs.py."""
 
 import itertools
+import os
+import subprocess
+import sys
+from pathlib import Path
 
 import numpy as np
 import pytest
 from numpy.testing import assert_array_equal
 
+import graphblas as gb
 from graphblas import (
     Matrix,
     Scalar,
@@ -582,3 +587,102 @@ def test_delete_from_object_that_becomes_full(n, dtype):
                 assert y.nvals == n - 1
                 assert indices[-1] not in y
                 assert_array_equal(y.to_coo()[-1], values[:-1])
+
+
+def test_masked_product_returns():
+    """A product returns if its mask is dense and an operand has a row of more than 256 entries.
+
+    Without the workaround, SuiteSparse:GraphBLAS loops forever, and cannot be interrupted. So
+    try it first in a process that can be killed. It is then safe to do in this process.
+    """
+    repo_root = Path(__file__).resolve().parents[2]
+    params = gb._init_params
+    code = (
+        "import graphblas as gb\n"
+        f"gb.init({params['backend']!r}, blocking={params['blocking']})\n"
+        "from graphblas.tests.test_suitesparse_bugs import check_masked_products\n"
+        "check_masked_products()\n"
+    )
+    env = dict(os.environ, PYTHONPATH=str(repo_root))
+    subprocess.run([sys.executable, "-c", code], check=True, env=env, timeout=120)
+    check_masked_products()
+
+
+def check_masked_products():
+    def sparse(x):
+        # from_dense would make it bitmap
+        cls, sizes = (Vector, ["size"]) if x.ndim == 1 else (Matrix, ["nrows", "ncols"])
+        return cls.from_coo(*x.nonzero(), x[x != 0], **dict(zip(sizes, x.shape, strict=True)))
+
+    n = 10_000
+    plus_times = semiring.plus_times
+    methods = [{}]
+    if suitesparse:
+        methods += [{"axb_method": x} for x in ["hash", "saxpy", "gustavson", "dot"]]
+
+    # A mask for every column, as a Vector, and one for 4 rows of n columns. ``full`` has every
+    # entry, but some are false.
+    selected = np.arange(4 * n).reshape(4, n) % 5 < 3
+    bitmap = Matrix.from_dense(selected, missing_value=False)
+    full = Matrix.from_dense(selected)
+    # Few entries in all, but more than 256 in a row
+    row = np.zeros(n, int)
+    row[::33] = np.arange(1, 305)
+    few = np.zeros((4, n), int)
+    few[1] = row
+    many = np.zeros((100, n), int)
+    many[::3] = row
+    B = np.zeros((4, 100), int)
+    B[0, 3] = B[2, [6, 9]] = 1
+
+    def check(expr, expected):
+        masks = [(bitmap, False, "auto"), (bitmap, True, "auto"), (full, True, "auto")]
+        if suitesparse:
+            masks.append((full, True, "sparse"))
+        for M, value, sparsity in masks:
+            allowed = selected
+            if expected.ndim == 1:
+                M = M[0, :].new()
+                allowed = selected[0]
+            elif expected.shape != selected.shape:
+                M = M.T.new()
+                allowed = selected.T
+            else:
+                M = M.dup()
+            if suitesparse:
+                M.ss.config["sparsity_control"] = sparsity
+            mask = M.V if value else M.S
+            old = np.full(expected.shape, 7)
+            for opts in methods:
+                result = expr.new(mask=mask, **opts)
+                assert_array_equal(result.to_dense(fill_value=0), np.where(allowed, expected, 0))
+                result = type(M).from_dense(old)
+                result(mask, binary.plus, **opts) << expr
+                assert_array_equal(result.to_dense(), np.where(allowed, old + expected, old))
+                result = type(M).from_dense(old)
+                result(mask, replace=True, **opts) << expr
+                assert_array_equal(result.to_dense(fill_value=0), np.where(allowed, expected, 0))
+
+    A = sparse(few)
+    v = sparse(np.array([0, 2, 0, 0]))
+    w = sparse(row)
+    check(plus_times(v @ A), 2 * row)
+    check(plus_times(A.T @ v), 2 * row)
+    check(A.reduce_columnwise(monoid.plus), row)
+    check(A.T.reduce_rowwise(monoid.plus), row)
+    check(v.outer(w), 2 * few)
+
+    # With more to multiply, the workaround chooses another method
+    A = sparse(many)
+    by_output = sparse(many[:50].T)
+    v = sparse(B[2])
+    B = sparse(B)
+    product = np.outer([1, 0, 2, 0], row)
+    check(plus_times(v @ A), 2 * row)
+    check(plus_times(by_output @ v[:50].new()), 2 * row)
+    check(plus_times(B @ A), product)
+    check(plus_times(A.T @ B.T), product.T)
+    check(plus_times(Vector.from_scalar(1, 6) @ sparse(many[:6])), 2 * row)
+    if suitesparse:
+        with pytest.raises(ValueError, match="bad_option"):
+            plus_times(v @ A).new(mask=bitmap[0, :].new().S, bad_option=1)

@@ -27,6 +27,8 @@ _turn_mask             ``C(M.S, accum) << A.ewise_mult(B)`` is wrong or        n
                        crashes if M is stored by column and C by row
 _avoid_dot_product     ``semiring.ss.min_firsti`` and others that return an     not yet
                        index are wrong if few rows of an operand have entries
+_avoid_hash_method     ``w(m.S) << v @ A`` never returns if m is bitmap and a   not yet
+                       row of A has more than 256 entries
 _fills_output          ``del w[0]; w[:] = 1`` leaves out an entry              not yet
 prepare_to_remove      ``w[1] = 1; del w[1]`` crashes if w[1] was the only     not yet
                        element missing from w
@@ -40,6 +42,7 @@ import math
 
 from suitesparse_graphblas import lib as ss_lib
 
+from .. import backend
 from ..select import valuene
 from . import ffi
 from .descriptor import lookup as descriptor_lookup
@@ -49,7 +52,8 @@ from .ss import version_major, version_minor
 _IS_BEFORE_10_1 = (version_major, version_minor) < (10, 1)
 _IS_BEFORE_10_4 = (version_major, version_minor) < (10, 4)
 _IS_BEFORE_10_6 = (version_major, version_minor) < (10, 6)
-_SUMS = {"inner", "mxm", "mxv", "reduce_columnwise", "reduce_rowwise", "vxm"}
+_REDUCTIONS = {"reduce_columnwise", "reduce_rowwise"}
+_SUMS = {"inner", "mxm", "mxv", "vxm"} | _REDUCTIONS
 _EWISE = {"ewise_add", "ewise_mult", "ewise_union"}
 
 
@@ -95,6 +99,12 @@ def avoid_bugs(output, expr, mask, accum, replace, opts):
             prepare_to_remove(output, *(0 if i is _ALL_INDICES else i.array[0] for i in args[1::2]))
         elif _fills_output(output, expr, mask):
             output.wait()
+    if (method in _SUMS or method == "outer") and _may_never_return(
+        output, method, args, mask, opts
+    ):
+        opts = _avoid_hash_method(output, expr, mask, accum, replace, opts)
+        if opts is None:
+            return None, None, None
     return args, mask, opts
 
 
@@ -308,22 +318,100 @@ def _avoid_dot_product(opts):
     A dot product with a hypersparse operand gives the index's position among the non-empty rows
     or columns instead of the index. The other methods are kinds of saxpy, and they are right.
     """
+    return _set_method(opts, "saxpy")
+
+
+def _may_never_return(output, method, args, mask, opts):
+    """Whether SuiteSparse:GraphBLAS may look forever for a free slot in a full hash table.
+
+    It makes the hash table for a row of ``C(M) << A @ B`` as large as the work for the row needs.
+    If M is bitmap, or a value mask that has every entry, it counts no work for a row of B that
+    has more than 256 entries, but not all. The table is then too small for the results. This is
+    the same by column, and a Vector or a reduction is a product too.
+
+    We do not look for such a row, which would take too long, but only whether there can be one.
+    """
+    if mask is None or mask.complement or max(output.shape) <= 257:
+        return False
+    if not (mask.value if _is_full(mask.parent) else _is_dense(mask.parent)):
+        return False
+    if method not in _REDUCTIONS:
+        for key, val in opts.items():
+            if key.lower() == "axb_method" and str(val).lower() in {"dot", "gustavson"}:
+                return False  # these have no hash table
+    sparse = [x._nvals for x in args if not _is_dense(x)]
+    if not sparse or max(sparse) <= 256:
+        return False
+    # A reduction is a product with a full Vector. If an operand and the mask are dense, so is the
+    # result, which needs no hash table, unless the other operand has very few entries.
+    has_dense_result = len(sparse) == 1 and _is_dense(mask.parent)
+    return not has_dense_result or sparse[0] < max(output.shape) / 20
+
+
+def _avoid_hash_method(output, expr, mask, accum, replace, opts):
+    """Return ``opts`` that ask for a method without a hash table, or None if the update is done.
+
+    Gustavson's method uses memory for every element of a row of the output, which is slow if
+    there is little to multiply. It is then faster to apply the mask after the product. A
+    reduction needs this too, since it ignores ``axb_method``.
+    """
+    if expr.method_name not in _REDUCTIONS and backend == "suitesparse":
+        method = _choose_method(output, expr)
+        if method is not None:
+            if opts:
+                descriptor_lookup(**opts)  # raises for an invalid option
+            return _set_method(opts, method)
+    result = expr.construct_output()
+    result._update(expr, None, None, False, opts=opts)
+    output._update(result, mask, accum, replace, opts=opts)
+    return None
+
+
+def _choose_method(output, expr):
+    """Return the ``axb_method`` for a masked product, or None if there is little to multiply."""
+    x, y = expr.args
+    # Measured. Gustavson's method pays off sooner for a Vector, which is a single row
+    much = math.prod(output.shape) / (20 if output.ndim == 1 else 4)
+    if expr.method_name in {"mxv", "vxm"} and not expr.op._returns_output_index:
+        # If a Matrix is stored by the dimension of the output, only a dot product can skip the
+        # rows that the mask leaves out. The other methods transpose the Matrix first.
+        is_first = expr.method_name == "mxv"
+        matrix = x if is_first else y
+        is_by_row = _get_option(_get_matrix(matrix), ss_lib.GxB_FORMAT) == ss_lib.GxB_BY_ROW
+        if (is_by_row != matrix._is_transposed) == is_first and matrix._nvals > much:
+            return "dot"
+    inner_size = 1 if expr.method_name == "outer" else x.shape[-1]
+    work = x._nvals * y._nvals / inner_size  # if the entries are spread evenly
+    return "gustavson" if work > much else None
+
+
+def _set_method(opts, method):
     opts = {key: val for key, val in opts.items() if key.lower() != "axb_method"}
-    opts["axb_method"] = "saxpy"
+    opts["axb_method"] = method
     return opts
 
 
 def _is_hypersparse(x):
-    if x.ndim < 2:
-        return False
-    if x._is_transposed:
-        x = x._matrix
+    return x.ndim == 2 and _get_sparsity(x) == ss_lib.GxB_HYPERSPARSE
+
+
+def _is_dense(x):
+    return _get_sparsity(x) in {ss_lib.GxB_BITMAP, ss_lib.GxB_FULL}
+
+
+def _get_matrix(x):
+    return x._matrix if x.ndim == 2 and x._is_transposed else x
+
+
+def _get_sparsity(x):
+    x = _get_matrix(x)
     x.wait()  # GraphBLAS does this first, and it may change the format
-    return _get_option(x, ss_lib.GxB_SPARSITY_STATUS) == ss_lib.GxB_HYPERSPARSE
+    return _get_option(x, ss_lib.GxB_SPARSITY_STATUS)
 
 
 def _get_option(x, option):
     # The vanilla backend has no ``ss.config``
+    get = ss_lib.GxB_Vector_Option_get_INT32 if x.ndim == 1 else ss_lib.GxB_Matrix_Option_get_INT32
     value = ffi.new("int32_t*")
-    ss_lib.GxB_Matrix_Option_get_INT32(x.gb_obj[0], option, value)
+    get(x.gb_obj[0], option, value)
     return value[0]
