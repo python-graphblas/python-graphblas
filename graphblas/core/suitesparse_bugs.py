@@ -375,6 +375,8 @@ def _avoid_hash_method(output, expr, mask, accum, replace, opts):
 
 def _choose_method(output, expr):
     """Return the ``axb_method`` for a masked product, or None if there is little to multiply."""
+    from .. import agg
+
     x, y = expr.args
     # Measured. Gustavson's method pays off sooner for a Vector, which is a single row
     much = math.prod(output.shape) / (20 if output.ndim == 1 else 4)
@@ -386,8 +388,12 @@ def _choose_method(output, expr):
         is_by_row = _get_option(_get_matrix(matrix), ss_lib.GxB_FORMAT) == ss_lib.GxB_BY_ROW
         if (is_by_row != matrix._is_transposed) == is_first and matrix._nvals > much:
             return "dot"
-    inner_size = 1 if expr.method_name == "outer" else x.shape[-1]
-    work = x._nvals * y._nvals / inner_size  # if the entries are spread evenly
+    if expr.method_name == "mxm":
+        # Count, since a graph with a few large hubs may give a huge result without the mask
+        work = (x.reduce_columnwise(agg.count) @ y.reduce_rowwise(agg.count)).new().value or 0
+    else:
+        inner_size = 1 if expr.method_name == "outer" else x.shape[-1]
+        work = x._nvals * y._nvals / inner_size  # if the entries are spread evenly
     return "gustavson" if work > much else None
 
 
