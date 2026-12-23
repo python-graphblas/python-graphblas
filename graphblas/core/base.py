@@ -10,7 +10,7 @@ from .. import _config_bool, backend
 from .. import replace as replace_singleton
 from ..exceptions import DomainMismatch, NotImplementedException, check_status
 from . import NULL, ffi, lib
-from .descriptor import Descriptor
+from .descriptor import Descriptor, call_in_context
 from .descriptor import lookup as descriptor_lookup
 from .expr import _ALL_INDICES, AmbiguousAssignOrExtract, Updater
 from .literals import _literal_store_dtype
@@ -488,6 +488,18 @@ _INSTANCE_ATTR_HINTS = {
 }
 
 
+def _update_descriptor(expr, mask, replace, opts):
+    """Return the descriptor for the GraphBLAS call of an update."""
+    return descriptor_lookup(
+        transpose_first=expr.at,
+        transpose_second=expr.bt,
+        mask_complement=mask is not None and mask.complement,
+        mask_structure=mask is not None and mask.structure,
+        output_replace=replace,
+        **opts,
+    )
+
+
 class BaseType:
     # pylint: disable=assigning-non-slot
     __slots__ = "gb_obj", "dtype", "name", "__weakref__"
@@ -831,25 +843,16 @@ class BaseType:
             # mask-kind match for full-tensor operations.
             strict_kind = expr.method_name != "__setitem__"
             mask = _check_mask(mask, self, strict_kind=strict_kind)
-        expr_args, mask, opts = avoid_bugs(self, expr, mask, accum, replace, opts)
+        desc = _update_descriptor(expr, mask, replace, opts)
+        # A workaround may finish deferred work or multiply; this uses the options too
+        expr_args, safe_mask, safe_opts = call_in_context(
+            desc, avoid_bugs, self, expr, mask, accum, replace, opts
+        )
         if expr_args is None:
             return
-        if mask is None:
-            complement = False
-            structure = False
-        else:
-            complement = mask.complement
-            structure = mask.structure
-
-        # Get descriptor based on flags
-        desc = descriptor_lookup(
-            transpose_first=expr.at,
-            transpose_second=expr.bt,
-            mask_complement=complement,
-            mask_structure=structure,
-            output_replace=replace,
-            **opts,
-        )
+        if safe_mask is not mask or safe_opts is not opts:
+            mask = safe_mask
+            desc = _update_descriptor(expr, mask, replace, safe_opts)
         if self._is_scalar:
             if expr._scalar_as_vector:
                 fake_self = self._as_vector()
