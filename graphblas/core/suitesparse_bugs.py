@@ -388,14 +388,13 @@ def _choose_method(output, expr):
         is_by_row = _get_option(_get_matrix(matrix), ss_lib.GxB_FORMAT) == ss_lib.GxB_BY_ROW
         if (is_by_row != matrix._is_transposed) == is_first and matrix._nvals > much:
             return "dot"
-    if expr.method_name == "mxm":
+    inner_size = 1 if expr.method_name == "outer" else x.shape[-1]
+    work = x._nvals * y._nvals / inner_size  # if the entries are spread evenly
+    if expr.method_name == "mxm" and math.prod(output.shape) > 1_000_000:
         # Count, since a graph with a few large hubs may give a huge result without the mask
         x_counts = x.reduce_columnwise(agg.count).new()
         y_counts = y.reduce_rowwise(agg.count).new()
         work = (x_counts @ y_counts).new().value or 0
-    else:
-        inner_size = 1 if expr.method_name == "outer" else x.shape[-1]
-        work = x._nvals * y._nvals / inner_size  # if the entries are spread evenly
     return "gustavson" if work > much else None
 
 
