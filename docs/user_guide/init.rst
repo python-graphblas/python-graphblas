@@ -143,18 +143,14 @@ time are inserted later and the indices of a result may be left unsorted; in eit
 entries are removed later, and a lookup table for a very sparse Matrix is built later, even if the
 Matrix is new and unchanged. The next operation that reads the object does that work in place. If
 several threads read the object at once, each would do it at the same time, and the object would
-be corrupted. So while more than one thread runs, python-graphblas does that work once, under a
-lock, before GraphBLAS reads the object; with one thread, nothing changes. ``wait()`` does the
-work ahead of time.
+be corrupted. So once a second thread uses python-graphblas, that work is done once, under a
+lock, before GraphBLAS reads the object. ``wait()`` does the work ahead of time.
 
-The threads counted are the ones Python's ``threading`` module knows. If other threads, such as
-ones from ``_thread.start_new_thread`` or a C extension, call python-graphblas, call ``wait()`` on
-an object before they read it.
-
-While several threads run, each read of a Matrix or Vector first asks SuiteSparse whether it has
-deferred work, which takes a fraction of a microsecond, and then does all of it: unsorted indices
-are sorted and deleted entries removed, even for an operation that could have read around them.
-So a loop that deletes an entry and then reads the Matrix, such as ``del A[i, j]`` followed by
-``A.get(k, l)``, removes each deleted entry at once, which is slower than leaving them for later.
-Only the dimensions (``nrows``, ``ncols``, ``size``) are read without it. Jupyter and IPython run
-threads of their own, so there this is always the case.
+As long as only one thread uses python-graphblas, nothing changes, even if other threads run, as
+they do in Jupyter. After a second thread has used it, and until the program ends, each read of a
+Matrix or Vector first asks SuiteSparse whether it has deferred work, which takes a fraction of a
+microsecond, and then does all of it: unsorted indices are sorted and deleted entries removed,
+even for an operation that could have read around them. So a loop that deletes an entry and then
+reads the Matrix, such as ``del A[i, j]`` followed by ``A.get(k, l)``, removes each deleted entry
+at once. That takes time proportional to the size of the Matrix, in each step of the loop. Only
+the dimensions (``nrows``, ``ncols``, ``size``) are read without it.

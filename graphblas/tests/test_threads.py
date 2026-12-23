@@ -2,10 +2,9 @@
 
 SuiteSparse:GraphBLAS defers some work on an object (unsorted indices, deleted entries,
 inserted entries) and the next read finishes it in place; ``graphblas.core.base`` finishes it
-under a lock while more than one thread runs (see ``_finish_pending``).
+under a lock once a second thread has used GraphBLAS (see ``_finish_pending``).
 """
 
-import contextlib
 import os
 import pathlib
 import subprocess
@@ -26,22 +25,33 @@ suitesparse = gb.backend == "suitesparse"
 has_will_wait = suitesparse and hasattr(lib, "GxB_WILL_WAIT")
 
 
-def threads_running():
-    """Whether the guard counts more than one thread (``base.call``)."""
-    return len(base._limbo) + len(base._threads) > 1
+def share(threads_share, first_thread, sole):
+    base._threads_share = threads_share
+    base._first_thread = first_thread
+    base._sole[0] = sole
 
 
-@contextlib.contextmanager
-def another_thread():
-    """Keep a second thread alive, idle, for the duration."""
-    stop = threading.Event()
-    thread = threading.Thread(target=stop.wait, daemon=True)
+@pytest.fixture
+def sole_thread():
+    """Let this thread be the only one that has used GraphBLAS; restore the state afterwards."""
+    before = base._threads_share, base._first_thread, base._sole[0]
+    share(False, threading.get_ident(), threading.get_ident())
+    yield
+    share(*before)
+
+
+def run_in_thread(func):
+    thread = threading.Thread(target=func)
     thread.start()
-    try:
-        yield
-    finally:
-        stop.set()
-        thread.join()
+    thread.join(timeout=60)
+    assert not thread.is_alive()
+
+
+def use_another_thread():
+    """Use GraphBLAS in a second thread, after which every read is guarded."""
+    run_in_thread(lambda: Vector.from_coo([0], 1).nvals)
+    assert base._sole[0] is None
+    assert base._threads_share
 
 
 def will_wait(obj):
@@ -87,15 +97,18 @@ def finishers(monkeypatch):
 
 
 @pytest.mark.skipif("not has_will_wait")
-def test_one_thread_leaves_deferred_work(finishers):
+def test_one_thread_leaves_deferred_work(sole_thread, finishers):
     """With one thread the guard is not consulted, and deferred work stays where it may.
+
+    Another thread that does not use GraphBLAS makes no difference, as in Jupyter.
 
     SuiteSparse decides what each read finishes: ``nvals`` leaves deleted entries in place
     in every version tested (9.3 to 10.5), and ``get`` removes them before 10.5. So only
     ``nvals`` is checked for the deleted entries.
     """
-    if threads_running():  # pragma: no cover (safety: another thread, such as pytest-xdist's)
-        pytest.skip("another thread is running")
+    stop = threading.Event()
+    idle = threading.Thread(target=stop.wait, daemon=True)
+    idle.start()
     A = deleted_matrix()
     v = deleted_vector()
     assert will_wait(A)
@@ -106,26 +119,97 @@ def test_one_thread_leaves_deferred_work(finishers):
     assert will_wait(v)
     assert A.get(1, 1) == 2
     assert v.get(50) == 1
+    stop.set()
+    idle.join()
     assert finishers == []
 
 
 @pytest.mark.skipif("not has_will_wait")
-def test_reads_finish_deferred_work_while_threads_run():
-    """With another thread running, the same reads finish the deferred work first."""
+def test_reads_finish_deferred_work_after_a_second_thread(sole_thread):
+    """Once another thread has used GraphBLAS, the same reads finish the deferred work first."""
     A = deleted_matrix()
     v = deleted_vector()
-    with another_thread():
-        assert A.get(1, 1) == 2
-        assert v.get(50) == 1
-    assert not will_wait(A)
-    assert not will_wait(v)
     B = deleted_matrix()
     w = deleted_vector()
-    with another_thread():
-        assert B.nvals == 13
-        assert w.nvals == 13
+    use_another_thread()
+    assert A.get(1, 1) == 2
+    assert v.get(50) == 1
+    assert not will_wait(A)
+    assert not will_wait(v)
+    assert B.nvals == 13
+    assert w.nvals == 13
     assert not will_wait(B)
     assert not will_wait(w)
+
+
+def test_the_first_thread_registers_itself(sole_thread, finishers):
+    """The first thread to use GraphBLAS becomes the one that reads without the guard."""
+    share(False, None, 0)
+    A = deleted_matrix()
+    assert A.nvals == 13
+    assert base._sole[0] == threading.get_ident()
+    assert not base._threads_share
+    assert finishers == []
+
+
+# A function that seems to be in ``graphblas.core``: it reads until ``lock`` is released
+_SLOW_READ = """
+def slow_read(started, lock):
+    started.set()
+    with lock:
+        pass
+"""
+
+
+def test_second_thread_waits_for_a_read_that_has_begun(sole_thread):
+    """The first thread takes no lock until a second one comes, which waits for its last read.
+
+    A third thread waits as well, and the first one can go on reading.
+    """
+    namespace = {"__name__": "graphblas.core.slow"}
+    exec(_SLOW_READ, namespace)  # noqa: S102
+    A = deleted_matrix()
+    B = deleted_matrix()
+    lock = threading.Lock()
+    started, may_read, may_end = threading.Event(), threading.Event(), threading.Event()
+    done = []
+
+    def first():
+        share(False, threading.get_ident(), threading.get_ident())
+        namespace["slow_read"](started, lock)
+        may_read.wait()
+        done.append(("first", B.nvals))
+        may_end.wait()
+
+    lock.acquire()
+    threads = [threading.Thread(target=first)]
+    threads[0].start()
+    started.wait()
+    for name in ("second", "third"):
+        threads.append(threading.Thread(target=lambda name=name: done.append((name, A.nvals))))
+        threads[-1].start()
+    threads[1].join(timeout=0.3)
+    assert done == []
+    assert base._sole[0] is None
+    assert not base._threads_share
+    lock.release()
+    for thread in threads[1:]:
+        thread.join(timeout=30)
+    assert sorted(done) == [("second", 13), ("third", 13)]
+    assert base._threads_share
+    may_read.set()
+    may_end.set()
+    threads[0].join(timeout=30)
+    assert done[-1] == ("first", 13)
+
+
+def test_first_thread_reads_while_the_second_waits(sole_thread, finishers):
+    """The first thread takes the locks as soon as a second one comes, without waiting for it."""
+    A = deleted_matrix()
+    base._sole[0] = None  # as while the second thread waits
+    assert A.nvals == 13
+    assert finishers == [handle(A)]
+    assert not base._threads_share
 
 
 def _matrix_reads(A, other):
@@ -207,8 +291,8 @@ def _vector_reads(v, other):
 
 
 @autocompute
-def test_every_read_hands_the_object_to_the_guard(finishers):
-    """Each way of reading a Matrix or Vector passes it to the guard while threads run.
+def test_every_read_hands_the_object_to_the_guard(sole_thread, finishers):
+    """Each way of reading a Matrix or Vector passes it to the guard once threads share.
 
     The spy records the objects the guard sees, by handle, so a view such as the Matrix that
     ``concat`` makes of a Vector counts; with one thread it sees none.
@@ -219,37 +303,36 @@ def test_every_read_hands_the_object_to_the_guard(finishers):
     w = v.dup()
     cases = [(A, name, read) for name, read in _matrix_reads(A, other).items()]
     cases += [(v, name, read) for name, read in _vector_reads(v, w).items()]
-    if not threads_running():  # pragma: no branch (safety: another thread, such as pytest-xdist's)
-        for _obj, _name, read in cases:
-            read()
-        assert finishers == []
+    for _obj, _name, read in cases:
+        read()
+    assert finishers == []
+    use_another_thread()
     handed = {}
-    with another_thread():
-        for obj, name, read in cases:
-            finishers.clear()
-            read()
-            handed[f"{obj.name} {name}"] = handle(obj) in finishers
+    for obj, name, read in cases:
+        finishers.clear()
+        read()
+        handed[f"{obj.name} {name}"] = handle(obj) in finishers
     assert [key for key, seen in handed.items() if not seen] == []
 
 
-def test_dimensions_skip_the_guard(finishers):
-    """``nrows``, ``ncols`` and ``size`` leave deferred work alone, even while threads run.
+def test_dimensions_skip_the_guard(sole_thread, finishers):
+    """``nrows``, ``ncols`` and ``size`` leave deferred work alone, even once threads share.
 
     Dimensions never depend on it, and ``if k < A.nrows: A[k, k] = x`` in a loop would
     otherwise insert each entry at once.
     """
     A = deleted_matrix()
     v = deleted_vector()
-    with another_thread():
-        finishers.clear()  # threads another test left running may have used the guard
-        assert (A.nrows, A.ncols, v.size) == (20, 20, 1000)
-        assert finishers == []
+    use_another_thread()
+    finishers.clear()
+    assert (A.nrows, A.ncols, v.size) == (20, 20, 1000)
+    assert finishers == []
     if has_will_wait:
         assert will_wait(A)
         assert will_wait(v)
 
 
-def test_a_wait_holds_only_its_stripe():
+def test_a_wait_holds_only_its_stripe(sole_thread):
     """A wait on one object does not hold up a read of another object.
 
     One thread holds the lock of an object's stripe, as while it finishes that object; a read
@@ -260,14 +343,12 @@ def test_a_wait_holds_only_its_stripe():
     stripe = hash(A.gb_obj[0]) % base._PENDING_STRIPES
     B = next(B for B in others if hash(B.gb_obj[0]) % base._PENDING_STRIPES != stripe)
     done = []
-    with base._pending_locks[stripe], another_thread():
-        reader = threading.Thread(target=lambda: done.append(B.nvals))
-        reader.start()
-        reader.join(timeout=10)
+    with base._pending_locks[stripe]:
+        run_in_thread(lambda: done.append(B.nvals))
         assert done == [1]
 
 
-def test_a_read_waits_out_a_wait_on_its_stripe():
+def test_a_read_waits_out_a_wait_on_its_stripe(sole_thread):
     """A read that comes while its object's stripe is locked waits, then finds the work done.
 
     The main thread takes the stripe's lock and finishes the object itself, as another
@@ -289,10 +370,11 @@ def test_a_read_waits_out_a_wait_on_its_stripe():
         assert not will_wait(A)
 
 
-def test_a_null_handle_is_left_to_the_call():
+def test_a_null_handle_is_left_to_the_call(sole_thread):
     """The guard skips an object with no GraphBLAS handle; the call reports the error."""
     M = Matrix._from_obj(gb.core.ffi.new("GrB_Matrix*"), gb.dtypes.FP64, 2, 2, name="null")
-    with another_thread(), pytest.raises(gb.exceptions.NullPointer):
+    use_another_thread()
+    with pytest.raises(gb.exceptions.NullPointer):
         M.nvals
 
 
@@ -322,8 +404,8 @@ held, stop = threading.Event(), threading.Event()
 
 
 def hold():
-    # As a thread finishing an object would, at the moment of the fork
-    for lock in base._pending_locks:
+    # As threads finishing objects, and a second thread that waits, would at the fork
+    for lock in (base._sole_lock, *base._pending_locks):
         lock.acquire()
     held.set()
     stop.wait()
@@ -336,8 +418,8 @@ if pid == 0:
     A = Matrix.from_coo(list(range(20)), list(range(20)), 1.0)
     for i in range(0, 20, 3):
         del A[i, i]
-    # The parent's threads are not here: with one thread, a read leaves the deleted entries
-    one_thread = len(base._limbo) + len(base._threads) == 1
+    # Only one thread has used GraphBLAS, so a read leaves the deleted entries
+    one_thread = base._sole[0] == threading.get_ident()
     field = getattr(lib, "GxB_WILL_WAIT", None) if gb.backend == "suitesparse" else None
     if field is not None:
         A.nvals
@@ -361,7 +443,7 @@ def test_fork_while_a_thread_holds_a_lock():
 
     The child gets the locks as they were, held by a thread it does not have; without
     ``os.register_at_fork`` its first threaded read of an object would wait forever. The
-    child also counts only its own threads, so until it starts one, reads leave deferred work.
+    thread that forked is still the only one to use GraphBLAS, so its reads leave deferred work.
     """
     package_root = pathlib.Path(gb.__file__).resolve().parents[1]
     pythonpath = os.pathsep.join(filter(None, [str(package_root), os.environ.get("PYTHONPATH")]))

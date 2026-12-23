@@ -1,4 +1,5 @@
 import itertools
+from threading import get_ident
 
 import numpy as np
 from suitesparse_graphblas.utils import claim_buffer, claim_buffer_2d
@@ -15,7 +16,7 @@ from ...exceptions import (
     check_status_carg,
 )
 from .. import NULL, _has_numba, ffi, lib
-from ..base import _finish_pending, _limbo, _threads, call
+from ..base import _finish_pending, _sole, call
 from ..operator import get_typed_op
 from ..utils import (
     _CArray,
@@ -261,7 +262,7 @@ class ss:
 
     @property
     def nbytes(self):
-        if len(_limbo) + len(_threads) > 1:
+        if get_ident() != _sole[0]:
             _finish_pending((self._parent,))
         size = ffi_new("size_t*")
         check_status(lib.GxB_Matrix_memoryUsage(size, self._parent._carg), self._parent)
@@ -269,7 +270,7 @@ class ss:
 
     @property
     def is_iso(self):
-        if len(_limbo) + len(_threads) > 1:
+        if get_ident() != _sole[0]:
             _finish_pending((self._parent,))
         is_iso = ffi_new("bool*")
         check_status(lib.GxB_Matrix_iso(is_iso, self._parent._carg), self._parent)
@@ -294,7 +295,7 @@ class ss:
     @property
     def format(self):
         # Determine current format
-        if len(_limbo) + len(_threads) > 1:
+        if get_ident() != _sole[0]:
             _finish_pending((self._parent,))
         parent = self._parent
         format_ptr = ffi_new("int32_t*")
@@ -326,7 +327,7 @@ class ss:
 
     @property
     def orientation(self):
-        if len(_limbo) + len(_threads) > 1:
+        if get_ident() != _sole[0]:
             _finish_pending((self._parent,))
         parent = self._parent
         format_ptr = ffi_new("int32_t*")
@@ -429,7 +430,7 @@ class ss:
     def _concat(self, tiles, m, n, opts):
         from ..matrix import TransposedMatrix
 
-        if len(_limbo) + len(_threads) > 1:
+        if get_ident() != _sole[0]:
             _finish_pending(tile for row_tiles in tiles for tile in row_tiles)
         ctiles = ffi.new("GrB_Matrix[]", m * n)
         index = 0
@@ -504,7 +505,7 @@ class ss:
         info = lib.GxB_Iterator_new(it_ptr)
         it = it_ptr[0]
         success = lib.GrB_SUCCESS
-        if len(_limbo) + len(_threads) > 1:
+        if get_ident() != _sole[0]:
             _finish_pending((self._parent,))
         info = lib.GxB_Matrix_Iterator_attach(it, self._parent._carg, NULL)
         if info != success:  # pragma: no cover (safety)
@@ -4283,7 +4284,7 @@ class ss:
         else:
             P = None
         desc = get_descriptor(transpose_first=order == "columnwise", **opts)
-        if len(_limbo) + len(_threads) > 1:
+        if get_ident() != _sole[0]:
             _finish_pending((parent,))
         check_status(
             lib.GxB_Matrix_sort(
@@ -4355,7 +4356,7 @@ class ss:
                 status = lib.GrB_Matrix_set_String(parent._carg, dtype_char, lib.GrB_NAME)
                 check_status_carg(status, "Matrix", parent._carg)
 
-        if len(_limbo) + len(_threads) > 1:
+        if get_ident() != _sole[0]:
             _finish_pending((parent,))
         check_status(
             lib.GxB_Matrix_serialize(

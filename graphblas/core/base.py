@@ -1,6 +1,9 @@
 import os
+import sys
 import threading
+import time
 from contextvars import ContextVar
+from threading import get_ident
 
 from .. import _config_bool, backend
 from .. import replace as replace_singleton
@@ -40,30 +43,57 @@ def _is_recording():
 # entries set but not yet inserted ("pending tuples"), and the hyper_hash of a hypersparse
 # Matrix, even one straight from ``from_coo``. The next call that reads the object
 # finishes that work in place. Two threads reading the same object at once would both finish
-# it, and the object ends up invalid, or the process crashes. So while more than one thread
-# runs, an object with deferred work is finished under a lock before GraphBLAS reads it; the
-# threads that come later find nothing to do. One thread pays only the thread count.
+# it, and the object ends up invalid, or the process crashes. So once a second thread uses
+# GraphBLAS, an object with deferred work is finished under a lock before GraphBLAS reads it;
+# the threads that come later find nothing to do.
 #
-# ``threading._active`` holds the running threads that ``threading`` knows, and
-# ``threading._limbo`` those started whose bootstrap has not yet moved them there (it adds a
-# thread to ``_active``, then removes it from ``_limbo``, so read ``_limbo`` first). A thread
-# counts from ``Thread.start()`` on, and a forked child, whose ``threading`` empties both in
-# place, counts only its own. Reading them takes about 23 ns; ``threading.active_count()``
-# takes the module's lock and 70 ns, on every GraphBLAS call. (``_thread._count()`` would
-# also count threads from ``_thread.start_new_thread``, but in a forked child it keeps the
-# parent's threads.)
-_limbo = getattr(threading, "_limbo", None)
-_threads = getattr(threading, "_active", None)
-if _limbo is None or _threads is None:  # pragma: no cover (safety: CPython has both)
+# ``_sole[0]`` is the thread that may read without this: the first one to use GraphBLAS, until
+# another one does. It is 0 before the first and None after the second, for good. Threads that
+# never use GraphBLAS do not count: a Jupyter kernel always runs several of its own.
+_sole = [0]
+_first_thread = None
+_threads_share = False  # whether reads take the locks; set once the first thread's read ended
+_sole_lock = threading.RLock()  # reentrant, for a signal handler that uses GraphBLAS
 
-    class _ActiveCount:
-        __slots__ = ()
 
-        def __len__(self):
-            return threading.active_count()
+def _reads_begun(ident):
+    """Return the innermost frames of a thread that are in ``graphblas.core``.
 
-    _limbo = ()
-    _threads = _ActiveCount()
+    Between the check of ``_sole`` and the end of the C call, a thread runs nothing but
+    functions of ``graphblas.core``, so a read that has begun is among these frames.
+    """
+    frames = set()
+    frame = sys._current_frames().get(ident)
+    while frame is not None and frame.f_globals.get("__name__", "").startswith("graphblas.core"):
+        frames.add(frame)
+        frame = frame.f_back
+    return frames
+
+
+def _is_sole_thread():
+    """Register a thread that is not ``_sole[0]``; return whether it is the first one.
+
+    When the second thread comes, the first may be in a read that takes no lock. From now on it
+    takes them, but that read has to end before another thread may read.
+    """
+    global _first_thread, _threads_share
+    ident = get_ident()
+    if ident == _first_thread:  # The second thread is waiting below, for an earlier read
+        return False
+    with _sole_lock:
+        if _threads_share:
+            return False
+        if _first_thread is None:
+            _first_thread = _sole[0] = ident
+            return True
+        _sole[0] = None
+        begun = _reads_begun(_first_thread)
+        while not begun.isdisjoint(_reads_begun(_first_thread)):
+            time.sleep(0.0001)
+        _threads_share = True
+        return False
+
+
 # The locks, one per stripe of handles (a Matrix, its transpose, its masks and views share a
 # handle), so a thread waits out only a wait on an object of its stripe: threads that work
 # on objects of their own do not serialize. ``hash`` of a cffi pointer is its address rotated
@@ -75,7 +105,7 @@ _pending_locks = tuple(threading.Lock() for _ in range(_PENDING_STRIPES))
 
 def _reinit_pending_locks():
     """In a forked child, free the locks a thread of the parent held at the fork."""
-    for lock in _pending_locks:
+    for lock in (_sole_lock, *_pending_locks):
         lock._at_fork_reinit()
 
 
@@ -139,9 +169,12 @@ def _pending_finisher(get_int32, wait):
 def _finish_pending(objs):
     """Finish the deferred work of each object in ``objs`` that GraphBLAS is about to read.
 
-    Call it only while more than one thread runs: ``len(_limbo) + len(_threads) > 1``.
+    Call it only if ``get_ident() != _sole[0]``, right before the C call, and with nothing but
+    functions of ``graphblas.core`` in between (see ``_reads_begun``).
     Objects of other types (operators, descriptors, C scalars, arrays) are skipped.
     """
+    if not _threads_share and _is_sole_thread():
+        return
     for obj in objs:
         if (finish := _FINISHERS.get(type(obj))) is not None:
             finish(obj)
@@ -167,7 +200,7 @@ _DIMENSIONS = frozenset({"GrB_Matrix_nrows", "GrB_Matrix_ncols", "GrB_Vector_siz
 
 
 def call(cfunc_name, args):
-    if len(_limbo) + len(_threads) > 1 and cfunc_name not in _DIMENSIONS:
+    if get_ident() != _sole[0] and cfunc_name not in _DIMENSIONS:
         _finish_pending(args if cfunc_name in _READS_FIRST_ARG else args[1:])
     call_args = [getattr(x, "_carg", x) if x is not None else NULL for x in args]
     cfunc = libget(cfunc_name)

@@ -1,5 +1,6 @@
 import itertools
 import operator
+from threading import get_ident
 
 import numpy as np
 
@@ -13,9 +14,8 @@ from .base import (
     BaseType,
     _finish_pending,
     _is_recording,
-    _limbo,
     _pending_finisher,
-    _threads,
+    _sole,
     call,
 )
 from .descriptor import lookup as descriptor_lookup
@@ -407,7 +407,7 @@ class Vector(BaseType):
             if idx < 0:
                 idx += size
             if 0 <= idx < size:
-                if len(_limbo) + len(_threads) > 1:
+                if get_ident() != _sole[0]:
                     _finish_pending((self,))
                 dtype = self.dtype
                 res = ffi_new(f"{dtype.c_type}*")
@@ -435,7 +435,7 @@ class Vector(BaseType):
 
     def __sizeof__(self):
         if backend == "suitesparse":
-            if len(_limbo) + len(_threads) > 1:
+            if get_ident() != _sole[0]:
                 _finish_pending((self,))
             size = ffi_new("size_t*")
             check_status(lib.GxB_Vector_memoryUsage(size, self.gb_obj[0]), self)
@@ -554,7 +554,7 @@ class Vector(BaseType):
     @property
     def _nvals(self):
         """Like nvals, but doesn't record calls."""
-        if len(_limbo) + len(_threads) > 1:
+        if get_ident() != _sole[0]:
             _finish_pending((self,))
         n = ffi_new("GrB_Index*")
         check_status(lib.GrB_Vector_nvals(n, self.gb_obj[0]), self)
@@ -761,7 +761,7 @@ class Vector(BaseType):
         entries are removed later. The next operation that reads the Vector does that work in
         place; wait does it now.
 
-        While more than one thread runs, python-graphblas does that work before any read, so
+        Once a second thread uses python-graphblas, it does that work before any read, so
         threads may share the Vector without calling wait first; see `threads
         <../user_guide/init.html#threads>`__.
 
@@ -803,7 +803,7 @@ class Vector(BaseType):
                 idx += size
             if idx < 0 or idx >= size:
                 raise IndexError(f"Index out of range: index={index}, size={size}")
-            if len(_limbo) + len(_threads) > 1:
+            if get_ident() != _sole[0]:
                 _finish_pending((self,))
             dtype = self.dtype
             res = ffi_new(f"{dtype.c_type}*")

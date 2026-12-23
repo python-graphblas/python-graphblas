@@ -1,6 +1,7 @@
 import itertools
 import operator
 from collections.abc import Sequence
+from threading import get_ident
 
 import numpy as np
 
@@ -21,9 +22,8 @@ from .base import (
     BaseType,
     _finish_pending,
     _is_recording,
-    _limbo,
     _pending_finisher,
-    _threads,
+    _sole,
     call,
 )
 from .descriptor import lookup as descriptor_lookup
@@ -471,7 +471,7 @@ class Matrix(BaseType):
                     if self._is_transposed:
                         rowidx, colidx = colidx, rowidx
                     dtype = self.dtype
-                    if len(_limbo) + len(_threads) > 1:
+                    if get_ident() != _sole[0]:
                         _finish_pending((self,))
                     res = ffi_new(f"{dtype.c_type}*")
                     err_code = utils.libget(f"GrB_Matrix_extractElement_{dtype.name}")(
@@ -498,7 +498,7 @@ class Matrix(BaseType):
 
     def __sizeof__(self):
         if backend == "suitesparse":
-            if len(_limbo) + len(_threads) > 1:
+            if get_ident() != _sole[0]:
                 _finish_pending((self,))
             size = ffi_new("size_t*")
             check_status(lib.GxB_Matrix_memoryUsage(size, self.gb_obj[0]), self)
@@ -638,7 +638,7 @@ class Matrix(BaseType):
     @property
     def _nvals(self):
         """Like nvals, but doesn't record calls."""
-        if len(_limbo) + len(_threads) > 1:
+        if get_ident() != _sole[0]:
             _finish_pending((self,))
         n = ffi_new("GrB_Index*")
         check_status(lib.GrB_Matrix_nvals(n, self.gb_obj[0]), self)
@@ -937,7 +937,7 @@ class Matrix(BaseType):
         Matrix with more than 1024 non-empty rows or columns, such as one from ``from_coo``
         or an import; see ``Matrix.ss.unpack_hyperhash``.
 
-        While more than one thread runs, python-graphblas does that work before any read, so
+        Once a second thread uses python-graphblas, it does that work before any read, so
         threads may share the Matrix without calling wait first; see `threads
         <../user_guide/init.html#threads>`__.
 
@@ -993,7 +993,7 @@ class Matrix(BaseType):
                 # untransposed parent, so extract the mirrored element.
                 rowidx, colidx = colidx, rowidx
             dtype = self.dtype
-            if len(_limbo) + len(_threads) > 1:
+            if get_ident() != _sole[0]:
                 _finish_pending((self,))
             res = ffi_new(f"{dtype.c_type}*")
             err_code = utils.libget(f"GrB_Matrix_extractElement_{dtype.name}")(

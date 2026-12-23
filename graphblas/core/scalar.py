@@ -1,4 +1,5 @@
 import itertools
+from threading import get_ident
 
 import numpy as np
 
@@ -11,8 +12,7 @@ from .base import (
     BaseType,
     _finish_pending,
     _is_recording,
-    _limbo,
-    _threads,
+    _sole,
     call,
 )
 from .expr import AmbiguousAssignOrExtract
@@ -1084,7 +1084,7 @@ class ScalarIndexExpr(AmbiguousAssignOrExtract):
         ):
             indices = self.resolved_indexes.indices
             result = Scalar(parent.dtype, is_cscalar=False, name=name)  # pragma: is_grbscalar
-            if len(_limbo) + len(_threads) > 1:
+            if get_ident() != _sole[0]:
                 _finish_pending((parent,))
             if len(indices) == 1:
                 err_code = lib.GrB_Vector_extractElement_Scalar(
