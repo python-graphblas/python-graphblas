@@ -390,7 +390,9 @@ def _choose_method(output, expr):
             return "dot"
     if expr.method_name == "mxm":
         # Count, since a graph with a few large hubs may give a huge result without the mask
-        work = (x.reduce_columnwise(agg.count) @ y.reduce_rowwise(agg.count)).new().value or 0
+        x_counts = x.reduce_columnwise(agg.count).new()
+        y_counts = y.reduce_rowwise(agg.count).new()
+        work = (x_counts @ y_counts).new().value or 0
     else:
         inner_size = 1 if expr.method_name == "outer" else x.shape[-1]
         work = x._nvals * y._nvals / inner_size  # if the entries are spread evenly

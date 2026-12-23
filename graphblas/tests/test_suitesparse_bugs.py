@@ -603,8 +603,10 @@ def test_masked_product_returns():
         "from graphblas.tests.test_suitesparse_bugs import check_masked_products\n"
         "check_masked_products()\n"
     )
+    # The current directory comes first in the path, so it must not be another checkout
     env = dict(os.environ, PYTHONPATH=str(repo_root))
-    subprocess.run([sys.executable, "-c", code], check=True, env=env, timeout=120)
+    command = [sys.executable, "-c", code]
+    subprocess.run(command, check=True, env=env, cwd=repo_root, timeout=120)
     check_masked_products()
 
 
