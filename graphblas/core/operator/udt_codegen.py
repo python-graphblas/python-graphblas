@@ -1625,8 +1625,7 @@ def _set_jit_c_strings(gb_obj, c_name, c_defn, set_string_func):
     also where SuiteSparse's default control, which compiles nothing, is
     raised (``_enable_jit_for_udt``).
     """
-    from ..ss.jit_config import _enable_jit_for_udt
-    from ..udt_deletes import jit_lock
+    from ..ss.jit_config import _enable_jit_for_udt, jit_lock
 
     with jit_lock:  # else another thread may have paused the JIT for a moment
         _enable_jit_for_udt()

@@ -177,7 +177,7 @@ def test_deleted_entries_of_udts_are_removed_correctly(tmp_path):
 
 
 _FORK_SCRIPT = """
-import os, signal, threading, warnings
+import os, signal, sys, threading, time, warnings
 warnings.simplefilter("ignore", DeprecationWarning)  # fork() of a process with threads
 import numpy as np
 import graphblas as gb
@@ -185,13 +185,13 @@ from graphblas import Vector
 from graphblas.core.udt_deletes import jit_paused
 
 v = Vector.from_coo([0, 1], np.zeros((2, 3)), size=3)
-control = gb.ss.config["jit_c_control"]
-paused, stop = threading.Event(), threading.Event()
+control = gb.ss.config["jit_c_control"] = sys.argv[1]
+paused = threading.Event()
 
 def pause():
     with jit_paused():
         paused.set()
-        stop.wait()
+        time.sleep(0.5)
 
 thread = threading.Thread(target=pause)
 thread.start()
@@ -200,21 +200,26 @@ pid = os.fork()
 if pid == 0:
     signal.alarm(30)  # ends the child if it waits for the lock
     del v[0]
-    os._exit(0 if v.nvals == 1 and gb.ss.config["jit_c_control"] == control else 3)
+    ok = v.nvals == 1
+    if control != "run":
+        ok = ok and gb.ss.config["jit_c_control"] == control
+    os._exit(0 if ok else 3)
 _, status = os.waitpid(pid, 0)
-stop.set()
 thread.join()
 print("child exit", os.waitstatus_to_exitcode(status))
 """
 
 
 @pytest.mark.skipif("not suitesparse or not hasattr(os, 'fork')")
-def test_fork_while_the_jit_is_paused():
+@pytest.mark.parametrize("control", ["run", "load"])
+def test_fork_while_the_jit_is_paused(control):
     """The child has neither the lock of the parent's thread nor its pause of the JIT."""
+    if control == "load" and sys.platform == "linux":
+        pytest.skip("With LLVM's OpenMP, SuiteSparse crashes when the child looks for a kernel")
     repo_root = pathlib.Path(__file__).resolve().parents[2]
     pythonpath = os.pathsep.join(filter(None, [str(repo_root), os.environ.get("PYTHONPATH")]))
     result = subprocess.run(
-        [sys.executable, "-X", "faulthandler", "-c", _FORK_SCRIPT],
+        [sys.executable, "-X", "faulthandler", "-c", _FORK_SCRIPT, control],
         capture_output=True,
         text=True,
         check=False,
