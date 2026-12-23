@@ -25,6 +25,7 @@ from graphblas.core import _supports_udfs as supports_udfs
 from graphblas.core import lib, operator
 from graphblas.core.operator import (
     BinaryOp,
+    IndexBinaryOp,
     IndexUnaryOp,
     Monoid,
     SelectOp,
@@ -32,6 +33,7 @@ from graphblas.core.operator import (
     UnaryOp,
     get_semiring,
 )
+from graphblas.core.operator.indexbinary import _has_idxbinop
 from graphblas.dtypes import (
     BOOL,
     FP32,
@@ -3412,6 +3414,46 @@ def test_udt_op_compilation_is_lazy():
     assert (lazy_udt, lazy_udt) in binary.plus._udt_ops
     # The monoid is independent of the binary op cache.
     assert lazy_udt not in monoid.plus._udt_ops
+
+
+@pytest.mark.skipif("not supports_udfs")
+def test_udt_op_is_cached_before_its_type():
+    """A lookup that finds the type of a compiled op also finds the op.
+
+    A lookup checks ``_udt_types`` and then takes the op from ``_udt_ops``. If the type
+    were stored first, a thread that looks in between would raise KeyError.
+    """
+
+    class Types(dict):
+        def __init__(self, ops):
+            self.ops = ops
+
+        def __setitem__(self, key, value):
+            assert key in self.ops
+            super().__setitem__(key, value)
+
+    udt = dtypes.register_anonymous(np.dtype([("order_a", np.int64)]), "CacheOrder")
+    first = BinaryOp.register_anonymous(lambda x, y: x, is_udt=True)
+    first_monoid = Monoid.register_anonymous(first, (0,))
+    ops = [
+        # The semiring first, since it compiles its monoid and binary op for the UDT
+        Semiring.register_anonymous(first_monoid, first),
+        first_monoid,
+        first,
+        UnaryOp.register_anonymous(lambda x: x, is_udt=True),
+        IndexUnaryOp.register_anonymous(lambda x, i, j, t: i, is_udt=True),
+        SelectOp.register_anonymous(lambda x, i, j, t: i > 0, is_udt=True),
+    ]
+    if _has_idxbinop:
+        ops.append(IndexBinaryOp.register_anonymous(lambda x, i, j, y, k, m, t: i, is_udt=True))
+    for op_ in ops:
+        assert not op_._udt_types
+        op_._udt_types = Types(op_._udt_ops)
+    for op_ in ops:
+        dtype = (udt, udt, INT64) if isinstance(op_, IndexBinaryOp) else udt
+        typed = op_[dtype]
+        assert len(op_._udt_types) == 1
+        assert op_[dtype] is typed
 
 
 @pytest.mark.skipif("not supports_udfs")

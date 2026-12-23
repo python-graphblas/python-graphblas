@@ -376,8 +376,8 @@ class Monoid(OpBase):
             binaryop,
             identity,
         )
-        self._udt_types[dtype] = ret_type
         self._udt_ops[dtype] = op
+        self._udt_types[dtype] = ret_type
         return op
 
     @classmethod

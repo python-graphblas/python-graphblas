@@ -325,8 +325,8 @@ class Semiring(OpBase):
             binaryop,
             dtype2=dtype2,
         )
-        self._udt_types[dtypes] = ret_type
         self._udt_ops[dtypes] = op
+        self._udt_types[dtypes] = ret_type
         return op
 
     @classmethod

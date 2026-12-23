@@ -141,8 +141,8 @@ class _UntypedBoundIndexBinaryOp(BinaryOp):
         if dtypes in self._udt_ops:
             return self._udt_ops[dtypes]
         op = self._ibo._get_typed(dtype, dtype2, self._theta.dtype)(self._theta)
-        self._udt_types[dtypes] = op.return_type
         self._udt_ops[dtypes] = op
+        self._udt_types[dtypes] = op.return_type
         return op
 
     def __getitem__(self, type_):
@@ -518,8 +518,8 @@ class IndexBinaryOp(OpBase):
             dtype2=dtype2,
             theta_type=theta_type,
         )
-        self._udt_types[dtypes] = ret_type
         self._udt_ops[dtypes] = op
+        self._udt_types[dtypes] = ret_type
         return op
 
     def _get_typed(self, dtype, dtype2, theta_type):
@@ -545,8 +545,8 @@ class IndexBinaryOp(OpBase):
         # A JIT op is registered for its x, y and theta types
         dtypes = (op.type, op._type2, op.thunk_type)
         self.types[dtypes] = op.return_type
-        self._udt_types[dtypes] = op.return_type
         self._udt_ops[dtypes] = op
+        self._udt_types[dtypes] = op.return_type
 
     @classmethod
     def register_anonymous(cls, func, name=None, *, parameterized=False, is_udt=False):
