@@ -102,3 +102,10 @@ jobs:
           cd "$RUNNER_TEMP/tests"
           "$PYODIDE_PYTHON" -m pytest --pyargs graphblas.tests \
             --color=yes --randomly -v --runslow --backend=suitesparse-vanilla
+      - name: Unit tests (reference backend)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        timeout-minutes: 10
+        run: |
+          cd "$RUNNER_TEMP/tests"
+          "$PYODIDE_PYTHON" -m pytest --pyargs graphblas.tests \
+            --color=yes --randomly -v --runslow --backend=reference

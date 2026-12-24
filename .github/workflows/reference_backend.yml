@@ -1,0 +1,35 @@
+name: Reference backend
+
+# Run the tests on graphblas.core.reference, a small GraphBLAS in Python. SuiteSparse is
+# uninstalled first, so this also shows that the library can work without it.
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+# Cancels a run's identical twin only; see the note in test_and_build.yml.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}-${{ github.event.pull_request.head.sha || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  reference_backend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15"
+      - run: pip install -e .[default,test]
+      - run: pip uninstall --yes suitesparse-graphblas
+      - name: Unit tests
+        run: pytest --color=yes -v --runslow --backend=reference
