@@ -244,6 +244,8 @@ class Vector(BaseType):
     __slots__ = "_size", "_parent"
     ndim = 1
     _name_counter = itertools.count()
+    # Numba reads this for each argument of a compiled function. attrgetter runs no Python code
+    _numba_type_ = property(operator.attrgetter("dtype._numba_vector"))
 
     def __new__(cls, dtype=FP64, size=0, *, name=None):
         self = object.__new__(cls)

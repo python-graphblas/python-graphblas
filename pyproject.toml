@@ -119,6 +119,7 @@ packages = [
   "graphblas.agg",
   "graphblas.binary",
   "graphblas.core",
+  "graphblas.core.compiled",
   "graphblas.core.operator",
   "graphblas.core.ss",
   "graphblas.dtypes",

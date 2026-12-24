@@ -294,6 +294,7 @@ class Matrix(BaseType):
     _name_counter = itertools.count()
     __networkx_backend__ = "graphblas"
     __networkx_plugin__ = "graphblas"
+    _numba_type_ = property(operator.attrgetter("dtype._numba_matrix"))  # as for a Vector
 
     def __new__(cls, dtype=FP64, nrows=0, ncols=0, *, name=None):
         self = object.__new__(cls)
