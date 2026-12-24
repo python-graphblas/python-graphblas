@@ -4382,6 +4382,34 @@ def test_to_csr_from_csc(A):
         assert Matrix.from_csc(*A.to_csc(), ncols=8)
 
 
+@pytest.mark.parametrize("values", [np.arange(5.0), 1.0])
+@pytest.mark.parametrize("fmt", ["csr", "csc", "dcsr", "dcsc"])
+def test_compressed_constructors_find_repeats_in_unsorted_rows(fmt, values):
+    func = getattr(Matrix, f"from_{fmt}")
+    args = ([0, 1, 2],) if fmt.startswith("d") else ()
+    with pytest.raises(ValueError, match="Duplicate indices found"):
+        func(*args, [0, 1, 1, 5], [2, 3, 1, 0, 1], values)
+    A = func(*args, [0, 1, 1, 5], [2, 3, 1, 0, 2], values)
+    assert A.nvals == 5
+
+
+@pytest.mark.skipif("not suitesparse")
+@pytest.mark.parametrize("values", [np.arange(5.0), 1.0])
+def test_ss_compressed_constructors_find_repeats_in_unsorted_rows(values):
+    indptr, repeated = [0, 1, 1, 5], [2, 3, 1, 0, 1]
+    for func, args in [
+        (Matrix.from_csr, ()),
+        (Matrix.from_csc, ()),
+        (Matrix.from_dcsr, ([0, 1, 2],)),
+        (Matrix.from_dcsc, ([0, 1, 2],)),
+    ]:
+        with pytest.raises(ValueError, match="Duplicate indices found"):
+            func(*args, indptr, repeated, values)
+        A = func(*args, indptr, [2, 3, 1, 0, 2], values)
+        assert A.nvals == 5
+        assert _is_valid(A)
+
+
 def test_to_dcsr_from_dcsc(A):
     assert Matrix.from_dcsr(*A.to_dcsr(dtype=int)).isequal(A, check_dtype=True)
     assert Matrix.from_dcsc(*A.to_dcsc(dtype=int)).isequal(A, check_dtype=True)
