@@ -22,8 +22,9 @@ from .mask import (
     _check_mask,
 )
 from .operator import UNKNOWN_OPCLASS, binary_from_string, find_opclass, get_typed_op
-from .suitesparse_bugs import avoid_bugs
+from .suitesparse_bugs import avoid_bugs, prepare_to_remove
 from .udt import _fused_store_expr, _scalar_accum_operand, _store_cast_op
+from .udt_deletes import HAS_BUG, DeletedEntries, jit_paused
 from .utils import _name_bad_index, _Pointer, libget, output_type
 
 _recorder = ContextVar("recorder")
@@ -287,6 +288,25 @@ def _assign_literal(output, value, mask, accum, replace, opts):
     args.append(desc)
     kind = "Vector" if output.ndim == 1 else "Matrix"
     call(f"GrB_{kind}_assign_{_LITERAL_DTYPE_NAMES[type(value)]}", args)
+
+
+def _call_deleting(cfunc_name, args):
+    """``call`` that may delete entries of ``args[0]``, which has a UDT; see udt_deletes.py."""
+    output = args[0]
+    if type(output.gb_obj) is DeletedEntries:
+        output.gb_obj = output.gb_obj.gb_obj  # no need to remove them yet
+    try:
+        with jit_paused():
+            if cfunc_name.endswith("_removeElement"):
+                prepare_to_remove(output, *(index.value for index in args[1:]))
+            call(cfunc_name, args)
+    finally:
+        output.gb_obj = DeletedEntries(output)
+        if output._parent is not None:
+            output.gb_obj[0]  # the parent has the same entries, but not this DeletedEntries
+
+
+call_deleting = _call_deleting if HAS_BUG else call
 
 
 def _expect_type_message(
@@ -741,6 +761,11 @@ class BaseType:
             updater = self(mask=mask, accum=accum, replace=replace, **opts)
             expr.args[-2](updater, *expr.args[-1])
             return
+        if expr.method_name in {"inner", "outer"}:
+            # Entries may have been deleted after the expression took views of the Vectors
+            for arg in expr.args:
+                if arg._parent is not None:
+                    arg._parent.gb_obj[0]  # see DeletedEntries
 
         # Normalize mask and separate out complement and structural flags
         if mask is not None:
@@ -796,7 +821,14 @@ class BaseType:
         args.append(desc)
         # Make the GraphBLAS call
         try:
-            call(cfunc_name, args)
+            if self.dtype._is_udt and (
+                mask is not None
+                or expr.method_name == "__setitem__"
+                or cfunc_name in {"GrB_mxm", "GrB_mxv", "GrB_vxm"}
+            ):
+                call_deleting(cfunc_name, args)
+            else:
+                call(cfunc_name, args)
         except (DomainMismatch, NotImplementedException) as exc:
             if cfunc_name != "GrB_Matrix_reduce_BinaryOp" or str(exc):
                 raise

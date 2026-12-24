@@ -28,6 +28,7 @@ import platform
 import re
 import shutil
 import subprocess
+import threading
 
 # ``ffi`` and ``lib`` are imported in the functions that use them: importing them
 # here initializes the backend when this module is imported first, and init
@@ -469,8 +470,67 @@ def _enable_jit_for_udt():
     return _jit_enabled_for_udt
 
 
+# The JIT control is global. Hold this to pause the JIT, or to rely on the control for a moment
+jit_lock = threading.RLock()
+# In a forked child: whether SuiteSparse can load no kernel, so there is nothing to pause. It is
+# None in other processes, and again when the child has set the JIT control. See _before_fork
+_jit_is_unused = None
+
+
+@contextlib.contextmanager
+def jit_paused():
+    """Run no JIT kernels; see ``udt_deletes.py``."""
+    from .. import ffi, lib
+
+    control = ffi.new("int32_t*")
+    with jit_lock:
+        if _jit_is_unused:
+            yield
+            return
+        lib.GxB_Global_Option_get_INT32(lib.GxB_JIT_C_CONTROL, control)
+        lib.GxB_Global_Option_set_INT32(lib.GxB_JIT_C_CONTROL, lib.GxB_JIT_PAUSE)
+        try:
+            yield
+        finally:
+            lib.GxB_Global_Option_set_INT32(lib.GxB_JIT_C_CONTROL, control[0])
+
+
+def _before_fork():
+    """Wait until no other thread pauses the JIT, and read the JIT control for the child.
+
+    SuiteSparse guards the control with an OpenMP lock. With LLVM's OpenMP on Linux, such a lock is
+    gone in a forked child, which would crash if it read the control.
+    """
+    from ... import backend
+
+    global _child_jit_is_unused
+    jit_lock.acquire()
+    _child_jit_is_unused = _jit_is_unused
+    if _jit_is_unused is None and backend == "suitesparse":
+        _child_jit_is_unused = _CConfig()["jit_c_control"] in {"off", "pause", "run"}
+
+
+def _after_fork_in_child():
+    global _jit_is_unused
+    _jit_is_unused = _child_jit_is_unused
+    jit_lock._at_fork_reinit()
+
+
+if hasattr(os, "register_at_fork"):  # pragma: no branch (not on Windows)
+    os.register_at_fork(
+        before=_before_fork, after_in_parent=jit_lock.release, after_in_child=_after_fork_in_child
+    )
+
+
 @contextlib.contextmanager
 def _compiling_c_source(name):
+    """``_enabling_jit_for_c_source``, while no other thread can pause the JIT for a moment."""
+    with jit_lock, _enabling_jit_for_c_source(name):
+        yield
+
+
+@contextlib.contextmanager
+def _enabling_jit_for_c_source(name):
     """Enable the JIT to create ``name`` from C source, and explain a failure.
 
     SuiteSparse compiles the C source, or loads the kernel from its cache, as
