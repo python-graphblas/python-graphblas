@@ -538,6 +538,25 @@ class _CArray:
         return f"({self.dtype.c_type}[]){{{values}}}"
 
 
+def _name_bad_index(exc, args):
+    """Raise ``exc``, from a build with ``args``, with a text if an index is out of range.
+
+    GraphBLAS gives that error no text.
+    """
+    from ..exceptions import IndexOutOfBound
+
+    if type(exc) is not IndexOutOfBound:
+        return
+    shape = args[0].shape
+    if len(shape) == 1:
+        names = [("index", "size")]
+    else:
+        names = [("row index", "nrows"), ("column index", "ncols")]
+    for (name, size_name), size, indices in zip(names, shape, args[1:], strict=False):
+        if (i := indices.array.max()) >= size:
+            raise IndexOutOfBound(f"{name} {i} is out of range for {size_name}={size}") from None
+
+
 class _Pointer:
     __slots__ = "val", "_exc_arg"
 

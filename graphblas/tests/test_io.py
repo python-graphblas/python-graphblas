@@ -386,6 +386,12 @@ def test_mmread_asks_scipy_for_a_sparse_array(monkeypatch):
 
 
 @pytest.mark.skipif("not ss")
+def test_from_scipy_sparse_needs_two_dimensions():
+    with pytest.raises(ValueError, match="must have 2 dimensions, not 1"):
+        gb.io.from_scipy_sparse(ss.coo_array(np.array([0, 1, 2])))
+
+
+@pytest.mark.skipif("not ss")
 def test_from_scipy_sparse_duplicates():
     a = ss.coo_array(([1, 2, 3, 4], ([0, 1, 2, 2], [2, 1, 0, 0])))
     np.testing.assert_array_equal(a.toarray(), np.array([[0, 0, 1], [0, 2, 0], [7, 0, 0]]))
