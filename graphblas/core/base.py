@@ -383,6 +383,14 @@ class BaseType:
     # __array__. Expressions, TransposedMatrix and the index expressions set it too.
     __array_priority__ = 1000
 
+    def __init_subclass__(cls, **kwargs):
+        # The guard looks up the exact type, so give a user's subclass what its base class has
+        super().__init_subclass__(**kwargs)
+        for base in cls.__mro__:
+            if base in _FINISHERS:
+                _FINISHERS[cls] = _FINISHERS[base]
+                break
+
     def __getattr__(self, name):
         # Python calls this only after normal lookup fails (slots and methods resolve
         # first), so it is free on the hot path. Lookup fails both for a missing name and

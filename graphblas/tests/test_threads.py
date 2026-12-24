@@ -146,6 +146,31 @@ def test_reads_finish_deferred_work_after_a_second_thread(sole_thread):
     assert not will_wait(w)
 
 
+@pytest.mark.skipif("not has_will_wait")
+def test_reads_finish_deferred_work_of_a_subclass(sole_thread):
+    class SubMatrix(Matrix):
+        pass
+
+    class SubVector(Vector):
+        pass
+
+    A = SubMatrix(float, 20, 20)
+    A[1, 1] = A[1, 2] = 1
+    A.wait()
+    del A[1, 1]
+    v = SubVector(float, 1000)
+    v[1] = v[2] = 1
+    v.wait()
+    del v[1]
+    use_another_thread()
+    assert will_wait(A)
+    assert will_wait(v)
+    assert A.nvals == 1
+    assert v.nvals == 1
+    assert not will_wait(A)
+    assert not will_wait(v)
+
+
 def test_the_first_thread_registers_itself(sole_thread, finishers):
     """The first thread to use GraphBLAS becomes the one that reads without the guard."""
     share(False, None, 0)
