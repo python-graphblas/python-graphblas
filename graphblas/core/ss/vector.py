@@ -34,6 +34,7 @@ from ._utils import (
 )
 from .config import BaseConfig
 from .descriptor import get_descriptor
+from .readonly import check_owns_arrays, freeze, thaw
 
 ffi_new = ffi.new
 
@@ -525,6 +526,18 @@ class ss:
             format=format, sort=sort, give_ownership=True, raw=raw, method="unpack", opts=opts
         )
 
+    def freeze(self, format="sparse"):
+        """Make the Vector read-only, and return its arrays without a copy.
+
+        See ``Matrix.ss.freeze``. The format is "sparse", with ``indices`` and ``values``, or
+        "full", with only ``values``, for a Vector that has every element.
+        """
+        return freeze(self._parent, format)
+
+    def thaw(self):
+        """Make a read-only Vector writable. See ``Matrix.ss.thaw``."""
+        thaw(self._parent)
+
     def _export(self, format=None, *, sort=False, give_ownership=False, raw=False, method, opts):
         # The options apply to every GraphBLAS call of the export, such as the dup, not
         # only to those given the descriptor
@@ -548,6 +561,8 @@ class ss:
 
         size = parent._size
         if method == "export":
+            if give_ownership:
+                check_owns_arrays(parent)
             # GraphBLAS frees the Vector as it hands the arrays over, and sets this
             # handle to NULL, so an error after that cannot leave it dangling
             parent.gb_obj[0]  # see DeletedEntries

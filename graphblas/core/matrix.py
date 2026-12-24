@@ -58,6 +58,7 @@ from .scalar import (
     _scalar_index,
     _union_default,
 )
+from .ss.readonly import forget as forget_arrays
 from .suitesparse_bugs import prepare_to_remove
 from .udt import (
     _cast_for_store,
@@ -715,6 +716,7 @@ class Matrix(BaseType):
         After the call, :attr:`nvals` will return 0. The :attr:`shape` will not change.
         """
         call("GrB_Matrix_clear", [self])
+        forget_arrays(self)  # if it was frozen
 
     def resize(self, nrows, ncols):
         """In-place operation which changes the :attr:`shape`.

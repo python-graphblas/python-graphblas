@@ -52,6 +52,7 @@ from . import ffi
 from .descriptor import lookup as descriptor_lookup
 from .expr import _ALL_INDICES
 from .ss import version_major, version_minor
+from .ss.readonly import is_readonly
 
 _IS_BEFORE_10_1 = (version_major, version_minor) < (10, 1)
 _IS_BEFORE_10_4 = (version_major, version_minor) < (10, 4)
@@ -180,7 +181,8 @@ def _clear_iso_output(output, expr, opts):
 
     An output that is also an input must keep its values, and needs no clearing, since
     GraphBLAS does not do this for an iso input. The output keeps its values too if the call will
-    raise: for a wrong shape or type, an empty default of an eWiseUnion, or an invalid option.
+    raise: for a wrong shape or type, an empty default of an eWiseUnion, an invalid option, or a
+    read-only output, which ``clear`` would make writable.
     """
     # The vanilla backend needs this too, but its ``lib`` leaves out GxB functions
     get_iso = ss_lib.GxB_Vector_iso if output.ndim == 1 else ss_lib.GxB_Matrix_iso
@@ -191,6 +193,7 @@ def _clear_iso_output(output, expr, opts):
         is_iso[0]
         and output.shape == expr.shape
         and all(x._carg != handle and not (x.ndim == 0 and x._is_empty) for x in expr.args)
+        and not is_readonly(output)
     ):
         if opts:
             descriptor_lookup(**opts)  # raises for an invalid option

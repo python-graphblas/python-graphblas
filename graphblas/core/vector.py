@@ -49,6 +49,7 @@ from .scalar import (
     _scalar_index,
     _union_default,
 )
+from .ss.readonly import forget as forget_arrays
 from .suitesparse_bugs import prepare_to_remove
 from .udt import (
     _cast_for_store,
@@ -605,6 +606,7 @@ class Vector(BaseType):
         After the call, :attr:`nvals` will return 0. The :attr:`size` will not change.
         """
         call("GrB_Vector_clear", [self])
+        forget_arrays(self)  # if it was frozen
 
     def resize(self, size):
         """In-place operation which changes the :attr:`size`.

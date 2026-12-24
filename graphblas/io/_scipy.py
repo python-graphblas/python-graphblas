@@ -1,18 +1,13 @@
 import math
-import weakref
 
 import numpy as np
 
 from .. import backend
-from ..core import NULL, ffi, lib
+from ..core import lib
 from ..core.matrix import Matrix
 from ..core.utils import normalize_values, output_type
 from ..core.vector import Vector
 from ..dtypes import lookup_dtype
-from ..exceptions import check_status_carg
-
-# Keeps the arrays that a Matrix reads in place alive for as long as the Matrix
-_borrowed_arrays = weakref.WeakKeyDictionary()
 
 
 def from_scipy_sparse(A, *, dup_op=None, name=None, copy=True):
@@ -111,31 +106,22 @@ def _why_copy(A):
 
 
 def _borrow(A, dtype, name):
-    """Return a read-only Matrix that reads the arrays of the csr or csc ``A`` in place.
+    """Return a read-only Matrix that reads the arrays of the csr or csc ``A`` in place."""
+    from ..core.ss import readonly
 
-    SuiteSparse neither writes to nor frees an array loaded with ``GxB_IS_READONLY``.
-    """
     rv = Matrix(dtype, *A.shape, name=name)
-    arrays = _borrowed_arrays[rv.gb_obj] = (A.indptr, A.indices, A.data)
     # check_format gives both index arrays the same dtype, int32 or int64
     index_type = lib.GrB_INT32 if A.indices.dtype == np.int32 else lib.GrB_INT64
-    container = ffi.new("GxB_Container*")
-    check_status_carg(lib.GxB_Container_new(container), "Matrix", rv.gb_obj[0])
-    try:
-        c = container[0]
-        c.nrows, c.ncols = A.shape
-        c.nvals = A.nnz
-        c.format = lib.GxB_SPARSE
-        c.orientation = lib.GrB_ROWMAJOR if A.format == "csr" else lib.GrB_COLMAJOR
-        types = (index_type, index_type, dtype._carg)
-        for v, x, type_ in zip((c.p, c.i, c.x), arrays, types, strict=True):
-            data = ffi.new("void**", ffi.cast("void*", x.ctypes.data))
-            info = lib.GxB_Vector_load(v, data, type_, x.size, x.nbytes, lib.GxB_IS_READONLY, NULL)
-            check_status_carg(info, "Vector", v)
-        info = lib.GxB_load_Matrix_from_Container(rv.gb_obj[0], c, NULL)
-        check_status_carg(info, "Matrix", rv.gb_obj[0])
-    finally:
-        lib.GxB_Container_free(container)
+    readonly.borrow(
+        rv,
+        {"p": A.indptr, "i": A.indices, "x": A.data},
+        (index_type, index_type, dtype._carg),
+        nrows=A.shape[0],
+        ncols=A.shape[1],
+        nvals=A.nnz,
+        format=lib.GxB_SPARSE,
+        orientation=lib.GrB_ROWMAJOR if A.format == "csr" else lib.GrB_COLMAJOR,
+    )
     return rv
 
 

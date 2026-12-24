@@ -251,5 +251,8 @@ def check_status_carg(response_code, type_name, carg):
         # No class names this code, and GraphBLAS's message is often empty
         text = f"GrB_Info {response_code}: {text}" if text else f"GrB_Info {response_code}"
     elif exc_class is OutputIsReadonly and not text:
-        text = f"The {type_name} reads arrays it does not own, so it cannot change; its dup() can"
+        text = (
+            f"The {type_name} reads arrays it does not own, so it cannot change; its dup() can, "
+            "and ss.thaw() lets it change again"
+        )
     raise exc_class(text)
