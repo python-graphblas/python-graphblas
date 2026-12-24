@@ -78,8 +78,6 @@ def avoid_bugs(output, expr, mask, accum, replace, opts):
         _check_types(output, expr)
         output._update(expr.construct_output(), mask, accum, replace, opts=opts)
         return None, None, None
-    if _IS_BEFORE_10_6 and mask is not None and _ignores_mask(mask):
-        mask, replace = None, False  # as GraphBLAS does
     if (
         _HAS_WRONG_MASK_KERNEL
         and mask is not None
@@ -97,15 +95,21 @@ def avoid_bugs(output, expr, mask, accum, replace, opts):
             if _IS_BEFORE_10_1 and _may_accum_full(output, expr, mask, replace):
                 _accum_in_two_steps(output, expr, mask, accum, opts)
                 return None, None, None
-        elif mask is accum is None and method in _EWISE and not output._is_scalar:
-            _clear_iso_output(output, expr, opts)
+        elif (
+            accum is None
+            and method in _EWISE
+            and not output._is_scalar
+            and (mask is None or mask.complement and mask.value)  # GraphBLAS uses other masks
+            and _clear_iso_output(output, expr, mask, opts)
+        ):
+            return args, None, opts
     if method in _SUMS:
         if any(x.dtype._is_udt for x in args) and method not in _REDUCTIONS:
             args = _replace_ignored_udts(output, expr)
         if _IS_BEFORE_10_1 and expr.op.is_positional:
             _sort_indices(args)
-        elif _IS_BEFORE_10_1 and mask is None and accum is not None:
-            args = _cast_inputs(output, expr.op, args)
+        elif _IS_BEFORE_10_1 and accum is not None:
+            args = _cast_inputs(output, expr.op, args, mask)
         if expr.op._returns_output_index and (
             _get_method(opts) == "dot" or any(_is_hypersparse(arg) for arg in args)
         ):
@@ -124,7 +128,7 @@ def avoid_bugs(output, expr, mask, accum, replace, opts):
         elif mask is not None and output.ndim == 2:
             mask = _turn_mask(output, mask)
     elif method == "__setitem__" and accum is None:
-        if mask is None and _removes_one_element(expr):
+        if _removes_one_element(expr) and _has_no_mask(mask):
             prepare_to_remove(output, *(0 if i is _ALL_INDICES else i.array[0] for i in args[1::2]))
         elif _fills_output(output, expr, mask):
             output.wait()
@@ -228,8 +232,10 @@ def _apply_mask_to_sparse(output, expr, mask, accum, replace, opts):
         output._update(result, None, None, False, opts={})
 
 
-def _clear_iso_output(output, expr, opts):
+def _clear_iso_output(output, expr, mask, opts):
     """Clear an iso ``output`` before ``expr``, an element-wise expression, replaces it.
+
+    Return whether this was done. The update then needs no mask.
 
     SuiteSparse:GraphBLAS stores one value for an iso object, whose entries are all equal.
     For C = A + B (also eWiseMult and eWiseUnion) with full A and B that are not iso, it
@@ -246,22 +252,30 @@ def _clear_iso_output(output, expr, opts):
         _is_iso(output)
         and output.shape == expr.shape
         and all(x._carg != handle and not (x.ndim == 0 and x._is_empty) for x in expr.args)
+        and _has_no_mask(mask)
     ):
         if opts:
             descriptor_lookup(**opts)  # raises for an invalid option
         _check_types(output, expr)
         output.clear()
+        return True
+    return False
 
 
-def _ignores_mask(mask):
-    """Whether SuiteSparse:GraphBLAS takes ``mask`` for no mask.
+def _has_no_mask(mask):
+    """Whether SuiteSparse:GraphBLAS uses no mask if it is given ``mask``, which may be None.
 
-    It does so for ``~m.V`` if ``m`` is iso and its value is false, since such a mask selects every
+    It ignores ``~m.V`` if ``m`` is iso and its value is false, since such a mask selects every
     element. The update then has the same bugs as one without a mask. GraphBLAS does not even check
-    the shape of the mask, but it raises for a UDT.
+    the shape of such a mask, but it raises for a UDT.
     """
+    if mask is None:
+        return True
     parent = mask.parent
-    if not (mask.complement and mask.value) or parent.dtype._is_udt or not _is_iso(parent):
+    if not (mask.complement and mask.value) or parent.dtype._is_udt:
+        return False
+    parent.wait()  # its value cannot be read while another thread does this
+    if not _is_iso(parent):
         return False
     reduce = ss_lib.GrB_Vector_reduce_BOOL if parent.ndim == 1 else ss_lib.GrB_Matrix_reduce_BOOL
     has_true = ffi.new("bool*", True)  # it stays true if this fails, and so will the call
@@ -427,7 +441,7 @@ def _get_ones(x):
     return ones if parent is x else ones.T
 
 
-def _cast_inputs(output, op, args):
+def _cast_inputs(output, op, args, mask):
     """Cast the inputs of a product or reduction to the types of its operator.
 
     If ``C(accum) << A @ B`` uses the same operator to accumulate as to add, and C has every
@@ -441,7 +455,7 @@ def _cast_inputs(output, op, args):
     casts = [
         x.dtype != dtype and not x.dtype._is_udt for x, dtype in zip(args, dtypes, strict=False)
     ]
-    if not any(casts) or not _is_full(output):
+    if not any(casts) or not _is_full(output) or not _has_no_mask(mask):
         return args
     return [
         _cast(x, dtype) if cast else x for x, dtype, cast in zip(args, dtypes, casts, strict=False)

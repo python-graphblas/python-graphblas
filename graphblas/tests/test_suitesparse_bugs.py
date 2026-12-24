@@ -503,12 +503,15 @@ def test_ewise_mult_replace_into_its_own_input():
     """
     B = Matrix.from_dense(np.arange(16).reshape(4, 4))
     M = Matrix.from_coo([1, 3], [1, 2], True, nrows=4, ncols=4)
+    all_false = Matrix.from_scalar(False, 4, 4)
     updates = [
         lambda C, A: C(M.S, replace=True) << A.ewise_mult(A, binary.plus),
         lambda C, A: C(M.V, replace=True) << A.ewise_mult(B, binary.minus),
         lambda C, A: C(~M.S, replace=True) << B.ewise_mult(A, binary.minus),
         lambda C, A: C(~M.S, replace=True) << A.ewise_mult(A.T, binary.minus),
         lambda C, A: C(A.V, replace=True) << B.ewise_mult(M, binary.plus),
+        lambda C, A: C(~all_false.V, replace=True) << A.ewise_mult(A, binary.plus),
+        lambda C, A: C(~all_false.V, replace=True) << B.ewise_mult(A, binary.minus),
     ]
     sparsities = ["sparse", "bitmap"]
     for update, sparsity_b, sparsity_m in itertools.product(updates, sparsities, sparsities):
@@ -710,13 +713,18 @@ def test_delete_from_object_that_becomes_full(n, dtype):
     def by_cscalar(x, index):
         x[index] = Scalar(dtype, is_cscalar=True)
 
+    def by_masked_scalar(x, index):
+        # GraphBLAS ignores this mask, since it selects every element
+        all_false = type(x).from_scalar(False, *x.shape)
+        x(~all_false.V)[index] << Scalar(dtype, is_cscalar=False)  # pragma: is_grbscalar
+
     for x, indices in [
         (Vector.from_coo([0], 1, dtype=dtype, size=n), list(range(n))),
         (Matrix.from_coo([0], [0], 1, dtype=dtype, nrows=1, ncols=n), [(0, i) for i in range(n)]),
         (Matrix.from_coo([0], [0], 1, dtype=dtype, nrows=n, ncols=1), [(i, 0) for i in range(n)]),
     ]:
         values = np.ones(n, bool) if dtype is bool else np.arange(n) + 0.5
-        for delete in [by_del, by_list, by_scalar, by_cscalar]:
+        for delete in [by_del, by_list, by_scalar, by_cscalar, by_masked_scalar]:
             y = x.dup()
             for index, value in zip(indices, values.tolist(), strict=True):
                 y[index] = value
