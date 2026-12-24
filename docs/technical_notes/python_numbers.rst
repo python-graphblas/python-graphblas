@@ -148,3 +148,8 @@ or ``np.int64(1)`` above, still converts, with a ``DeprecationWarning``; it will
 ``ValueError`` in version 2027.7.0 or later. Any other value that does not fit raises
 ``ValueError``. A ``float`` too large for a float32 field raises ``OverflowError`` instead
 of becoming infinity.
+
+Some user-defined operators need a plain number and not an element, such as
+``lambda x, t: x[0] > t``. So if the function does not compile with an element, raises on
+sample elements, or returns an array where a scalar is needed, a Python or numpy number is
+typed as itself, as a ``Scalar`` of it is.
