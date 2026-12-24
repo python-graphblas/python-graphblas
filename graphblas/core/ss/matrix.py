@@ -16,7 +16,6 @@ from ...dtypes import _INDEX, BOOL, INT64, UINT64, lookup_dtype
 from ...exceptions import (
     IndexOutOfBound,
     InvalidValue,
-    OutputIsReadonly,
     _error_code_lookup,
     check_status,
     check_status_carg,
@@ -54,6 +53,7 @@ from ._utils import (
 )
 from .config import BaseConfig
 from .descriptor import get_descriptor
+from .readonly import check_owns_arrays, freeze, thaw
 
 ffi_new = ffi.new
 
@@ -104,23 +104,6 @@ def _claim_values_2d(cdata, cdata_size, nrows, ncols, dtype, is_c_order):
     if is_c_order:
         return values.reshape(nrows, ncols, *dtype.shape)
     return values.reshape(ncols, nrows, *dtype.shape).swapaxes(0, 1)
-
-
-def _check_owns_arrays(A):
-    """Raise OutputIsReadonly if Matrix ``A`` reads arrays in place, as scipy's may be.
-
-    SuiteSparse 10.5 would export such arrays as if it owned them, and NumPy would then free
-    memory that something else owns.
-    """
-    if hasattr(lib, "GxB_IS_READONLY"):  # added in 10.0
-        val = ffi_new("int32_t*")
-        info = lib.GrB_Matrix_get_INT32(A._carg, val, lib.GxB_IS_READONLY)
-        check_status_carg(info, "Matrix", A._carg)
-        if val[0]:
-            raise OutputIsReadonly(
-                f"{A.name} reads arrays it does not own, so it cannot give them away: "
-                "use give_ownership=False to export a copy"
-            )
 
 
 def _values_in_column_order(values, dtype, copy):
@@ -996,6 +979,53 @@ class ss:
             format, sort=sort, raw=raw, give_ownership=True, method="unpack", opts=opts
         )
 
+    def freeze(self, format="csr"):
+        """Make the Matrix read-only, and return its arrays without a copy.
+
+        The arrays of the Matrix become read-only NumPy arrays, which the Matrix then reads in
+        place. They stay valid when the Matrix is gone, and threads may share them. A change of
+        the Matrix raises :class:`~graphblas.exceptions.OutputIsReadonly`, except that ``clear``
+        makes it empty and writable. Call ``freeze`` again to get the arrays again.
+
+        To change the Matrix again, use ``thaw``, or ``dup`` for a copy that can change.
+
+        No other thread may use the Matrix during the first call. This needs
+        SuiteSparse:GraphBLAS 10.0 or later.
+
+        Parameters
+        ----------
+        format : {"csr", "csc", "hypercsr", "hypercsc"}, default "csr"
+            How the Matrix is stored from now on. Another format than its current one takes time
+            and memory to convert it once.
+
+        Returns
+        -------
+        dict, with the same keys as from ``export``. The indices are int32 or int64, as stored.
+        If the Matrix is iso, ``values`` repeats the one value without using memory for it.
+
+        See Also
+        --------
+        Matrix.ss.export
+        Matrix.ss.thaw
+
+        Examples
+        --------
+        >>> info = A.ss.freeze()
+        >>> indptr, indices, values = info["indptr"], info["col_indices"], info["values"]
+        >>> scipy.sparse.csr_array((values, indices, indptr), shape=A.shape)
+
+        """
+        return freeze(self._parent, format)
+
+    def thaw(self):
+        """Make a read-only Matrix writable.
+
+        This copies the arrays that something else still uses, such as those from ``freeze``, and
+        takes back the others without a copy. It does nothing to a Matrix that can change. No other
+        thread may use the Matrix during the call.
+        """
+        thaw(self._parent)
+
     def _export(self, format=None, *, sort=False, give_ownership=False, raw=False, method, opts):
         # The options apply to every GraphBLAS call of the export, such as the dup and
         # the coo extraction, not only to those given the descriptor
@@ -1110,7 +1140,7 @@ class ss:
 
         if method == "export":
             if give_ownership:
-                _check_owns_arrays(parent)
+                check_owns_arrays(parent)
             # GraphBLAS frees the Matrix as it hands the arrays over, and sets this
             # handle to NULL, so an error after that cannot leave it dangling
             parent.gb_obj[0]  # see DeletedEntries

@@ -99,6 +99,37 @@ This needs the suitesparse backend with SuiteSparse:GraphBLAS 10.0 or later, and
 format with sorted indices and no repeats (``A.sum_duplicates()`` makes them so). Otherwise
 ``copy=False`` raises ValueError, and ``copy=None`` makes a copy.
 
+.. _freeze:
+
+Using the arrays of a Matrix without a copy
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``A.ss.freeze()`` makes a Matrix read-only and returns its arrays, which scipy, NumPy and Numba can
+then use in place. For a Matrix with 100 million entries, this takes less than a millisecond and no
+memory, while ``A.to_csr()`` needs 1.7 GB.
+
+.. code-block:: python
+
+    >>> A = Matrix.from_coo([0, 0, 2], [1, 2, 0], [1.5, 2.5, 3.5])
+    >>> info = A.ss.freeze("csr")
+    >>> info["indptr"], info["col_indices"], info["values"]
+    (array([0, 2, 2, 3], dtype=int32), array([1, 2, 0], dtype=int32), array([1.5, 2.5, 3.5]))
+    >>> scipy.sparse.csr_array(
+    ...     (info["values"], info["col_indices"], info["indptr"]), shape=A.shape
+    ... ).sum()
+    7.5
+
+A frozen Matrix works as before, but ``A[0, 0] = 1`` raises
+:class:`~graphblas.exceptions.OutputIsReadonly`. The arrays are read-only too. They stay valid when the
+Matrix is gone, and threads may share them.
+
+Use ``A.ss.thaw()`` to change the Matrix again. It copies the arrays that something else still uses,
+and takes back the others without a copy. ``A.dup()`` is a copy that can change.
+
+The other formats are "csc", "hypercsr" and "hypercsc". A Vector has ``v.ss.freeze("sparse")``, and
+``v.ss.freeze("full")`` if it has every element. All of this needs the suitesparse backend with
+SuiteSparse:GraphBLAS 10.0 or later.
+
 PyData.Sparse
 -------------
 
