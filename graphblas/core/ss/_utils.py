@@ -44,6 +44,11 @@ def _pack_securely(import_, obj, format, opts, **kwargs):
     return obj
 
 
+# The C names of built-in types that do not name the right dtype to ``lookup_dtype``, which
+# reads "float" as Python's float (FP64)
+_DTYPE_OF_C_NAME = {"float": "FP32", "GxB_FC32_t": "FC32", "GxB_FC64_t": "FC64"}
+
+
 def _resolve_serialized_dtype(data_obj, data_nbytes, obj_kind):
     """Return the dtype of a serialized Matrix or Vector.
 
@@ -60,7 +65,7 @@ def _resolve_serialized_dtype(data_obj, data_nbytes, obj_kind):
         raise _error_code_lookup[info](f"{obj_kind} deserialize failed to get the dtype name")
     if dtype_name := b"".join(itertools.takewhile(b"\x00".__ne__, cname)).decode():
         try:
-            return _string_to_dtype(dtype_name)
+            return _string_to_dtype(_DTYPE_OF_C_NAME.get(dtype_name, dtype_name))
         except (ValueError, TypeError, SyntaxError):
             pass
     dtype_size = ffi.new("size_t*")
