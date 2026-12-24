@@ -272,7 +272,15 @@ class ss:
 
         """
         tiles, m, _n, _is_matrix = _concat_mn(tiles, is_matrix=False)
-        self._concat(tiles, m, opts)
+        v = self._parent
+        if _concat_uses_old(v._as_matrix(), tiles):  # see Matrix.ss.concat
+            from ..vector import Vector
+
+            new = Vector(v.dtype, v._size)
+            new.ss._concat(tiles, m, opts)
+            v(**opts) << new
+        else:
+            self._concat(tiles, m, opts)
 
     def build_scalar(self, indices, value):
         """GxB_Vector_build_Scalar.
@@ -1859,5 +1867,5 @@ def random_choice(n, k):  # pragma: no cover (numba)
 # Imported last, so this module can be the first one imported: core.scalar imports
 # core.vector, which needs `ss` from here, and matrix.py leads to core.scalar too.
 from ..scalar import Scalar, _as_scalar  # noqa: E402 isort:skip
-from .matrix import _concat_mn  # noqa: E402 isort:skip
+from .matrix import _concat_mn, _concat_uses_old  # noqa: E402 isort:skip
 from .prefix_scan import prefix_scan  # noqa: E402 isort:skip

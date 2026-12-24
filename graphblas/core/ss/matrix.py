@@ -189,6 +189,22 @@ def _concat_mn(tiles, *, is_matrix=None):
     return new_tiles, m, n, is_matrix
 
 
+def _concat_uses_old(C, tiles):
+    """Whether ``GxB_Matrix_concat`` into Matrix ``C`` may give a wrong result, or crash.
+
+    SuiteSparse:GraphBLAS frees the arrays of a sparse ``C`` before it reads the tiles, and one of
+    ``tiles`` may be ``C`` itself.
+
+    MAINT 2026-12-24: before 10.6, it also writes a bitmap or full result into the arrays of a
+    bitmap or full ``C``. Old entries may remain, or the arrays may be too small. Remove the
+    check of the status when we need 10.6 or newer.
+    """
+    handle = C._carg
+    status = ffi_new("int32_t*")
+    check_status(lib.GxB_Matrix_Option_get_INT32(handle, lib.GxB_SPARSITY_STATUS, status), C)
+    return status[0] in {lib.GxB_BITMAP, lib.GxB_FULL} or handle in [tile._carg for tile in tiles]
+
+
 def _as_matrix(x):
     return x._as_matrix() if hasattr(x, "_as_matrix") else x
 
@@ -458,7 +474,16 @@ class ss:
 
         """
         tiles, m, n, _is_matrix = _concat_mn(tiles, is_matrix=True)
-        self._concat(tiles, m, n, opts)
+        C = self._parent
+        if _concat_uses_old(C, itertools.chain.from_iterable(tiles)):
+            from ..matrix import Matrix
+
+            # Every check is done for ``new``, so ``C`` is unchanged if this raises
+            new = Matrix(C.dtype, C._nrows, C._ncols)
+            new.ss._concat(tiles, m, n, opts)
+            C(**opts) << new
+        else:
+            self._concat(tiles, m, n, opts)
 
     def build_scalar(self, rows, columns, value):
         """GxB_Matrix_build_Scalar.
