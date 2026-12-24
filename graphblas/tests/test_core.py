@@ -18,9 +18,10 @@ except ImportError:  # pragma: no cover (import)
 
 @skip_on_emscripten("no subprocesses")
 def test_star_import():
-    # This imports graphblas.ss, even on the vanilla backend. Run it in a subprocess,
-    # because the import sets ``gb.ss``, which should not exist on vanilla.
+    # Only the suitesparse backend has ``ss``. An import would set ``gb.ss`` on the others too, so
+    # run this in a subprocess.
     code = f"import graphblas; graphblas.init({gb.backend!r}); from graphblas import *; Matrix"
+    code += f"; assert ('ss' in globals()) == {gb.backend == 'suitesparse'}"
     subprocess.run([sys.executable, "-c", code], check=True, timeout=120)
 
 

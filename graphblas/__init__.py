@@ -116,6 +116,9 @@ def __getattr__(name):
         if name not in globals():
             _load(name)
         return globals()[name]
+    if name == "__all__":
+        # Not a list made at import, since only the "suitesparse" backend has ``ss``
+        return [key for key in __dir__() if not key.startswith("_")]
     if name == "_autoinit":
         if _init_params is None:
             _init("suitesparse", None, automatic=True)
@@ -137,7 +140,7 @@ def __getattr__(name):
 def __dir__():
     names = globals().keys() | _SPECIAL_ATTRS
     if backend is not None and backend != "suitesparse":
-        names.remove("ss")
+        names.discard("ss")
     names.add("__version__")
     return list(names)
 
@@ -343,6 +346,3 @@ def _load(name):
         # Everything else is a module. Import it even if it is in sys.modules: another thread
         # may still be importing it, and then this waits.
         globals()[name] = _import_module(f".{name}", __name__)
-
-
-__all__ = [key for key in __dir__() if not key.startswith("_")]
