@@ -4714,7 +4714,10 @@ def sort_values(indptr, values):  # pragma: no cover (numba)
 
 def _per_entry(per_row, indptr):
     """Repeat ``per_row[i]`` once for each entry of row ``i`` in ``indptr``."""
-    return np.repeat(per_row, np.diff(indptr).view(np.int64))
+    # np.repeat raises TypeError for counts that do not cast safely to intp, which is int32 on
+    # 32-bit platforms such as WebAssembly. On other platforms, nothing is copied here.
+    counts = np.diff(indptr).view(np.int64).astype(np.intp, copy=False)
+    return np.repeat(per_row, counts)
 
 
 def compact_values(old_indptr, new_indptr, values):

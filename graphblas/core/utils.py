@@ -195,6 +195,17 @@ def _has_python_int(values):
     return isinstance(values, (int, range)) and not isinstance(values, bool)
 
 
+def _python_ints_as_int64(array, given):
+    """Return the array NumPy made from ``given``, but as int64 if it made int32 from Python ints.
+
+    Python ints make INT64 on every platform, as in lookup_dtype(int) and Scalar.from_value, not
+    NumPy's default integer.
+    """
+    if _NUMPY_INT_IS_32_BITS and array.dtype == np.int32 and _has_python_int(given):
+        return array.astype(np.int64)  # pragma: no cover (32-bit)
+    return array
+
+
 def values_to_numpy_buffer(
     array, dtype=None, *, copy=False, ownable=False, order="C", subarray_after=None
 ):
@@ -230,15 +241,7 @@ def values_to_numpy_buffer(
             given = array
             # https://numpy.org/doc/stable/release/2.0.0-notes.html#new-copy-keyword-meaning-for-array-and-asarray-constructors
             array = np.array(array, copy=copy or None, order=order)
-            if (
-                _NUMPY_INT_IS_32_BITS
-                and not is_input_np
-                and array.dtype == np.int32
-                and _has_python_int(given)
-            ):
-                # Python ints make INT64 on every platform, as in lookup_dtype(int) and
-                # Scalar.from_value, not NumPy's default integer
-                array = array.astype(np.int64)  # pragma: no cover (32-bit)
+            array = _python_ints_as_int64(array, given)
         if array.dtype.hasobject:
             raise ValueError("object dtype for values is not allowed")
         dtype = lookup_dtype(array.dtype)

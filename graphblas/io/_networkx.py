@@ -2,6 +2,7 @@ from itertools import chain, compress, repeat
 
 import numpy as np
 
+from ..core.utils import _python_ints_as_int64
 from ..dtypes import lookup_dtype
 from ._scipy import _same_bits
 
@@ -156,6 +157,8 @@ def _to_values(weights, dtype, weight):
     from ..core.udt import _builtin_dtype
 
     values = np.array(weights, dtype=dtype)
+    if dtype is None:
+        values = _python_ints_as_int64(values, weights)
     if values.ndim != 1:
         # Sequences of one length, which from_coo would read as a UDT
         got = f"arrays of shape {values.shape[1:]}"
