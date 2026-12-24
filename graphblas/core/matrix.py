@@ -17,6 +17,7 @@ from ..exceptions import (
     check_status_carg,
 )
 from . import _supports_udfs, automethods, ffi, lib, utils
+from .accelerate import _accel
 from .base import (
     _FINISHERS,
     BaseExpression,
@@ -288,7 +289,11 @@ class Matrix(BaseType):
 
     """
 
-    __slots__ = "_nrows", "_ncols", "_parent"
+    if _accel is None:
+        __slots__ = "_nrows", "_ncols", "_parent"
+    else:
+        __slots__ = ()
+        _nrows, _ncols, _parent = _accel._nrows, _accel._ncols, _accel._parent
     ndim = 2
     _is_transposed = False
     _name_counter = itertools.count()

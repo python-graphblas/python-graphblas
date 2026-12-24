@@ -8,6 +8,7 @@ from .. import backend, binary, core, indexunary, monoid, select, semiring, unar
 from ..dtypes import _INDEX, FP64, INT64, UINT64, lookup_dtype, unify
 from ..exceptions import DimensionMismatch, GrB_NO_VALUE, NoValue, check_status, check_status_carg
 from . import _supports_udfs, automethods, ffi, lib, utils
+from .accelerate import _accel
 from .base import (
     _FINISHERS,
     BaseExpression,
@@ -241,7 +242,11 @@ class Vector(BaseType):
 
     """
 
-    __slots__ = "_size", "_parent"
+    if _accel is None:
+        __slots__ = "_size", "_parent"
+    else:
+        __slots__ = ()
+        _size, _parent = _accel._size, _accel._parent
     ndim = 1
     _name_counter = itertools.count()
 

@@ -2,6 +2,7 @@ from contextlib import contextmanager
 
 from ..dtypes import DataType
 from . import base, lib
+from .accelerate import _accel
 from .base import _recorder
 from .mask import Mask
 from .matrix import TransposedMatrix
@@ -73,6 +74,8 @@ class Recorder:
         base._prev_recorder = self
 
     def start(self):
+        if _accel is not None:
+            _accel.note_recorder()
         if self._token is None:
             self._prev_recorder = _recorder.get(base._prev_recorder)
             self._token = _recorder.set(self)

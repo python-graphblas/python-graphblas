@@ -11,6 +11,7 @@ from .. import _config_bool, backend, core
 from .. import replace as replace_singleton
 from ..exceptions import DomainMismatch, NotImplementedException, check_status
 from . import NULL, ffi, lib
+from .accelerate import _accel
 from .descriptor import Descriptor, call_in_context
 from .descriptor import lookup as descriptor_lookup
 from .expr import _ALL_INDICES, AmbiguousAssignOrExtract, Updater
@@ -458,9 +459,9 @@ def _update_descriptor(expr, mask, replace, opts):
     )
 
 
-class BaseType:
+class BaseType(object if _accel is None else _accel.Handle):
     # pylint: disable=assigning-non-slot
-    __slots__ = "gb_obj", "dtype", "name", "__weakref__"
+    __slots__ = ("gb_obj", "dtype", "name", "__weakref__") if _accel is None else ()
     # Flag for operations which depend on scalar vs vector/matrix
     _is_scalar = False
     # numpy's operators return NotImplemented for an operand of higher priority than theirs
@@ -484,6 +485,8 @@ class BaseType:
         # for a property that raises AttributeError, such as ``v.ss`` on the vanilla
         # backend or ``__index__`` on a float Scalar. Add hints for common mistakes,
         # and otherwise look the name up again, so a property raises its own message.
+        if _accel is not None and name in {"gb_obj", "name"}:
+            return super().__getattr__(name)  # it makes these when they are first used
         if (hint := _INSTANCE_ATTR_HINTS.get(name)) is not None:
             raise AttributeError(
                 f"{type(self).__name__!r} object has no attribute {name!r}; {hint}"

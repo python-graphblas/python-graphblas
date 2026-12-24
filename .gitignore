@@ -5,9 +5,11 @@ __pycache__/
 
 # Generated C code
 *.c
+!graphblas/core/_accel.c
 
 # C extensions
 *.so
+*.dSYM/
 
 # Vi
 *.swp

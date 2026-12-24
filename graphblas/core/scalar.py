@@ -7,6 +7,7 @@ from .. import _config_bool, backend, binary, core, monoid
 from ..dtypes import _INDEX, FP64, INT64, UINT64, _index_dtypes, lookup_dtype, unify
 from ..exceptions import EmptyObject, GrB_NO_VALUE, check_status
 from . import _has_numba, _supports_udfs, automethods, ffi, lib, utils
+from .accelerate import _accel
 from .base import (
     BaseExpression,
     BaseType,
@@ -93,7 +94,11 @@ class Scalar(BaseType):
 
     """
 
-    __slots__ = "_empty", "_is_cscalar"
+    if _accel is None:
+        __slots__ = "_empty", "_is_cscalar"
+    else:
+        __slots__ = ()
+        _empty, _is_cscalar = _accel._empty, _accel._is_cscalar
     ndim = 0
     shape = ()
     _is_scalar = True

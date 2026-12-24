@@ -1091,7 +1091,8 @@ class ss:
                         rv["format"] += "c"
                 if give_ownership:
                     if method == "export":
-                        parent.__del__()
+                        if parent._parent is None:
+                            check_status(lib.GrB_Matrix_free(parent.gb_obj), parent)
                         parent.gb_obj[0] = NULL
                     else:
                         parent.clear()

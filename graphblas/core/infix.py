@@ -5,7 +5,7 @@ from ..dtypes import BOOL
 from ..exceptions import DimensionMismatch
 from ..monoid import land, lor
 from ..semiring import any_pair
-from . import automethods, recorder, utils
+from . import accelerate, automethods, recorder, utils
 from .base import _expect_op, _expect_type
 from .expr import InfixExprBase
 from .literals import _LITERAL_KINDS, _literal_operand
@@ -674,3 +674,5 @@ from . import infixmethods  # noqa: E402, F401 isort:skip
 
 # Import slice so that ``core.slice`` works everywhere
 from . import slice as _slice  # noqa: E402, F401 isort:skip
+
+accelerate.install()
