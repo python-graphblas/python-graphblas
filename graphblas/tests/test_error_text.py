@@ -10,6 +10,8 @@ from graphblas import Matrix
 from graphblas.core import ffi, lib
 from graphblas.exceptions import DimensionMismatch
 
+from .conftest import skip_on_emscripten
+
 
 def error_text(A):
     text = ffi.new("char**")
@@ -81,6 +83,7 @@ print("done: yes")
 """
 
 
+@skip_on_emscripten("no subprocesses")
 def test_dot_product_with_a_hypersparse_matrix_after_an_error():
     # Regression: the process aborted with "pointer being freed was not allocated". It runs in a
     # process of its own, so that an abort fails this test and does not end the whole run.
