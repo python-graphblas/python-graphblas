@@ -3,8 +3,9 @@
 The Python code is the specification, and works alone. If the extension module ``_accel`` was
 built, it changes two things:
 
-- ``BaseType`` gets a base class in C. It has its attributes, and makes the costly ones (the cffi
-  pointer ``gb_obj`` and the name) when they are first used.
+- ``BaseType`` and ``AmbiguousAssignOrExtract`` get a base class in C. It has their attributes, and
+  makes the costly ones (the cffi pointer ``gb_obj``, the name, ``resolved_indexes``) when they are
+  first used.
 - ``install`` puts a C function in front of some methods. It handles the common case, and calls the
   Python method for everything else.
 
@@ -104,14 +105,48 @@ def _load():
 _accel = _load()
 
 
+def _resolver_maker():
+    """Return a function that makes the IndexerResolver of an element.
+
+    It gets the indexed object, and an index in range and a size for each dimension.
+    """
+    from ..dtypes import _INDEX
+    from .expr import AxisIndex, IndexerResolver
+    from .scalar import _as_scalar
+
+    def make_resolver(parent, *index_and_size):
+        rv = object.__new__(IndexerResolver)
+        rv.obj = parent
+        rv.indices = [
+            AxisIndex(None, _as_scalar(index, _INDEX, is_cscalar=True), None, size)
+            for index, size in zip(index_and_size[::2], index_and_size[1::2], strict=True)
+        ]
+        rv.shape = ()
+        return rv
+
+    return make_resolver
+
+
+def _reducer(*slots):
+    """Return ``__reduce__`` for a class whose base class in C has these ``__slots__``."""
+
+    def __reduce__(self):
+        state = {name: getattr(self, name) for name in slots if hasattr(self, name)}
+        return copyreg.__newobj__, (type(self),), (getattr(self, "__dict__", None), state)
+
+    return __reduce__
+
+
 def install():
     """Put the fast functions in front of the methods, when all classes are defined."""
     if _accel is None:
         return
-    from .. import dtypes
-    from . import base, recorder
-    from .matrix import Matrix
-    from .scalar import Scalar
+    import numpy as np
+
+    from .. import backend, config, dtypes
+    from . import base, expr, recorder, suitesparse_bugs
+    from .matrix import Matrix, TransposedMatrix
+    from .scalar import Scalar, ScalarIndexExpr
     from .vector import Vector
 
     is_cscalar = Scalar.from_value.__func__.__kwdefaults__["is_cscalar"]
@@ -119,10 +154,21 @@ def install():
         "Scalar": Scalar,
         "Vector": Vector,
         "Matrix": Matrix,
+        "TransposedMatrix": TransposedMatrix,
+        "ScalarIndexExpr": ScalarIndexExpr,
+        "np_integer": np.integer,
         "index_dtype": dtypes._INDEX,
+        "finish_pending": base._finish_pending,
         "base_vars": vars(base),
         "get_recorder": base._recorder.get,
+        "sole": base._sole,
+        "config": config,
         "is_cscalar": is_cscalar,
+        "make_resolver": _resolver_maker(),
+        "numbers": (
+            int(suitesparse_bugs.ss_lib.GxB_SPARSITY_STATUS),
+            int(suitesparse_bugs.ss_lib.GxB_FORMAT),
+        ),
     }
     types = {}
     aliases = {}  # the usual ways to give a dtype
@@ -136,7 +182,18 @@ def install():
         for key in aliases
         if key not in {complex, "complex"} or "FC64" in types
     }
-    _accel.install(objects, types)
+    ss = [None, None]  # not on the vanilla backend
+    if backend == "suitesparse":
+        from .ss import matrix as ss_matrix
+        from .ss import vector as ss_vector
+
+        ss = [ss_vector.ss, ss_matrix.ss]
+    slot_owners = {
+        "vss": ss[0],
+        "mss": ss[1],
+        "transposed": TransposedMatrix,
+    }
+    _accel.install(objects, types, slot_owners)
 
     where = {}  # the class and name of each fast method
 
@@ -154,16 +211,28 @@ def install():
 
     for cls in (Scalar, Vector, Matrix):
         del cls.__del__  # the base class frees the handle
-    wrap(Vector, "__new__", "new_object", 0)
-    wrap(Matrix, "__new__", "new_object", 1)
+    for cls, n_indices in [(Vector, 1), (Matrix, 2)]:
+        wrap_property(cls, "nvals", "get_nvals")
+        wrap_property(cls, "_nvals", "get_nvals")
+        wrap(cls, "get", "get_element", n_indices)
+        wrap(cls, "__getitem__", "get_item")
+        wrap(cls, "__setitem__", "set_item")
+        wrap(cls, "__new__", "new_object", n_indices - 1)
+        wrap(cls, "dup", "dup_object")
+        if ss[0] is not None:
+            wrap_property(ss[n_indices - 1], "format", "ss_format", {}, n_indices - 1)
     wrap_classmethod(Scalar, "from_value", "scalar_from_value")
     wrap_property(Scalar, "value", "scalar_value")
     for name in ("nvals", "_nvals"):
         wrap_property(Scalar, name, "scalar_nvals")
     for name in ("is_empty", "_is_empty"):
         wrap_property(Scalar, name, "scalar_nvals", True)
+    wrap_property(ScalarIndexExpr, "value", "index_value")
+    if not is_cscalar:  # scripts/bizarro_scalars.sh changes this default as well
+        wrap(ScalarIndexExpr, "new", "index_new")
 
     # Pickle and copy, as Python does without the accelerator
     copyreg.pickle(_accel.Method, lambda method: (getattr, where[method]))
+    expr.AmbiguousAssignOrExtract.__reduce__ = _reducer("parent", "resolved_indexes", "_value")
     if recorder._recorder.get(base._prev_recorder) is not None:
         _accel.note_recorder()

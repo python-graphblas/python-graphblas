@@ -3,6 +3,7 @@ import numpy as np
 from .. import backend, core
 from ..dtypes import _INDEX
 from . import lib, utils
+from .accelerate import _accel
 from .descriptor import call_in_context
 from .descriptor import lookup as descriptor_lookup
 from .utils import _CArray, output_type
@@ -298,8 +299,8 @@ class Assigner:
         raise TypeError(f"__bool__ not defined for objects of type {type(self)}.")
 
 
-class AmbiguousAssignOrExtract:
-    __slots__ = "parent", "resolved_indexes", "_value", "__weakref__"
+class AmbiguousAssignOrExtract(object if _accel is None else _accel.Index):
+    __slots__ = ("parent", "resolved_indexes", "_value", "__weakref__") if _accel is None else ()
     _is_scalar = False
     __array_priority__ = 1000  # numpy's operators defer to ours; see BaseType
 

@@ -75,6 +75,8 @@ def _wait_for_reads(ident):
     what runs there may itself wait for this thread. So that gets a second to end. The
     functions that make the C call with the Context of a descriptor get as long as they need.
     """
+    while _accel is not None and _accel.unlocked_reads():
+        time.sleep(0.001)  # a read of the accelerator is in no frame
     begun = None
     patience = 1000
     while patience:
@@ -131,6 +133,8 @@ def _reinit_after_fork():
     _threads_share = False
     _first_thread = None
     _sole[0] = 0
+    if _accel is not None:
+        _accel.reinit_after_fork()
 
 
 if hasattr(os, "register_at_fork"):  # pragma: no branch (not on Windows)

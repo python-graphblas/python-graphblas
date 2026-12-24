@@ -70,7 +70,9 @@ enum { SUCCESS = 0, NO_VALUE = 1 };
 /* The GraphBLAS functions that are called here, with handles as void*. No other place has their
  * parameters, and accelerate.py compares them with what cffi knows (``SIGNATURES``). */
 #define VALUE_FUNCTIONS(X, TYPE, type)                                                            \
-    X(GrB_Scalar_setElement_##TYPE, (void *, type))
+    X(GrB_Scalar_setElement_##TYPE, (void *, type))                                               \
+    X(GrB_Vector_setElement_##TYPE, (void *, type, uint64_t))                                     \
+    X(GrB_Matrix_setElement_##TYPE, (void *, type, uint64_t, uint64_t))
 #define FUNCTIONS(X)                                                                              \
     X(GrB_Scalar_new, (void **, void *))                                                          \
     X(GrB_Vector_new, (void **, void *, uint64_t))                                                \
@@ -78,12 +80,22 @@ enum { SUCCESS = 0, NO_VALUE = 1 };
     X(GrB_Scalar_free, (void **))                                                                 \
     X(GrB_Vector_free, (void **))                                                                 \
     X(GrB_Matrix_free, (void **))                                                                 \
+    X(GrB_Vector_nvals, (uint64_t *, void *))                                                     \
+    X(GrB_Matrix_nvals, (uint64_t *, void *))                                                     \
+    X(GrB_Vector_extractElement_Scalar, (void *, void *, uint64_t))                               \
+    X(GrB_Matrix_extractElement_Scalar, (void *, void *, uint64_t, uint64_t))                     \
+    X(GrB_Vector_dup, (void **, void *))                                                          \
+    X(GrB_Matrix_dup, (void **, void *))                                                          \
+    X(GxB_Vector_Option_get_INT32, (void *, int, int32_t *))                                      \
+    X(GxB_Matrix_Option_get_INT32, (void *, int, int32_t *))                                      \
     VALUE_FUNCTIONS(X, BOOL, bool)                                                                \
     VALUE_FUNCTIONS(X, INT64, int64_t)                                                            \
     VALUE_FUNCTIONS(X, FP64, double)
 /* These exist for each type, whose name comes last */
 #define TYPED_FUNCTIONS(X)                                                                        \
-    X(GrB_Scalar_extractElement_, (void *, void *))
+    X(GrB_Scalar_extractElement_, (void *, void *))                                               \
+    X(GrB_Vector_extractElement_, (void *, void *, uint64_t))                                     \
+    X(GrB_Matrix_extractElement_, (void *, void *, uint64_t, uint64_t))
 #define DECLARE(name, args) static Info(*name) args;
 FUNCTIONS(DECLARE)
 #undef DECLARE
@@ -109,7 +121,7 @@ static struct {
 
 enum { K_UNKNOWN, K_SCALAR, K_VECTOR, K_MATRIX, K_TRANSPOSED };
 
-static PyTypeObject *Handle_Type, *Method_Type, *ClassMethod_Type, *Property_Type;
+static PyTypeObject *Handle_Type, *Index_Type, *Method_Type, *ClassMethod_Type, *Property_Type;
 
 /* From ``setup`` in accelerate.py */
 static PyTypeObject *cdata_base;
@@ -120,19 +132,33 @@ static char *(*cffi_to_c_pointer)(PyObject *, PyObject *);
 #define OBJECTS(X)                                                                                \
     X(PyTypeObject, Scalar) X(PyTypeObject, Vector) X(PyTypeObject, Matrix)                       \
     X(PyObject, index_dtype) X(PyObject, dtypes_by_key)                                           \
-    X(PyObject, base_vars) X(PyObject, get_recorder)
+    X(PyObject, base_vars) X(PyObject, get_recorder)                                              \
+    X(PyTypeObject, TransposedMatrix) X(PyTypeObject, ScalarIndexExpr)                            \
+    X(PyTypeObject, np_integer) X(PyObject, make_resolver) X(PyObject, config)                    \
+    X(PyObject, sole) X(PyObject, finish_pending)
 #define DECLARE(type, name) static type *name;
 OBJECTS(DECLARE)
 #undef DECLARE
 static int is_cscalar_default;
+static int GxB_SPARSITY_STATUS, GxB_FORMAT;
+static PyTypeObject *ss_types[2]; /* of a Vector and a Matrix; None on the vanilla backend */
 
 /* The strings ``str_*`` */
 #define STRINGS(X)                                                                                \
     X(ndim) X(gb_obj) X(name) X(is_cscalar) X(_name_counter) X(_prev_recorder)                    \
-    X(dtype) X(size) X(nrows) X(ncols)
+    X(dtype) X(size) X(nrows) X(ncols)                                                            \
+    X(config) X(autocompute) X(resolved_indexes) X(_value)
 #define DECLARE(name) static PyObject *str_##name;
 STRINGS(DECLARE)
 #undef DECLARE
+
+/* Offsets of the ``__slots__`` of Python classes, whose objects are made or read here */
+#define SLOTS(X)                                                                                  \
+    X(transposed, _matrix) X(vss, _parent) X(mss, _parent)
+#define DECLARE(owner, name) static Py_ssize_t owner##_##name;
+SLOTS(DECLARE)
+#undef DECLARE
+#define SLOT(obj, offset) (*(PyObject **)((char *)(obj) + (offset)))
 
 /* Whether a Recorder is active, as ``base._is_recording``. This runs no Python code, so there is no
  * signal handler whose exception could get lost here. */
@@ -221,6 +247,52 @@ get_size(PyObject *obj, uint64_t *size)
         return 0;
     }
     *size = (uint64_t)val;
+    return 1;
+}
+
+/* Get an index in range from an int or a NumPy integer, not a bool. Return 0 for others. */
+static inline int
+get_index(PyObject *key, PyObject *size, int64_t *index)
+{
+    uint64_t n;
+    long long i;
+    if (!get_size(size, &n))
+        return 0;
+    if (PyLong_CheckExact(key))
+        i = PyLong_AsLongLong(key);
+    else if (PyObject_TypeCheck(key, np_integer)) {
+        PyObject *val = PyNumber_Index(key);
+        if (val == NULL) {
+            PyErr_Clear();
+            return 0;
+        }
+        i = PyLong_AsLongLong(val);
+        Py_DECREF(val);
+    }
+    else
+        return 0;
+    if (i == -1 && PyErr_Occurred()) {
+        PyErr_Clear();
+        return 0;
+    }
+    if (i < 0)
+        i += (long long)n;
+    if (i < 0 || (uint64_t)i >= n)
+        return 0;
+    *index = i;
+    return 1;
+}
+
+/* Get the ``name`` keyword, if there are no others */
+static inline int
+only_name(PyObject *kwnames, PyObject *const *values, PyObject **name)
+{
+    if (kwnames != NULL) {
+        if (PyTuple_Size(kwnames) != 1 || PyTuple_GetItem(kwnames, 0) != str_name)
+            return 0;
+        if (values[0] != Py_None)
+            *name = values[0];
+    }
     return 1;
 }
 
@@ -535,6 +607,231 @@ new_cscalar(PyObject *dtype, const Store *value, PyObject *name)
     return rv;
 }
 
+/* A Vector, Matrix or TransposedMatrix with a built-in dtype */
+typedef struct {
+    Handle *obj; /* the Matrix of a TransposedMatrix; borrowed */
+    PyObject *nrows, *ncols; /* borrowed */
+    int kind, code;
+} Operand;
+
+static inline int
+get_operand(PyObject *x, Operand *rv)
+{
+    PyTypeObject *type = TYPE_OF(x);
+    rv->obj = (Handle *)x;
+    if (type == Vector) {
+        rv->kind = K_VECTOR;
+        rv->nrows = rv->ncols = rv->obj->a;
+    }
+    else if (type == Matrix) {
+        rv->kind = K_MATRIX;
+        rv->nrows = rv->obj->a;
+        rv->ncols = rv->obj->b;
+    }
+    else if (type == TransposedMatrix) {
+        x = SLOT(x, transposed__matrix);
+        if (x == NULL || TYPE_OF(x) != Matrix)
+            return 0;
+        rv->obj = (Handle *)x;
+        rv->kind = K_TRANSPOSED;
+        rv->nrows = rv->obj->b;
+        rv->ncols = rv->obj->a;
+    }
+    else
+        return 0;
+    rv->code = type_code(rv->obj->dtype);
+    return rv->code >= 0 && rv->nrows != NULL && rv->ncols != NULL;
+}
+
+/* ------------------------------------------------------------------------------------------- */
+/* Reads. See ``_sole`` and ``_finish_pending`` in base.py                                      */
+
+static PyObject *sole_seen;        /* the last ``_sole[0]`` */
+static unsigned long sole_ident;   /* its value, or 0 */
+static long unlocked_reads;        /* those of the first thread that run now; under the GIL */
+
+static inline int
+is_sole_thread(void)
+{
+    PyObject *now = PyList_GetItem(sole, 0); /* borrowed */
+    if (now != sole_seen) {
+        sole_ident = now == NULL || now == Py_None ? 0 : PyLong_AsUnsignedLong(now);
+        PyErr_Clear();
+        REPLACE(sole_seen, Py_XNewRef(now));
+    }
+    return sole_ident != 0 && sole_ident == PyThread_get_thread_ident();
+}
+
+/* Begin to read ``n`` objects, of which some may be NULL. Return what ``end_read`` needs, or -1
+ * with an exception.
+ * No Python code may run between this and the release of the GIL for the C call, so a second
+ * thread sees each read of the first in ``unlocked_reads`` (``_wait_for_reads``). */
+static inline int
+begin_read(PyObject *const *objs, int n)
+{
+    if (!is_sole_thread()) {
+        PyObject *arg = PyTuple_New(n);
+        if (arg == NULL)
+            return -1;
+        for (int i = 0; i < n; i++)
+            PyTuple_SetItem(arg, i, Py_NewRef(objs[i] == NULL ? Py_None : objs[i]));
+        PyObject *rv = call_one(finish_pending, arg);
+        Py_DECREF(arg);
+        if (rv == NULL)
+            return -1;
+        Py_DECREF(rv);
+        if (!is_sole_thread())
+            return 0;
+    }
+    unlocked_reads++;
+    return 1;
+}
+
+static inline void
+end_read(int is_unlocked)
+{
+    unlocked_reads -= is_unlocked;
+}
+
+/* Make a C call that reads one object */
+#define READ(info, obj, call)                                                                     \
+    do {                                                                                          \
+        int is_unlocked = begin_read(&obj, 1);                                                    \
+        if (is_unlocked < 0)                                                                      \
+            return NULL;                                                                          \
+        Py_BEGIN_ALLOW_THREADS                                                                    \
+        info = call;                                                                              \
+        Py_END_ALLOW_THREADS                                                                      \
+        end_read(is_unlocked);                                                                    \
+    } while (0)
+
+/* ------------------------------------------------------------------------------------------- */
+/* Index: the base class of AmbiguousAssignOrExtract, so of ``v[i]`` and ``A[i, j]``             */
+
+/* ``resolved_indexes`` and ``_value`` are plain slots that are NULL until they are used; see
+ * ``Handle``. ``i`` and ``j`` are the index only as long as Python has not set another. */
+typedef struct {
+    PyObject_HEAD
+    PyObject *parent;
+    PyObject *resolver;      /* ``resolved_indexes`` */
+    PyObject *made_resolver; /* the one that was made here */
+    PyObject *value;         /* ``_value`` */
+    PyObject *weakrefs;
+    PyObject *nrows, *ncols; /* the shape of the parent when it was indexed */
+    int64_t i, j;
+    Store store;
+    char is_made_here;
+    char has_value;          /* 1 if ``store`` has the value, 2 if there is none; 0: not read */
+    char code;
+} Index;
+
+static inline int
+has_index(Index *self)
+{
+    return self->is_made_here
+           && (self->resolver == self->made_resolver || self->resolver == NULL);
+}
+
+static int
+index_traverse(PyObject *op, visitproc visit, void *arg)
+{
+    Index *self = (Index *)op;
+    Py_VISIT(TYPE_OF(op));
+    Py_VISIT(self->parent);
+    Py_VISIT(self->resolver);
+    Py_VISIT(self->made_resolver);
+    Py_VISIT(self->value);
+    return 0;
+}
+
+static int
+index_clear(PyObject *op)
+{
+    Index *self = (Index *)op;
+    Py_CLEAR(self->parent);
+    Py_CLEAR(self->resolver);
+    Py_CLEAR(self->made_resolver);
+    Py_CLEAR(self->value);
+    return 0;
+}
+
+static void
+index_dealloc(PyObject *op)
+{
+    Index *self = (Index *)op;
+    PyTypeObject *type = TYPE_OF(op);
+    PyObject_GC_UnTrack(op);
+    if (self->weakrefs != NULL)
+        PyObject_ClearWeakRefs(op);
+    index_clear(op);
+    Py_CLEAR(self->nrows);
+    Py_CLEAR(self->ncols);
+    PyObject_GC_Del(op);
+    Py_DECREF(type);
+}
+
+static PyObject *
+make_resolved_indexes(Index *self)
+{
+    PyObject *rv = self->ncols == NULL
+                       ? PyObject_CallFunction(make_resolver, "OLO", self->parent,
+                                               (long long)self->i, self->nrows)
+                       : PyObject_CallFunction(make_resolver, "OLOLO", self->parent,
+                                               (long long)self->i, self->nrows, (long long)self->j,
+                                               self->ncols);
+    if (rv == NULL)
+        return NULL;
+    REPLACE(self->made_resolver, Py_NewRef(rv));
+    REPLACE(self->resolver, Py_NewRef(rv));
+    return rv;
+}
+
+/* ``__getattr__(name)``, which Python calls for an attribute that it does not find */
+static PyObject *
+index_getattr(PyObject *op, PyObject *name)
+{
+    Index *self = (Index *)op;
+    if (self->is_made_here && self->parent != NULL) {
+        if (self->resolver == NULL && self->made_resolver == NULL
+            && is_same_name(name, str_resolved_indexes))
+            return make_resolved_indexes(self);
+        if (self->value == NULL && is_same_name(name, str__value)) {
+            PyObject *rv = self->has_value == 0
+                               ? Py_NewRef(Py_None)
+                               : new_cscalar(types[(int)self->code].dtype,
+                                             self->has_value == 1 ? &self->store : NULL, NULL);
+            if (rv != NULL)
+                REPLACE(self->value, Py_NewRef(rv));
+            return rv;
+        }
+    }
+    return PyObject_GenericGetAttr(op, name); /* it raises */
+}
+
+static PyMemberDef index_members[] = {
+    {"parent", Py_T_OBJECT_EX, offsetof(Index, parent), 0, NULL},
+    {"resolved_indexes", Py_T_OBJECT_EX, offsetof(Index, resolver), 0, NULL},
+    {"_value", Py_T_OBJECT_EX, offsetof(Index, value), 0, NULL},
+    {"__weaklistoffset__", Py_T_PYSSIZET, offsetof(Index, weakrefs), Py_READONLY, NULL},
+    {NULL}};
+static PyMethodDef index_methods[] = {
+    {"__getattr__", index_getattr, METH_O,
+     "Make ``resolved_indexes`` or ``_value`` when it is first used."},
+    {NULL}};
+static PyType_Slot index_slots[] = {
+    {Py_tp_doc, "An object and an index into it."},
+    {Py_tp_dealloc, index_dealloc},
+    {Py_tp_traverse, index_traverse},
+    {Py_tp_clear, index_clear},
+    {Py_tp_members, index_members},
+    {Py_tp_methods, index_methods},
+    {0, NULL}};
+static PyType_Spec index_spec = {
+    .name = "graphblas.core._accel.Index",
+    .basicsize = sizeof(Index),
+    .flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC,
+    .slots = index_slots};
+
 /* ------------------------------------------------------------------------------------------- */
 /* Wrappers: a fast function in front of a Python method, classmethod or property               */
 
@@ -786,6 +1083,181 @@ scalar_value(Wrapper *w, PyObject *obj)
     return info == SUCCESS ? value_to_python(code, &x) : FALLBACK;
 }
 
+/* Read ``v[i]`` or ``A[i, j]`` into ``x``. Return NULL if ``*info`` says how it went. */
+static PyObject *
+extract(PyObject *parent, int64_t i, int64_t j, int *code, Store *x, Info *info)
+{
+    Handle *obj = (Handle *)parent;
+    if ((TYPE_OF(parent) != Vector && TYPE_OF(parent) != Matrix) || recording())
+        return FALLBACK;
+    *code = type_code(obj->dtype);
+    void *handle = *code < 0 ? NULL : get_handle(obj);
+    if (handle == NULL)
+        return FALLBACK;
+    if (TYPE_OF(parent) == Vector)
+        READ(*info, parent, types[*code].GrB_Vector_extractElement_(x, handle, (uint64_t)i));
+    else
+        READ(*info, parent,
+             types[*code].GrB_Matrix_extractElement_(x, handle, (uint64_t)i, (uint64_t)j));
+    return *info == SUCCESS || *info == NO_VALUE ? NULL : FALLBACK;
+}
+
+/* Vector.get(index, default=None) and Matrix.get(row, col, default=None) */
+static PyObject *
+get_element(Wrapper *w, PyObject *const *args, Py_ssize_t nargs, PyObject *kwnames)
+{
+    int64_t i, j = 0;
+    int code, n = w->arg; /* the number of indices */
+    Store x;
+    Info info;
+    if (kwnames != NULL || nargs < n + 1 || nargs > n + 2)
+        return FALLBACK;
+    Handle *self = (Handle *)args[0];
+    if (TYPE_OF(self) != (n == 1 ? Vector : Matrix) || !get_index(args[1], self->a, &i)
+        || (n == 2 && !get_index(args[2], self->b, &j)))
+        return FALLBACK;
+    PyObject *rv = extract(args[0], i, j, &code, &x, &info);
+    if (rv != NULL)
+        return rv;
+    if (PyErr_Occurred())
+        return NULL;
+    if (info == NO_VALUE)
+        return Py_NewRef(nargs == n + 2 ? args[n + 1] : Py_None);
+    return value_to_python(code, &x);
+}
+
+/* Vector.__getitem__(i) and Matrix.__getitem__((i, j)) for one element */
+static PyObject *
+get_item(Wrapper *w, PyObject *const *args, Py_ssize_t nargs, PyObject *kwnames)
+{
+    int64_t i, j = 0;
+    if (kwnames != NULL || nargs != 2)
+        return FALLBACK;
+    Handle *parent = (Handle *)args[0];
+    PyObject *key = args[1];
+    if (TYPE_OF(parent) == Vector) {
+        if (!get_index(key, parent->a, &i))
+            return FALLBACK;
+    }
+    else if (TYPE_OF(parent) != Matrix || !PyTuple_CheckExact(key) || PyTuple_Size(key) != 2
+             || !get_index(PyTuple_GetItem(key, 0), parent->a, &i)
+             || !get_index(PyTuple_GetItem(key, 1), parent->b, &j))
+        return FALLBACK;
+    if (type_code(parent->dtype) < 0)
+        return FALLBACK; /* only Python can read it */
+    Index *self = (Index *)PyType_GenericAlloc(ScalarIndexExpr, 0);
+    if (self == NULL)
+        return NULL;
+    self->parent = Py_NewRef(args[0]);
+    self->nrows = Py_NewRef(parent->a);
+    if (TYPE_OF(parent) == Matrix)
+        self->ncols = Py_NewRef(parent->b);
+    self->i = i;
+    self->j = j;
+    self->is_made_here = 1;
+    return (PyObject *)self;
+}
+
+/* Whether ``config["autocompute"]`` is True */
+static int
+autocomputes(void)
+{
+    PyObject *options = PyObject_GetAttr(config, str_config);
+    PyObject *val = NULL;
+    if (options != NULL && PyDict_Check(options))
+        val = PyDict_GetItemWithError(options, str_autocompute); /* borrowed */
+    Py_XDECREF(options);
+    PyErr_Clear();
+    return val == Py_True;
+}
+
+/* ScalarIndexExpr.value, which also keeps the value, as ``_get_value`` does */
+static PyObject *
+index_value(Wrapper *w, PyObject *obj)
+{
+    Index *self = (Index *)obj;
+    if (TYPE_OF(obj) != ScalarIndexExpr || !autocomputes())
+        return FALLBACK;
+    if (self->value != NULL && self->value != Py_None)
+        return FALLBACK; /* Python has it */
+    if (self->value != NULL || self->has_value == 0) {
+        int code;
+        Info info;
+        if (!has_index(self) || self->parent == NULL)
+            return FALLBACK;
+        Py_CLEAR(self->value); /* None, so ``_get_value`` reads it again */
+        self->has_value = 0;
+        PyObject *rv = extract(self->parent, self->i, self->j, &code, &self->store, &info);
+        if (rv != NULL)
+            return rv;
+        if (PyErr_Occurred())
+            return NULL;
+        self->code = (char)code;
+        self->has_value = info == SUCCESS ? 1 : 2;
+    }
+    if (self->has_value == 2)
+        Py_RETURN_NONE;
+    return value_to_python(self->code, &self->store);
+}
+
+/* ScalarIndexExpr.new(*, name=None), into a GrB_Scalar */
+static PyObject *
+index_new(Wrapper *w, PyObject *const *args, Py_ssize_t nargs, PyObject *kwnames)
+{
+    PyObject *name = NULL;
+    if (nargs != 1)
+        return FALLBACK;
+    Index *self = (Index *)args[0];
+    if (TYPE_OF(self) != ScalarIndexExpr || !has_index(self)
+        || !only_name(kwnames, args + 1, &name) || recording())
+        return FALLBACK;
+    PyObject *parent = self->parent;
+    Handle *obj = (Handle *)parent;
+    if (parent == NULL || (TYPE_OF(parent) != Vector && TYPE_OF(parent) != Matrix))
+        return FALLBACK;
+    int code = type_code(obj->dtype);
+    void *handle = code < 0 ? NULL : get_handle(obj);
+    void *scalar = NULL;
+    Info info;
+    if (handle == NULL || GrB_Scalar_new(&scalar, types[code].grb) != SUCCESS)
+        return FALLBACK;
+    int is_unlocked = begin_read(&parent, 1);
+    if (is_unlocked < 0) {
+        GrB_Scalar_free(&scalar);
+        return NULL;
+    }
+    Py_BEGIN_ALLOW_THREADS
+    info = TYPE_OF(parent) == Vector
+               ? GrB_Vector_extractElement_Scalar(scalar, handle, (uint64_t)self->i)
+               : GrB_Matrix_extractElement_Scalar(scalar, handle, (uint64_t)self->i,
+                                                  (uint64_t)self->j);
+    Py_END_ALLOW_THREADS
+    end_read(is_unlocked);
+    if (info != SUCCESS) {
+        GrB_Scalar_free(&scalar);
+        return FALLBACK;
+    }
+    return new_handle(K_SCALAR, scalar, obj->dtype, NULL, Py_False, name);
+}
+
+/* Vector.nvals, Matrix.nvals */
+static PyObject *
+get_nvals(Wrapper *w, PyObject *obj)
+{
+    uint64_t n = 0;
+    Info info;
+    Info (*func)(uint64_t *, void *) = TYPE_OF(obj) == Vector   ? GrB_Vector_nvals
+                                       : TYPE_OF(obj) == Matrix ? GrB_Matrix_nvals
+                                                                : NULL;
+    if (func == NULL || recording())
+        return FALLBACK;
+    void *handle = get_handle((Handle *)obj);
+    if (handle == NULL)
+        return FALLBACK;
+    READ(info, obj, func(&n, handle));
+    return info == SUCCESS ? PyLong_FromUnsignedLongLong(n) : FALLBACK;
+}
+
 /* Scalar.nvals and _nvals; Scalar.is_empty and _is_empty if ``extra`` is given */
 static PyObject *
 scalar_nvals(Wrapper *w, PyObject *obj)
@@ -811,6 +1283,59 @@ scalar_nvals(Wrapper *w, PyObject *obj)
         nvals = info == SUCCESS;
     }
     return w->extra == NULL ? PyLong_FromLong(nvals) : PyBool_FromLong(!nvals);
+}
+
+/* Whether a Python number converts into a built-in type as ``_literal_store_dtype`` allows
+ * without a look at the value. ``x`` has it as ``exact_value`` gives it, with its own code. */
+static inline int
+is_storable(int code, int value_code, const Store *x)
+{
+    if (value_code == T_FP64)
+        return code == T_BOOL || code >= T_FP32;
+    if (value_code == T_INT64)
+        return code == T_BOOL || code == T_INT64 || code >= T_FP32 || (x->i64 >= 0 && x->i64 < 128);
+    return value_code == T_BOOL;
+}
+
+/* Vector.__setitem__(i, number) and Matrix.__setitem__((i, j), number) */
+static PyObject *
+set_item(Wrapper *w, PyObject *const *args, Py_ssize_t nargs, PyObject *kwnames)
+{
+    int64_t i, j = 0;
+    Store x;
+    Info info;
+    if (kwnames != NULL || nargs != 3 || recording())
+        return FALLBACK;
+    Handle *self = (Handle *)args[0];
+    PyObject *key = args[1];
+    int value_code = exact_value(args[2], &x);
+    int code = type_code(self->dtype);
+    if (value_code < 0 || code < 0 || !is_storable(code, value_code, &x))
+        return FALLBACK;
+    if (TYPE_OF(self) == Vector) {
+        if (!get_index(key, self->a, &i))
+            return FALLBACK;
+    }
+    else if (TYPE_OF(self) != Matrix || !PyTuple_CheckExact(key) || PyTuple_Size(key) != 2
+             || !get_index(PyTuple_GetItem(key, 0), self->a, &i)
+             || !get_index(PyTuple_GetItem(key, 1), self->b, &j))
+        return FALLBACK;
+    void *handle = get_handle(self);
+    if (handle == NULL)
+        return FALLBACK;
+    int is_vector = TYPE_OF(self) == Vector;
+#define SET(TYPE, value)                                                                          \
+    (is_vector ? GrB_Vector_setElement_##TYPE(handle, value, (uint64_t)i)                         \
+               : GrB_Matrix_setElement_##TYPE(handle, value, (uint64_t)i, (uint64_t)j))
+    Py_BEGIN_ALLOW_THREADS
+    info = value_code == T_FP64    ? SET(FP64, x.f64)
+           : value_code == T_INT64 ? SET(INT64, x.i64)
+                                   : SET(BOOL, x.b);
+    Py_END_ALLOW_THREADS
+#undef SET
+    if (info != SUCCESS)
+        return FALLBACK;
+    Py_RETURN_NONE;
 }
 
 /* ------------------------------------------------------------------------------------------- */
@@ -882,13 +1407,76 @@ new_object(Wrapper *w, PyObject *const *args, Py_ssize_t nargs, PyObject *kwname
     return rv;
 }
 
+/* Vector.dup(*, name=None) and Matrix.dup(*, name=None) */
+static PyObject *
+dup_object(Wrapper *w, PyObject *const *args, Py_ssize_t nargs, PyObject *kwnames)
+{
+    Operand x;
+    PyObject *name = NULL;
+    Info info;
+    if (nargs != 1 || !only_name(kwnames, args + 1, &name) || recording()
+        || !get_operand(args[0], &x) || x.kind == K_TRANSPOSED)
+        return FALLBACK;
+    int is_matrix = x.kind == K_MATRIX;
+    void *handle = get_handle(x.obj), *out = NULL;
+    if (handle == NULL)
+        return FALLBACK;
+    READ(info, args[0], is_matrix ? GrB_Matrix_dup(&out, handle) : GrB_Vector_dup(&out, handle));
+    if (info != SUCCESS)
+        return FALLBACK;
+    /* Another thread may have resized ``x`` meanwhile, so ``x.nrows`` may be gone */
+    PyObject *a = Py_XNewRef(x.obj->a), *b = is_matrix ? Py_XNewRef(x.obj->b) : NULL;
+    PyObject *rv = new_handle(x.kind, out, x.obj->dtype, a, b, name);
+    Py_XDECREF(a);
+    Py_XDECREF(b);
+    return rv;
+}
+
+/* ``v.ss.format`` and ``A.ss.format``. ``extra`` has the names that Python has given so far. */
+static PyObject *
+ss_format(Wrapper *w, PyObject *ss)
+{
+    if (TYPE_OF(ss) != ss_types[w->arg])
+        return FALLBACK;
+    PyObject *parent = SLOT(ss, w->arg ? mss__parent : vss__parent);
+    if (parent == NULL || TYPE_OF(parent) != (w->arg ? Matrix : Vector))
+        return FALLBACK;
+    void *handle = get_handle((Handle *)parent);
+    int32_t status = 0, by_row = 0;
+    Info info;
+    if (handle == NULL)
+        return FALLBACK;
+    if (w->arg) {
+        READ(info, parent, GxB_Matrix_Option_get_INT32(handle, GxB_SPARSITY_STATUS, &status));
+        if (info == SUCCESS)
+            info = GxB_Matrix_Option_get_INT32(handle, GxB_FORMAT, &by_row);
+    }
+    else
+        READ(info, parent, GxB_Vector_Option_get_INT32(handle, GxB_SPARSITY_STATUS, &status));
+    if (info != SUCCESS)
+        return FALLBACK;
+    PyObject *key = PyLong_FromLong((long)status * 1024 + by_row);
+    if (key == NULL)
+        return NULL;
+    PyObject *name = Py_XNewRef(PyDict_GetItemWithError(w->extra, key));
+    if (name == NULL && !PyErr_Occurred()) {
+        name = call_descr_get(w->fallback, ss, (PyObject *)TYPE_OF(ss));
+        if (name != NULL && PyDict_SetItem(w->extra, key, name) < 0)
+            Py_CLEAR(name);
+    }
+    Py_DECREF(key);
+    return name;
+}
+
 /* ------------------------------------------------------------------------------------------- */
 /* Module                                                                                       */
 
 #define FAST_FUNCTIONS(X)                                                                         \
-    X(scalar_from_value) X(new_object)
+    X(scalar_from_value) X(new_object)                                                            \
+    X(get_element) X(get_item) X(set_item) X(index_new) X(dup_object)
 #define FAST_GETTERS(X)                                                                           \
-    X(scalar_value) X(scalar_nvals)
+    X(scalar_value) X(scalar_nvals)                                                               \
+    X(index_value) X(get_nvals) X(ss_format)
 
 static PyObject *
 new_wrapper(PyTypeObject *type, PyObject *fallback, int arg, PyObject *extra)
@@ -1038,12 +1626,38 @@ module_setup(PyObject *module, PyObject *args)
     Py_RETURN_NONE;
 }
 
-/* install(objects, types): when all classes are defined */
+/* Get the offset of a slot of a Python class. No function gives it, so set the slot of a new
+ * object, and look where it is. */
+static int
+slot_offset(PyObject *cls, const char *name, Py_ssize_t *offset)
+{
+    PyObject *mark = PyDict_New(), *obj = PyType_GenericAlloc((PyTypeObject *)cls, 0);
+    PyObject *size = PyObject_GetAttrString(cls, "__basicsize__");
+    Py_ssize_t end = size == NULL ? 0 : PyLong_AsSsize_t(size), i = sizeof(PyObject);
+    if (mark != NULL && obj != NULL && PyObject_SetAttrString(obj, name, mark) == 0)
+        while (i < end && SLOT(obj, i) != mark)
+            i += sizeof(PyObject *);
+    else
+        i = end;
+    Py_XDECREF(mark);
+    Py_XDECREF(obj);
+    Py_XDECREF(size);
+    if (i >= end) {
+        if (!PyErr_Occurred())
+            PyErr_Format(PyExc_TypeError, "%R has no slot %s", cls, name);
+        return -1;
+    }
+    *offset = i;
+    return 0;
+}
+
+/* install(objects, types, slots): when all classes are defined */
 static PyObject *
 module_install(PyObject *module, PyObject *args)
 {
-    PyObject *objects, *type_info, *default_ = NULL;
-    if (!PyArg_ParseTuple(args, "O!O!:install", &PyDict_Type, &objects, &PyDict_Type, &type_info))
+    PyObject *objects, *type_info, *slot_owners, *default_ = NULL;
+    if (!PyArg_ParseTuple(args, "O!O!O!:install", &PyDict_Type, &objects, &PyDict_Type, &type_info,
+                          &PyDict_Type, &slot_owners))
         return NULL;
 #define GET(type, name)                                                                           \
     if (get_item_as(objects, #name, (PyObject **)&name) < 0)                                      \
@@ -1054,6 +1668,24 @@ module_install(PyObject *module, PyObject *args)
         return NULL;
     is_cscalar_default = default_ == Py_True;
     Py_DECREF(default_);
+    PyObject *numbers = PyDict_GetItemString(objects, "numbers"); /* borrowed */
+    if (numbers == NULL)
+        return PyErr_Format(PyExc_KeyError, "numbers");
+    if (!PyArg_ParseTuple(numbers, "ii", &GxB_SPARSITY_STATUS, &GxB_FORMAT))
+        return NULL;
+#define GET(owner, name)                                                                          \
+    {                                                                                             \
+        PyObject *cls = PyDict_GetItemString(slot_owners, #owner);                                \
+        if (cls == NULL)                                                                          \
+            return PyErr_Format(PyExc_KeyError, "%s", #owner);                                    \
+        if (cls != Py_None && slot_offset(cls, #name, &owner##_##name) < 0)                       \
+            return NULL;                                                                          \
+    }
+    SLOTS(GET)
+#undef GET
+    if (get_item_as(slot_owners, "vss", (PyObject **)&ss_types[0]) < 0
+        || get_item_as(slot_owners, "mss", (PyObject **)&ss_types[1]) < 0)
+        return NULL;
     for (int i = 0; i < T_COUNT; i++) {
         PyObject *info = PyDict_GetItemString(type_info, TYPE_NAMES[i]); /* borrowed */
         PyObject *dtype, *ctype;
@@ -1076,6 +1708,19 @@ module_note_recorder(PyObject *module, PyObject *ignored)
     Py_RETURN_NONE;
 }
 
+static PyObject *
+module_reinit_after_fork(PyObject *module, PyObject *ignored)
+{
+    unlocked_reads = 0;
+    Py_RETURN_NONE;
+}
+
+static PyObject *
+module_unlocked_reads(PyObject *module, PyObject *ignored)
+{
+    return PyLong_FromLong(unlocked_reads);
+}
+
 static PyMethodDef module_methods[] = {
     {"setup", module_setup, METH_VARARGS, "Give the functions and cffi objects."},
     {"install", module_install, METH_VARARGS, "Give the classes and dtypes."},
@@ -1084,6 +1729,10 @@ static PyMethodDef module_methods[] = {
      "Put a fast function in front of a classmethod."},
     {"property", module_property, METH_VARARGS, "Put a fast function in front of a property."},
     {"note_recorder", module_note_recorder, METH_NOARGS, "From now on, look for a Recorder."},
+    {"reinit_after_fork", module_reinit_after_fork, METH_NOARGS,
+     "Forget the reads of threads that a forked child does not have."},
+    {"unlocked_reads", module_unlocked_reads, METH_NOARGS,
+     "How many reads of the first thread run without a lock."},
     {NULL}};
 
 static int
@@ -1109,6 +1758,7 @@ module_exec(PyObject *module)
     STRINGS(INTERN)
 #undef INTERN
     if (add_type(module, &handle_spec, &Handle_Type) < 0
+        || add_type(module, &index_spec, &Index_Type) < 0
         || add_type(module, &method_spec, &Method_Type) < 0
         || add_type(module, &classmethod_spec, &ClassMethod_Type) < 0
         || add_type(module, &property_spec, &Property_Type) < 0)

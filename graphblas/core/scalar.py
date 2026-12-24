@@ -1084,6 +1084,7 @@ class ScalarExpression(BaseExpression):
 
 
 class ScalarIndexExpr(AmbiguousAssignOrExtract):
+    __slots__ = ()
     output_type = Scalar
     ndim = 0
     shape = ()
