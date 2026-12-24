@@ -47,15 +47,13 @@ def _is_builtin_binaryop(binaryop):
 def _scalar_identity(monoid_name, scalar_dtype):
     """Return the identity of a built-in monoid for a numpy number or bool dtype, or ``None``.
 
-    For bool, ``min`` is logical and (identity ``True``) and ``max`` is logical or
-    (identity ``False``).
+    ``monoid_name`` is one of ``_BUILTIN_UDT_MONOIDS``. For bool, ``min`` is logical and
+    (identity ``True``) and ``max`` is logical or (identity ``False``).
     """
     if monoid_name == "plus":
         return scalar_dtype.type(0)
     if monoid_name == "times":
         return scalar_dtype.type(1)
-    if monoid_name not in {"min", "max"}:
-        return None
     # Not ``np.issubdtype(scalar_dtype, np.integer)``: numpy files timedelta64
     # under ``np.integer``, and ``np.iinfo`` rejects it.
     if scalar_dtype.kind in "iu":
