@@ -26,5 +26,6 @@ Topics
     io
     udf
     udt
+    compiled
     recorder
     recipes
