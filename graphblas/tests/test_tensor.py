@@ -494,6 +494,45 @@ def test_einsum_sums_first(op, a_dtype, b_dtype, first, monkeypatch):
     assert layouts == [[0, 1, 1] if first else every_axis, every_axis]
 
 
+@pytest.mark.parametrize(
+    ("subscripts", "a_layout", "b_layout"),
+    [
+        ("bij,bjk->bik", ((0, 1), (2,)), ((0, 1), (2,))),  # B can stay as it is
+        ("bij,bkj->bik", ((0, 1), (2,)), ((0, 2), (1,))),
+        ("bij,bjk->bik", ((1,), (0, 2)), ((0, 2), (1,))),  # A can
+        ("abij,abjk->abik", ((0, 1, 2), (3,)), ((0, 1, 2), (3,))),
+        ("abij,abjk->abik", ((1, 0, 2), (3,)), ((1, 0, 2), (3,))),
+    ],
+)
+@pytest.mark.parametrize("density", [(0.2, 0.9), (0.9, 0.2)])
+def test_einsum_moves_one_operand(subscripts, a_layout, b_layout, density):
+    """A stack of Matrix products builds one operand again and leaves the other as it is."""
+    sizes = dict(zip("abijk", (2, 3, 4, 5, 6), strict=True))
+    x, y = (
+        random_array([sizes[letter] for letter in term], density=d)
+        for term, d in zip(subscripts.split("->")[0].split(","), density, strict=True)
+    )
+    A, B = to_tensor(x, a_layout), to_tensor(y, b_layout)
+    with gb.Recorder() as rec:
+        result = gb.einsum(subscripts, A, B).new()
+    assert len([call for call in rec.data if "build" in call or "transpose" in call]) == 1
+    check(result, np.einsum(subscripts, x, y))
+
+
+def test_einsum_batch_of_large_shapes():
+    """An operand that could stay as it is moves if the other one would get too large."""
+    A = Tensor.from_coo([[3], [2], [4]], 5, shape=(4, 3, 5))
+    B = Tensor.from_coo([[3, 3], [2, 1], [2**59 - 1, 0]], 7, shape=(4, 3, 2**59))
+    for result in [
+        gb.einsum("bja,bjc->bac", A.relayout(((2,), (0, 1))), B.relayout(((2,), (0, 1)))).new(),
+        gb.einsum("bjc,bja->bac", B, A.relayout(((0, 1), (2,)))).new(),
+    ]:
+        assert result.shape == (4, 5, 2**59)
+        coords, values = result.to_coo()
+        assert [c.tolist() for c in coords] == [[3], [4], [2**59 - 1]]
+        assert values.tolist() == [35]
+
+
 def test_einsum_semirings():
     """The multiply keeps the order of the operands, whichever of them has more entries."""
     x, y = random_array((2, 3, 4), density=0.3), random_array((2, 4, 5), density=0.9)

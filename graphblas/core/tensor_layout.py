@@ -147,7 +147,10 @@ def move(M, shape, layout, rows, cols):
         if best is None or (k > 0, n_reshapes) < best[0]:
             best = (k > 0, n_reshapes), k, groups
     if best is None:
-        groups = tuple(new[0]), tuple(new[1])
+        # Keep the order of the axes where it is free, so that the entries stay in order if they can
+        groups = [
+            axes if type(axes) is tuple else tuple(a for a in order if a in axes) for axes in new
+        ]
         coords, values = unravel(M, shape, layout)
         M = from_coords(coords, values, M.dtype, shape, Layout(*groups), len(values))
     else:
@@ -246,15 +249,22 @@ def contract(A, a_layout, B, b_layout, shape, output, op):
         return A.ewise_mult(B, op.binaryop), a_layout
     # One Matrix product. A shared axis that stays in the output is a batch axis: it is among
     # the summed axes, so that entries meet only at the same index, and once more on the other
-    # side of one operand, so that it is in the result. That operand has to be built again.
-    # So this is the one with fewer entries, which also follows the axis order of the other.
-    batch = tuple(sorted(shared & output))
-    if A.nvals >= B.nvals:
+    # side of one operand, so that it is in the result. That operand is built again, in the axis
+    # order of the other. It is the one with fewer entries. But if only one operand can stay as it
+    # is, the other one is built again, so that one build is enough.
+    batch = shared & output
+    a_first = A.nvals >= B.nvals
+    if batch:
+        # An operand can stay as it is, or needs only a reshape, if the axes of its rows come first
+        a_order, b_order = a_layout.rows + a_layout.cols, b_layout.rows + b_layout.cols
+        a_stays = set(a_order[: len(a_only)]) == a_only and fits(shape, b_only | batch)
+        b_stays = set(b_order[: len(shared)]) == shared and fits(shape, a_only | batch)
+        if a_stays != b_stays:
+            a_first = a_stays
+    if a_first:
         A, a_layout = move(A, shape, a_layout, a_only, shared)
-        cols = (*batch, *sorted(b_only)) if batch else b_only
-        B, b_layout = move(B, shape, b_layout, a_layout.cols, cols)
+        B, b_layout = move(B, shape, b_layout, a_layout.cols, b_only | batch)
     else:
         B, b_layout = move(B, shape, b_layout, shared, b_only)
-        rows = (*batch, *sorted(a_only)) if batch else a_only
-        A, a_layout = move(A, shape, a_layout, rows, b_layout.rows)
+        A, a_layout = move(A, shape, a_layout, a_only | batch, b_layout.rows)
     return A.mxm(B, op), Layout(a_layout.rows, b_layout.cols)
