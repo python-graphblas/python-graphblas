@@ -1,3 +1,6 @@
+import contextvars
+import threading
+
 import pytest
 
 import graphblas as gb
@@ -261,3 +264,95 @@ def test_ss_record_inner(switch):
             "  GrB_vxm((GrB_Vector)s_0, NULL, NULL, GrB_PLUS_TIMES_SEMIRING_INT64, v_0, "
             "(GrB_Matrix)v_0, NULL);"
         )
+
+
+def _in_thread(func):
+    thread = threading.Thread(target=func)
+    thread.start()
+    thread.join()
+
+
+def _check_stopped(*recorders):
+    """Check that nothing records any more, here or in another thread."""
+    from graphblas.core import base
+
+    counts = [len(rec.data) for rec in recorders]
+    gb.Vector(int, 3)
+    _in_thread(lambda: gb.Vector(int, 3))
+    assert [len(rec.data) for rec in recorders] == counts
+    assert not any(rec.is_recording for rec in recorders)
+    # so the fast paths are on again (unless the tests run with ``--record``)
+    assert base._recorder.get(base._prev_recorder) not in recorders
+
+
+def test_stop_outer_recorder_first():
+    a = gb.Recorder()
+    b = gb.Recorder()
+    a.stop()
+    gb.Vector(int, 3)
+    assert not a.data
+    assert len(b.data) == 1
+    b.stop()
+    _check_stopped(a, b)
+
+
+def test_recorders_overlap_in_two_threads():
+    started = threading.Event()
+    stopped = threading.Event()
+    recorders = []
+
+    def run():
+        with gb.Recorder() as rec:
+            recorders.append(rec)
+            started.set()
+            assert stopped.wait(30)
+
+    with gb.Recorder() as outer:  # goes on, and then records for other threads again
+        with gb.Recorder() as rec:
+            thread = threading.Thread(target=run)
+            thread.start()
+            assert started.wait(30)
+        stopped.set()
+        thread.join()
+        _in_thread(lambda: gb.Vector(int, 3))
+        assert len(outer.data) == 1
+        assert not rec.data
+    _check_stopped(outer, rec, *recorders)
+
+
+@pytest.mark.parametrize("run", [_in_thread, lambda func: contextvars.copy_context().run(func)])
+def test_stop_recorder_in_another_context(run):
+    """Such as in another thread, or in the notebook cell after one that has ``await``."""
+    rec = gb.Recorder()
+    gb.Vector(int, 3)
+    run(rec.stop)
+    assert not rec.is_recording
+    assert len(rec.data) == 1
+    _check_stopped(rec)
+    rec.start()
+    gb.Vector(int, 3)
+    rec.stop()
+    assert len(rec.data) == 2
+    _check_stopped(rec)
+
+
+def test_stop_recorder_during_call_in_another_thread():
+    in_record = threading.Event()
+    stopped = threading.Event()
+
+    class SlowList(list):
+        def append(self, item):
+            super().append(item)
+            in_record.set()
+            assert stopped.wait(30)
+
+    rec = gb.Recorder()
+    rec.data = SlowList()
+    thread = threading.Thread(target=lambda: gb.Vector(int, 3))
+    thread.start()
+    assert in_record.wait(30)
+    rec.stop()
+    stopped.set()
+    thread.join()
+    assert len(rec.data) == 1
+    _check_stopped(rec)
