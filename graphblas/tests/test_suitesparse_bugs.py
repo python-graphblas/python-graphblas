@@ -746,7 +746,8 @@ def test_accum_product_that_ignores_a_udt():
 
 def test_full_product_that_ignores_a_large_udt():
     """The values of a UDT are not copied to where a smaller type fits. This can crash."""
-    dtype = dtypes.register_anonymous(np.dtype([("x", np.uint8, (4000,))]))
+    # SuiteSparse:GraphBLAS allows at most 1024 bytes if it is built with MSVC, as on Windows
+    dtype = dtypes.register_anonymous(np.dtype([("x", np.uint8, (1000,))]))
     value = np.ones((), dtype.np_type)
     U = Matrix(dtype, 2, 3)
     U[...] = value
