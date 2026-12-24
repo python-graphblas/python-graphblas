@@ -223,6 +223,7 @@ def _interrupt(func, n):
             raise KeyboardInterrupt
         return trace
 
+    sys._getframe().f_trace_opcodes = True  # else Python 3.12 traces no bytecodes the first time
     previous = sys.gettrace()
     sys.settrace(trace)
     try:
