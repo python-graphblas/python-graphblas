@@ -45,6 +45,7 @@ from ..utils import (
 )
 from ._utils import (
     _pack_securely,
+    _remember_shape,
     _resolve_serialized_dtype,
     _retype,
     _serialized_udt,
@@ -414,11 +415,15 @@ class MatrixConfig(BaseConfig):
 
 
 class ss:
-    __slots__ = "_parent", "config"
+    __slots__ = "_parent"
 
     def __init__(self, parent):
         self._parent = parent
-        self.config = MatrixConfig(parent)
+
+    @property
+    def config(self):
+        """The options of this Matrix: see :class:`MatrixConfig`."""
+        return MatrixConfig(self._parent)
 
     @property
     def nbytes(self):
@@ -1086,7 +1091,8 @@ class ss:
                         rv["format"] += "c"
                 if give_ownership:
                     if method == "export":
-                        parent.__del__()
+                        if parent._parent is None:
+                            check_status(lib.GrB_Matrix_free(parent.gb_obj), parent)
                         parent.gb_obj[0] = NULL
                     else:
                         parent.clear()
@@ -4107,8 +4113,7 @@ class ss:
         call("GxB_unpack_HyperHash", [self._parent, _Pointer(rv), get_descriptor(**opts)])
         if rv.gb_obj[0] == NULL:
             return
-        rv._nrows = rv.nrows
-        rv._ncols = rv.ncols
+        _remember_shape(rv)
         return rv
 
     def pack_hyperhash(self, Y, **opts):
@@ -4635,8 +4640,7 @@ class ss:
             gb_obj[0],
         )
         rv = gb.Matrix._from_obj(gb_obj, dtype, -1, -1, name=name)
-        rv._nrows = rv.nrows
-        rv._ncols = rv.ncols
+        _remember_shape(rv)
         if type_carg != dtype._carg:
             rv = _retype(rv, name)
         return rv

@@ -5,7 +5,7 @@ from threading import get_ident
 
 import numpy as np
 
-from .. import backend, binary, monoid, select, semiring
+from .. import backend, binary, core, monoid, select, semiring
 from ..dtypes import _INDEX, FP64, INT64, lookup_dtype, unify
 from ..exceptions import (
     DimensionMismatch,
@@ -17,6 +17,7 @@ from ..exceptions import (
     check_status_carg,
 )
 from . import _supports_udfs, automethods, ffi, lib, utils
+from .accelerate import _accel
 from .base import (
     _FINISHERS,
     BaseExpression,
@@ -288,7 +289,11 @@ class Matrix(BaseType):
 
     """
 
-    __slots__ = "_nrows", "_ncols", "_parent"
+    if _accel is None:
+        __slots__ = "_nrows", "_ncols", "_parent"
+    else:
+        __slots__ = ()
+        _nrows, _ncols, _parent = _accel._nrows, _accel._ncols, _accel._parent
     ndim = 2
     _is_transposed = False
     _name_counter = itertools.count()
@@ -662,18 +667,24 @@ class Matrix(BaseType):
     @property
     def nrows(self):
         """Number of rows in the Matrix."""
-        scalar = _scalar_index("s_nrows")
-        # TransposedMatrix shares this, and reports against its Matrix (no error function)
+        # TransposedMatrix shares this as ncols, and reports against its Matrix (no error function)
         matrix = self._matrix if self._is_transposed else self
+        # An exported object is NULL, and GraphBLAS raises the error for it
+        if matrix.gb_obj[0] and not _is_recording():
+            return matrix._nrows
+        scalar = _scalar_index("s_nrows")
         call("GrB_Matrix_nrows", [_Pointer(scalar, exc_arg=matrix), self])
         return scalar.gb_obj[0]
 
     @property
     def ncols(self):
         """Number of columns in the Matrix."""
-        scalar = _scalar_index("s_ncols")
-        # TransposedMatrix shares this, and reports against its Matrix (no error function)
+        # TransposedMatrix shares this as nrows, and reports against its Matrix (no error function)
         matrix = self._matrix if self._is_transposed else self
+        # An exported object is NULL, and GraphBLAS raises the error for it
+        if matrix.gb_obj[0] and not _is_recording():
+            return matrix._ncols
+        scalar = _scalar_index("s_ncols")
         call("GrB_Matrix_ncols", [_Pointer(scalar, exc_arg=matrix), self])
         return scalar.gb_obj[0]
 
@@ -685,6 +696,8 @@ class Matrix(BaseType):
     @property
     def nvals(self):
         """Number of non-empty values in the Matrix."""
+        if not _is_recording():
+            return self._nvals
         scalar = _scalar_index("s_nvals")
         # TransposedMatrix shares this, and reports against its Matrix (no error function)
         matrix = self._matrix if self._is_transposed else self
@@ -2199,11 +2212,15 @@ class Matrix(BaseType):
     def _ewise_add(self, other, op=monoid.plus, is_infix=False):
         method_name = "ewise_add"
         if is_infix:
-            from .infix import MatrixEwiseAddExpr, VectorEwiseAddExpr
-
             other = self._expect_type(
                 other,
-                (Matrix, TransposedMatrix, Vector, MatrixEwiseAddExpr, VectorEwiseAddExpr),
+                (
+                    Matrix,
+                    TransposedMatrix,
+                    Vector,
+                    core.infix.MatrixEwiseAddExpr,
+                    core.infix.VectorEwiseAddExpr,
+                ),
                 within=method_name,
                 argname="other",
                 op=op,
@@ -2211,7 +2228,7 @@ class Matrix(BaseType):
             op = _get_typed_op_from_exprs(op, self, other, kind="binary")
             # Per the spec, op may be a semiring, but this is weird, so don't.
             self._expect_op(op, ("BinaryOp", "Monoid"), within=method_name, argname="op")
-            if isinstance(self, MatrixEwiseAddExpr):
+            if isinstance(self, core.infix.MatrixEwiseAddExpr):
                 self = op(self).new()
             if isinstance(other, InfixExprBase):
                 other = op(other).new()
@@ -2298,11 +2315,15 @@ class Matrix(BaseType):
     def _ewise_mult(self, other, op=binary.times, is_infix=False):
         method_name = "ewise_mult"
         if is_infix:
-            from .infix import MatrixEwiseMultExpr, VectorEwiseMultExpr
-
             other = self._expect_type(
                 other,
-                (Matrix, TransposedMatrix, Vector, MatrixEwiseMultExpr, VectorEwiseMultExpr),
+                (
+                    Matrix,
+                    TransposedMatrix,
+                    Vector,
+                    core.infix.MatrixEwiseMultExpr,
+                    core.infix.VectorEwiseMultExpr,
+                ),
                 within=method_name,
                 argname="other",
                 op=op,
@@ -2310,7 +2331,7 @@ class Matrix(BaseType):
             op = _get_typed_op_from_exprs(op, self, other, kind="binary")
             # Per the spec, op may be a semiring, but this is weird, so don't.
             self._expect_op(op, ("BinaryOp", "Monoid"), within=method_name, argname="op")
-            if isinstance(self, MatrixEwiseMultExpr):
+            if isinstance(self, core.infix.MatrixEwiseMultExpr):
                 self = op(self).new()
             if isinstance(other, InfixExprBase):
                 other = op(other).new()
@@ -2393,11 +2414,15 @@ class Matrix(BaseType):
     def _ewise_union(self, other, op, left_default, right_default, is_infix=False):
         method_name = "ewise_union"
         if is_infix:
-            from .infix import MatrixEwiseAddExpr, VectorEwiseAddExpr
-
             other = self._expect_type(
                 other,
-                (Matrix, TransposedMatrix, Vector, MatrixEwiseAddExpr, VectorEwiseAddExpr),
+                (
+                    Matrix,
+                    TransposedMatrix,
+                    Vector,
+                    core.infix.MatrixEwiseAddExpr,
+                    core.infix.VectorEwiseAddExpr,
+                ),
                 within=method_name,
                 argname="other",
                 op=op,
@@ -2433,7 +2458,7 @@ class Matrix(BaseType):
             op = op.binaryop
 
         if is_infix:
-            if isinstance(self, MatrixEwiseAddExpr):
+            if isinstance(self, core.infix.MatrixEwiseAddExpr):
                 self = op(self, left_default=left, right_default=right).new()
             if isinstance(other, InfixExprBase):
                 other = op(other, left_default=left, right_default=right).new()
@@ -2513,16 +2538,18 @@ class Matrix(BaseType):
     def _mxv(self, other, op=semiring.plus_times, is_infix=False):
         method_name = "mxv"
         if is_infix:
-            from .infix import MatrixMatMulExpr, VectorMatMulExpr
-
             other = self._expect_type(
-                other, (Vector, VectorMatMulExpr), within=method_name, argname="other", op=op
+                other,
+                (Vector, core.infix.VectorMatMulExpr),
+                within=method_name,
+                argname="other",
+                op=op,
             )
             op = _get_typed_op_from_exprs(op, self, other, kind="semiring")
             self._expect_op(op, "Semiring", within=method_name, argname="op")
-            if isinstance(self, MatrixMatMulExpr):
+            if isinstance(self, core.infix.MatrixMatMulExpr):
                 self = op(self).new()
-            if isinstance(other, VectorMatMulExpr):
+            if isinstance(other, core.infix.VectorMatMulExpr):
                 other = op(other).new()
         else:
             other = self._expect_type(other, Vector, within=method_name, argname="other", op=op)
@@ -2574,20 +2601,18 @@ class Matrix(BaseType):
     def _mxm(self, other, op=semiring.plus_times, is_infix=False):
         method_name = "mxm"
         if is_infix:
-            from .infix import MatrixMatMulExpr
-
             other = self._expect_type(
                 other,
-                (Matrix, TransposedMatrix, MatrixMatMulExpr),
+                (Matrix, TransposedMatrix, core.infix.MatrixMatMulExpr),
                 within=method_name,
                 argname="other",
                 op=op,
             )
             op = _get_typed_op_from_exprs(op, self, other, kind="semiring")
             self._expect_op(op, "Semiring", within=method_name, argname="op")
-            if isinstance(self, MatrixMatMulExpr):
+            if isinstance(self, core.infix.MatrixMatMulExpr):
                 self = op(self).new()
-            if isinstance(other, MatrixMatMulExpr):
+            if isinstance(other, core.infix.MatrixMatMulExpr):
                 other = op(other).new()
         else:
             other = self._expect_type(
@@ -4169,7 +4194,7 @@ class MatrixIndexExpr(AmbiguousAssignOrExtract):
 
 
 class TransposedMatrix:
-    __slots__ = "_matrix", "_ncols", "_nrows", "__weakref__"
+    __slots__ = "_matrix", "__weakref__"
     ndim = 2
     _is_scalar = False
     _is_transposed = True
@@ -4179,8 +4204,22 @@ class TransposedMatrix:
 
     def __init__(self, matrix):
         self._matrix = matrix
-        self._nrows = matrix._ncols
-        self._ncols = matrix._nrows
+
+    # Ask the Matrix each time, because it may be resized
+    @property
+    def _nrows(self):
+        return self._matrix._ncols
+
+    @property
+    def _ncols(self):
+        return self._matrix._nrows
+
+    def __reduce__(self):
+        return TransposedMatrix, (self._matrix,)
+
+    def __setstate__(self, state):
+        # For pickles of version 2026.11.0 and before, which also hold the shape
+        self._matrix = state[1]["_matrix"]
 
     def __repr__(self):
         from .formatting import format_matrix

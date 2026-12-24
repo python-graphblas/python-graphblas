@@ -925,7 +925,8 @@ def test_workaround_uses_the_options(monkeypatch):
         return libget(name)
 
     monkeypatch.setattr(base, "libget", spy)
-    C(M.S, nthreads=nthreads) << semiring.plus_times(A @ A)
+    with gb.Recorder():  # so that the accelerator does not make a call itself
+        C(M.S, nthreads=nthreads) << semiring.plus_times(A @ A)
     assert "GrB_mxv" in seen  # it counts the work
     assert "GrB_Matrix_wait" in seen
     assert {name: found for name, found in seen.items() if found != {nthreads}} == {}

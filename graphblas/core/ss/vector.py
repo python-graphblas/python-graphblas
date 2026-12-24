@@ -26,6 +26,7 @@ from ..utils import (
 )
 from ._utils import (
     _pack_securely,
+    _remember_shape,
     _resolve_serialized_dtype,
     _retype,
     _serialized_udt,
@@ -113,11 +114,15 @@ class VectorConfig(BaseConfig):
 
 
 class ss:
-    __slots__ = "_parent", "config"
+    __slots__ = "_parent"
 
     def __init__(self, parent):
         self._parent = parent
-        self.config = VectorConfig(parent)
+
+    @property
+    def config(self):
+        """The options of this Vector: see :class:`VectorConfig`."""
+        return VectorConfig(self._parent)
 
     @property
     def nbytes(self):
@@ -1877,7 +1882,7 @@ class ss:
             gb_obj[0],
         )
         rv = gb.Vector._from_obj(gb_obj, dtype, -1, name=name)
-        rv._size = rv.size
+        _remember_shape(rv)
         if type_carg != dtype._carg:
             rv = _retype(rv, name)
         return rv

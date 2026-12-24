@@ -51,8 +51,9 @@ from ..select import valuene
 from . import ffi
 from .descriptor import lookup as descriptor_lookup
 from .expr import _ALL_INDICES
-from .ss import version_major, version_minor
+from .ss import version_bug, version_major, version_minor
 
+_HAS_WRONG_MASK_KERNEL = (9, 4) <= (version_major, version_minor, version_bug) < (10, 3, 1)
 _IS_BEFORE_10_1 = (version_major, version_minor) < (10, 1)
 _IS_BEFORE_10_4 = (version_major, version_minor) < (10, 4)
 _IS_BEFORE_10_6 = (version_major, version_minor) < (10, 6)
@@ -66,6 +67,9 @@ def avoid_bugs(output, expr, mask, accum, replace, opts):
 
     The update is ``output(mask, accum, replace=replace, **opts) << expr``, and ``args`` starts
     as ``expr.args``. ``args`` is None if the update is already done.
+
+    The C accelerator does not call this if ``quick_checks`` allows it, so a new workaround needs a
+    change there, too.
     """
     args = expr.args
     method = expr.method_name
@@ -117,6 +121,63 @@ def avoid_bugs(output, expr, mask, accum, replace, opts):
         if opts is None:
             return None, None, None
     return args, mask, opts
+
+
+def quick_checks(expr, flags):
+    """Return what the accelerator must check before an update with ``expr``, or None.
+
+    The accelerator (``accelerate.py``) asks this once for each operator and dtypes, and makes the
+    GraphBLAS call without ``avoid_bugs`` if the checks find nothing. ``flags`` has their names. The
+    result is for ``C << expr``, ``C(accum) << expr``, ``C(mask) << expr`` and
+    ``C(mask, accum) << expr``. None means that Python must do every update, and ``expr.new()``.
+
+    Python does the update if a check finds something, so a check may find too much. With
+    ``LEAVE_TO_PYTHON`` it always does. The accelerator itself leaves an update to Python if there
+    is a dimension of 0, or a product of Matrices with one that has no entries
+    (``_is_empty_result``).
+
+    ``test_workarounds`` compares this with ``avoid_bugs`` for many updates, and has a list of the
+    functions that ``avoid_bugs`` calls, with what this function does about each.
+    """
+    method = expr.method_name
+    plain = accum = mask = both = 0
+    if method in {"reduce", "reduce_scalar"}:
+        return plain, accum, mask, both
+    if _HAS_WRONG_MASK_KERNEL and expr.ndim == 2:
+        # A masked update may lose entries if the JIT is on. The workaround is in #753
+        mask |= flags.LEAVE_TO_PYTHON
+        both |= flags.LEAVE_TO_PYTHON
+    if _IS_BEFORE_10_6:
+        both |= flags.CHECK_FULL_MASK
+        if _IS_BEFORE_10_1:
+            both |= flags.LEAVE_TO_PYTHON
+        if method in _EWISE:
+            plain |= flags.CHECK_ISO_OUTPUT
+    if method in _SUMS:
+        if expr.op._returns_output_index or _IS_BEFORE_10_1 and expr.op.is_positional:
+            return None
+        if _IS_BEFORE_10_1:
+            accum |= flags.LEAVE_TO_PYTHON  # _cast_inputs
+        mask |= flags.CHECK_LARGE_PRODUCT
+        both |= flags.CHECK_LARGE_PRODUCT
+    elif method == "apply":
+        accum |= flags.WAIT_FOR_INPUTS
+        mask |= flags.WAIT_FOR_INPUTS
+        both |= flags.WAIT_FOR_INPUTS
+    elif method == "ewise_mult":
+        mask |= flags.CHECK_REPLACED_INPUT
+        if expr.ndim == 2:
+            both |= flags.LEAVE_TO_PYTHON  # _turn_mask
+    elif method != "ewise_add":
+        return None
+    return plain, accum, mask, both
+
+
+def quick_assign_checks(flags):
+    """Return what the accelerator must check before ``C(mask, accum) << A``."""
+    if not _IS_BEFORE_10_6:
+        return 0
+    return flags.CHECK_FULL_MASK | (flags.LEAVE_TO_PYTHON if _IS_BEFORE_10_1 else 0)
 
 
 def prepare_to_remove(x, *indices):
@@ -462,8 +523,12 @@ def _may_never_return(output, method, args, mask, opts):
     nvals = [x._nvals for x in args]
     if max(nvals) <= 256:
         return False  # no row can have more; this is quick, so check it first
-    is_dense_mask = _is_dense(mask.parent) or _is_denser_than_switch(mask.parent, 1)
-    if not (mask.value if _is_full(mask.parent) else is_dense_mask):
+    is_dense_mask = _is_dense(mask.parent)
+    if not (
+        mask.value
+        if _is_full(mask.parent)
+        else is_dense_mask or _is_denser_than_switch(mask.parent, 1)
+    ):
         return False
     if method not in _REDUCTIONS and _get_method(opts) in {"dot", "gustavson"}:
         return False  # these have no hash table
@@ -476,7 +541,7 @@ def _may_never_return(output, method, args, mask, opts):
         return False
     # A reduction is a product with a full Vector. If an operand and the mask are dense, so is the
     # result, which needs no hash table, unless the other operand has very few entries.
-    has_dense_result = len(sparse) == 1 and _is_dense(mask.parent)
+    has_dense_result = len(sparse) == 1 and is_dense_mask
     return not has_dense_result or sparse[0] < max(output.shape) / 20
 
 

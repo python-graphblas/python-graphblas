@@ -8,6 +8,19 @@ from .. import _has_numba, ffi, lib
 from ..dtypes import _dtype_to_string, _string_to_dtype
 
 
+def _remember_shape(x):
+    """Ask GraphBLAS for the dimensions of ``x``, which a new Python object does not know yet."""
+    n = ffi.new("GrB_Index*")
+    if x.ndim == 1:
+        check_status_carg(lib.GrB_Vector_size(n, x._carg), "Vector", x._carg)
+        x._size = n[0]
+    else:
+        check_status_carg(lib.GrB_Matrix_nrows(n, x._carg), "Matrix", x._carg)
+        x._nrows = n[0]
+        check_status_carg(lib.GrB_Matrix_ncols(n, x._carg), "Matrix", x._carg)
+        x._ncols = n[0]
+
+
 def _unclaim_taken(*arrays_and_pointers):
     """Unclaim each array whose pointer GraphBLAS cleared, as it does when it takes the data.
 

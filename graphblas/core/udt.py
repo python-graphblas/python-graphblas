@@ -20,8 +20,8 @@ docs/technical_notes/udt_operators.rst states these rules for users.
 literal operand of an op on one.
 
 ``operator.udt_codegen`` imports this module while the operator package is still
-loading, so a function here that needs an operator, ``base`` or ``scalar``
-imports it inside the function.
+loading, so a function here that needs an operator imports it inside the function,
+and ``base`` and ``scalar`` are used as ``core.base`` and ``core.scalar``.
 """
 
 import copy
@@ -30,6 +30,7 @@ from operator import mul
 
 import numpy as np
 
+from .. import core
 from ..exceptions import DomainMismatch
 from . import _has_numba, ffi, utils
 from .dtypes import _nats_in_leaf_units, _registry, _view_if_same_layout, lookup_dtype
@@ -551,21 +552,18 @@ def _cast_for_store(value, dtype):
     another UDT type needs a converted copy: one element for a Scalar, which
     is made here, but the whole value for a Vector or Matrix, which raises.
     """
-    from .base import BaseType
-    from .scalar import Scalar
-
     # An expression (``v[:] << w.apply(op)``) is a computed result, not a value.
-    is_value = isinstance(value, BaseType)
+    is_value = isinstance(value, core.base.BaseType)
     if (cast_op := _store_cast_op(value.dtype, dtype, is_value=is_value)) is None:
         return value
 
-    if output_type(value) is not Scalar:
+    if output_type(value) is not core.scalar.Scalar:
         raise DomainMismatch(
             f"cannot assign a value of type {value.dtype} into an object of type {dtype}: "
             "assign cannot cast a UDT as it writes, so this would need a converted copy of "
             "the whole value. Make it explicitly with .dup(dtype=...) first."
         )
-    if not isinstance(value, BaseType):
+    if not isinstance(value, core.base.BaseType):
         value = value.new(name="")
     return value.apply(cast_op).new(name=value.name)
 

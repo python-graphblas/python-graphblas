@@ -22,10 +22,12 @@ import pytest
 import graphblas as gb
 from graphblas import Matrix, Vector, binary, dtypes
 from graphblas.core import _supports_udfs as supports_udfs  # noqa: F401
-from graphblas.core import automethods
+from graphblas.core import automethods, ffi
 from graphblas.core.expr import Updater
 from graphblas.core.recorder import Recorder
-from graphblas.core.scalar import Scalar
+from graphblas.core.scalar import Scalar, _as_scalar
+from graphblas.core.utils import ints_to_numpy_buffer
+from graphblas.dtypes import _INDEX
 
 suitesparse = gb.backend == "suitesparse"
 
@@ -1072,3 +1074,124 @@ def test_indexparse_fancy_unaffected():
     (fi, fx), (si, sx) = fast[1], slow[1]
     assert np.array_equal(fi, si)
     assert np.array_equal(fx, sx)
+
+
+# --------------------------------------------------------------------------- #
+# nrows, ncols, size, nvals
+# --------------------------------------------------------------------------- #
+
+
+def _sizes(x):
+    return (x.size, x.nvals) if x.ndim == 1 else (x.nrows, x.ncols, x.nvals)
+
+
+def _check_sizes(x, expected):
+    """Compare the sizes that ``x`` remembers with those that GraphBLAS gives while recording."""
+    fast = _sizes(x)
+    with Recorder() as rec:
+        slow = _sizes(x)
+    assert fast == slow == expected
+    assert list(map(type, fast)) == list(map(type, slow)) == [int] * len(expected)
+    assert len(rec.data) == len(expected)
+
+
+def test_sizes():
+    v = Vector.from_coo(np.array([0, 3]), 1, size=np.int32(5))
+    A = Matrix.from_coo([0, 3], [1, 1], 1, nrows=np.uint8(5), ncols=2)
+    _check_sizes(v, (5, 2))
+    _check_sizes(A, (5, 2, 2))
+    _check_sizes(A.T, (2, 5, 2))
+    _check_sizes(A.T.T, (5, 2, 2))
+    _check_sizes(v._as_matrix(), (5, 1, 2))
+    del A[0, 1]
+    v[1] = 2  # may be pending
+    _check_sizes(v, (5, 3))
+    _check_sizes(A, (5, 2, 1))
+    v.resize(3)
+    A.resize(np.int64(7), 1)
+    _check_sizes(v, (3, 2))
+    _check_sizes(A, (7, 1, 0))
+    _check_sizes(A.dup(), (7, 1, 0))
+    _check_sizes(Matrix(int), (0, 0, 0))
+
+
+@pytest.mark.skipif("not suitesparse")
+def test_sizes_of_objects_that_suitesparse_makes():
+    v = Vector.from_coo([0, 3], 1, size=5)
+    A = Matrix.from_coo([0, 3], [1, 1], 1, nrows=5, ncols=2)
+    _check_sizes(Vector.ss.deserialize(v.ss.serialize()), (5, 2))
+    _check_sizes(Matrix.ss.deserialize(A.ss.serialize()), (5, 2, 2))
+    _check_sizes(A.ss.reshape(2, 5), (2, 5, 2))
+    A.ss.reshape(10, 1, inplace=True)
+    _check_sizes(A, (10, 1, 2))
+    for tile, ncols in zip(A.ss.split([10, [1]])[0], [1], strict=True):
+        _check_sizes(tile, (10, ncols, 2))
+    H = Matrix.from_coo([0, 3000], [1, 1], 1, nrows=5000, ncols=5000)
+    H.ss.config["sparsity_control"] = "hypersparse"
+    Y = H.ss.unpack_hyperhash(compute=True)
+    if Y is not None:
+        _check_sizes(Y, (5000, Y.shape[1], Y._nvals))
+        assert Y.shape[1] > 0
+
+
+# --------------------------------------------------------------------------- #
+# _as_scalar for an index, and ints_to_numpy_buffer
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize("i", [0, 1, 2**63, 2**64 - 1])
+def test_index_scalar(i):
+    fast = _as_scalar(i, _INDEX, is_cscalar=True)
+    slow = Scalar.from_value(i, _INDEX, is_cscalar=True, name="")
+    for s in (fast, slow):
+        assert s.value == i
+        assert type(s.value) is int
+        assert s.dtype is _INDEX
+        assert s.is_cscalar
+        assert not s.is_empty
+        assert s.nvals == 1
+        assert s.name == ""
+        assert s._carg == i
+    assert ffi.typeof(fast.gb_obj) is ffi.typeof(slow.gb_obj)
+
+
+@pytest.mark.parametrize("i", [-1, 2**64])
+def test_index_scalar_out_of_range(i):
+    fast = _capture(lambda: _as_scalar(i, _INDEX, is_cscalar=True))
+    slow = _capture(lambda: Scalar.from_value(i, _INDEX, is_cscalar=True, name=""))
+    assert fast == slow
+    assert fast[:2] == ("exc", "OverflowError")
+
+
+def test_index_scalar_other_types():
+    for i in (True, np.int64(3), np.uint8(3), Scalar.from_value(3)):
+        s = _as_scalar(i, _INDEX, is_cscalar=True)
+        assert s.value == i
+        assert s.dtype == _INDEX
+    s = _as_scalar(3, _INDEX, is_cscalar=False)  # pragma: is_grbscalar
+    assert not s.is_cscalar
+    assert s.value == 3
+
+
+def test_ints_to_numpy_buffer():
+    a = np.arange(12, dtype=np.uint64)
+    a2 = a.reshape(3, 4)
+    for x, kwargs in [
+        (a, {}),
+        (a2, {}),
+        (a, {"copy": True}),
+        (a[::2], {}),
+        (a.astype(np.int64), {}),
+        (a.astype(">u8"), {}),
+        (a2, {"order": "F"}),
+        (a2.T, {}),
+        (np.ma.array(a), {}),
+    ]:
+        fast = ints_to_numpy_buffer(x, np.uint64, **kwargs)
+        slow = np.array(x, np.uint64, **{"copy": None, "order": "C", **kwargs})
+        assert type(fast) is type(slow) is np.ndarray
+        assert fast.dtype == slow.dtype
+        assert fast.flags.c_contiguous == slow.flags.c_contiguous
+        assert fast.flags.f_contiguous == slow.flags.f_contiguous
+        assert np.shares_memory(fast, a) == np.shares_memory(slow, a)
+        assert (fast == slow).all()

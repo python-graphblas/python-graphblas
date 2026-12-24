@@ -3,10 +3,11 @@ from threading import get_ident
 
 import numpy as np
 
-from .. import _config_bool, backend, binary, monoid
+from .. import _config_bool, backend, binary, core, monoid
 from ..dtypes import _INDEX, FP64, INT64, UINT64, _index_dtypes, lookup_dtype, unify
-from ..exceptions import EmptyObject, check_status
+from ..exceptions import EmptyObject, GrB_NO_VALUE, check_status
 from . import _has_numba, _supports_udfs, automethods, ffi, lib, utils
+from .accelerate import _accel
 from .base import (
     BaseExpression,
     BaseType,
@@ -46,6 +47,9 @@ else:
     isclose = _isclose
 
 ffi_new = ffi.new
+
+
+_MAX_INDEX = 2**64
 
 
 def _scalar_index(name):
@@ -90,7 +94,11 @@ class Scalar(BaseType):
 
     """
 
-    __slots__ = "_empty", "_is_cscalar"
+    if _accel is None:
+        __slots__ = "_empty", "_is_cscalar"
+    else:
+        __slots__ = ()
+        _empty, _is_cscalar = _accel._empty, _accel._is_cscalar
     ndim = 0
     shape = ()
     _is_scalar = True
@@ -126,8 +134,10 @@ class Scalar(BaseType):
         return self
 
     def __del__(self):
+        if getattr(self, "_is_cscalar", True):
+            return  # cffi frees it
         gb_obj = getattr(self, "gb_obj", None)
-        if gb_obj is not None and lib is not None and "GB_Scalar_opaque" in str(gb_obj):
+        if gb_obj is not None and lib is not None:
             # it's difficult/dangerous to record the call, b/c `self.name` may not exist
             check_status(lib.GrB_Scalar_free(gb_obj), self)
 
@@ -398,18 +408,35 @@ class Scalar(BaseType):
             >>> s.value
             16
         """
-        if self._is_empty:
-            return
-        is_udt = self.dtype._is_udt
+        dtype = self.dtype
+        is_udt = dtype._is_udt
         if self._is_cscalar:
+            if self._empty:
+                return
             scalar = self
+        elif not _is_recording():
+            # GraphBLAS says itself whether there is a value, so one call is enough
+            if is_udt:
+                out = ffi_new(dtype.c_type)
+                err_code = lib.GrB_Scalar_extractElement_UDT(out, self.gb_obj[0])
+            else:
+                out = ffi_new(f"{dtype.c_type}*")
+                extract = utils.libget(f"GrB_Scalar_extractElement_{dtype.name}")
+                err_code = extract(out, self.gb_obj[0])
+            if err_code:
+                if err_code == GrB_NO_VALUE:
+                    return
+                check_status(err_code, self)
+            return _element_value(dtype, out) if is_udt else out[0]
+        elif self._is_empty:
+            return
         else:
-            scalar = Scalar(self.dtype, is_cscalar=True, name="s_temp")
-            dtype_name = "UDT" if is_udt else self.dtype.name
+            scalar = Scalar(dtype, is_cscalar=True, name="s_temp")
+            dtype_name = "UDT" if is_udt else dtype.name
             out = _Pointer(scalar, exc_arg=self)
             call(f"GrB_Scalar_extractElement_{dtype_name}", [out, self])
         if is_udt:
-            return _element_value(self.dtype, scalar.gb_obj)
+            return _element_value(dtype, scalar.gb_obj)
         return scalar.gb_obj[0]
 
     @value.setter
@@ -439,8 +466,8 @@ class Scalar(BaseType):
 
         Can only be 0 or 1.
         """
-        if self._is_cscalar:
-            return 0 if self._empty else 1
+        if self._is_cscalar or not _is_recording():
+            return self._nvals
         scalar = _scalar_index("s_nvals")
         call("GrB_Scalar_nvals", [_Pointer(scalar, exc_arg=self), self])
         return scalar.gb_obj[0]
@@ -563,7 +590,8 @@ class Scalar(BaseType):
         Python scalar
 
         """
-        return default if self._is_empty else self.value
+        value = self.value
+        return default if value is None else value
 
     @classmethod
     def from_value(cls, value, dtype=None, *, is_cscalar=False, name=None):
@@ -624,17 +652,15 @@ class Scalar(BaseType):
 
         This casts to a Vector when using GrB_Scalar from SuiteSparse.
         """
-        from .vector import Vector
-
         if backend == "suitesparse" and not self._is_cscalar:
-            return Vector._from_obj(
+            return core.vector.Vector._from_obj(
                 ffi.cast("GrB_Vector*", self.gb_obj),
                 self.dtype,
                 1,
                 parent=self,
                 name=f"(GrB_Vector){self.name or 's_temp'}" if name is None else name,
             )
-        rv = Vector(self.dtype, size=1, name=name)
+        rv = core.vector.Vector(self.dtype, size=1, name=name)
         if not self._is_empty:
             rv[0] = self
         return rv
@@ -644,10 +670,8 @@ class Scalar(BaseType):
 
         This casts to a Matrix when using GrB_Scalar from SuiteSparse.
         """
-        from .matrix import Matrix
-
         if backend == "suitesparse" and not self._is_cscalar:
-            return Matrix._from_obj(
+            return core.matrix.Matrix._from_obj(
                 ffi.cast("GrB_Matrix*", self.gb_obj),
                 self.dtype,
                 1,
@@ -655,7 +679,7 @@ class Scalar(BaseType):
                 parent=self,
                 name=f"(GrB_Matrix){self.name or 's_temp'}" if name is None else name,
             )
-        rv = Matrix(self.dtype, ncols=1, nrows=1, name=name)
+        rv = core.matrix.Matrix(self.dtype, ncols=1, nrows=1, name=name)
         if not self._is_empty:
             rv[0, 0] = self
         return rv
@@ -702,16 +726,14 @@ class Scalar(BaseType):
     def _ewise_add(self, other, op=monoid.plus, is_infix=False):
         method_name = "ewise_add"
         if is_infix:
-            from .infix import ScalarEwiseAddExpr
-
             # This is a little different than how we handle ewise_add for Vector and
             # Matrix where we are super-careful to handle dtypes well to support UDTs.
             # For Scalar, we're going to let dtypes in expressions resolve themselves.
             # Scalars are more challenging, because they may be literal scalars.
             # Also, we have not yet resolved `op` here, so errors may be different.
-            if isinstance(self, ScalarEwiseAddExpr):
+            if isinstance(self, core.infix.ScalarEwiseAddExpr):
                 self = op(self).new()
-            if isinstance(other, ScalarEwiseAddExpr):
+            if isinstance(other, core.infix.ScalarEwiseAddExpr):
                 other = op(other).new()
             if output_type(self) is not Scalar:  # A literal on the left, as in `op(1 | s)`
                 self = _literal_scalar(other, self, op, within=method_name, argname="left")
@@ -767,16 +789,14 @@ class Scalar(BaseType):
         method_name = "ewise_mult"
         given = other
         if is_infix:
-            from .infix import ScalarEwiseMultExpr
-
             # This is a little different than how we handle ewise_mult for Vector and
             # Matrix where we are super-careful to handle dtypes well to support UDTs.
             # For Scalar, we're going to let dtypes in expressions resolve themselves.
             # Scalars are more challenging, because they may be literal scalars.
             # Also, we have not yet resolved `op` here, so errors may be different.
-            if isinstance(self, ScalarEwiseMultExpr):
+            if isinstance(self, core.infix.ScalarEwiseMultExpr):
                 self = op(self).new()
-            if isinstance(other, ScalarEwiseMultExpr):
+            if isinstance(other, core.infix.ScalarEwiseMultExpr):
                 other = op(other).new()
             if output_type(self) is not Scalar:  # A literal on the left, as in `op(1 & s)`
                 self = _literal_scalar(other, self, op, within=method_name, argname="left")
@@ -836,16 +856,14 @@ class Scalar(BaseType):
     def _ewise_union(self, other, op, left_default, right_default, is_infix=False):
         method_name = "ewise_union"
         if is_infix:
-            from .infix import ScalarEwiseAddExpr
-
             # This is a little different than how we handle ewise_union for Vector and
             # Matrix where we are super-careful to handle dtypes well to support UDTs.
             # For Scalar, we're going to let dtypes in expressions resolve themselves.
             # Scalars are more challenging, because they may be literal scalars.
             # Also, we have not yet resolved `op` here, so errors may be different.
-            if isinstance(self, ScalarEwiseAddExpr):
+            if isinstance(self, core.infix.ScalarEwiseAddExpr):
                 self = op(self, left_default=left_default, right_default=right_default).new()
-            if isinstance(other, ScalarEwiseAddExpr):
+            if isinstance(other, core.infix.ScalarEwiseAddExpr):
                 other = op(other, left_default=left_default, right_default=right_default).new()
             if output_type(self) is not Scalar:  # A literal on the left, as in `op(1 | s)`
                 self = _literal_scalar(other, self, op, within=method_name, argname="left")
@@ -1066,6 +1084,7 @@ class ScalarExpression(BaseExpression):
 
 
 class ScalarIndexExpr(AmbiguousAssignOrExtract):
+    __slots__ = ()
     output_type = Scalar
     ndim = 0
     shape = ()
@@ -1251,6 +1270,12 @@ def _scalar_eq(scalar, other, within):
 
 
 def _as_scalar(scalar, dtype=None, *, is_cscalar):
+    if dtype is _INDEX and is_cscalar and type(scalar) is int and 0 <= scalar < _MAX_INDEX:
+        # Fast path: every operation passes a few indices or sizes to GraphBLAS
+        rv = _scalar_index("")
+        rv.gb_obj[0] = scalar
+        rv._empty = False
+        return rv
     if type(scalar) is not Scalar:
         return Scalar.from_value(scalar, dtype, is_cscalar=is_cscalar, name="")
     if scalar._is_cscalar != is_cscalar or dtype is not None and scalar.dtype != dtype:

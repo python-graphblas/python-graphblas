@@ -134,6 +134,9 @@ packages = [
   "graphblas.unary",
 ]
 
+[tool.setuptools.exclude-package-data]
+"graphblas.core" = ["*.c"]
+
 [tool.setuptools-git-versioning]
 enabled = true
 dev_template = "{tag}+{ccount}.g{sha}"

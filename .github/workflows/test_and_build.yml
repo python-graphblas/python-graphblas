@@ -79,6 +79,11 @@ jobs:
   build_and_test:
     needs: rngs
     runs-on: ${{ matrix.os }}
+    env:
+      # 0 requires the C accelerator, both to build and to import, and 1 leaves it out (see
+      # graphblas/core/accelerate.py). Each OS tests both. Without this, a build without a compiler
+      # would test only the Python version, and pass.
+      PYTHON_GRAPHBLAS_PURE: ${{ matrix.slowtask == 'pytest_bizarro' && '1' || '0' }}
     defaults:
       run:
         shell: bash -l {0}
@@ -318,7 +323,7 @@ jobs:
           elif [[ $SOURCETYPE == "upstream" ]]; then
               python -m pip install --no-deps git+https://github.com/GraphBLAS/python-suitesparse-graphblas.git@main#egg=suitesparse-graphblas
           fi
-          python -m pip install --no-deps -e .
+          python -m pip install -v --no-deps -e .  # -v shows the warnings of the C compiler
       - name: python-suitesparse-graphblas tests
         run: |
           # Don't use our conftest.py ; allow `test_print_jit_config` to fail if it doesn't exist

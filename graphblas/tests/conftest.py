@@ -162,9 +162,12 @@ def pytest_configure(config):
     gb.config.set(autocompute=False, mapnumpy=mapnumpy)
 
     gb.init(backend, blocking=blocking)
+    from graphblas.core.accelerate import _accel
+
     print(
         f"Running tests with {backend!r} backend, blocking={blocking}, "
-        f"record={record}, mapnumpy={mapnumpy}, runslow={runslow}, seed={seed}"
+        f"record={record}, mapnumpy={mapnumpy}, runslow={runslow}, seed={seed}, "
+        f"accelerator={'off' if _accel is None else 'on'}"
     )
     if record:
         rec = gb.Recorder()

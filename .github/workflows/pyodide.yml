@@ -63,6 +63,8 @@ jobs:
           node-version: "24"
           package-manager-cache: false
       - name: Build the wheel
+        env:
+          PYTHON_GRAPHBLAS_PURE: "1" # without the C accelerator, so the wheel is for any platform
         run: |
           python -m pip install build "pyodide-build==$PYODIDE_BUILD_VERSION"
           python -m build --wheel
