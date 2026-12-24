@@ -677,6 +677,17 @@ Select by Value Example:
 
     10.0,,,40.0,,,24.0
 
+To remove explicitly stored zeros, select the entries whose values differ from zero.
+
+.. code-block:: python
+
+    A = gb.Matrix.from_coo([0, 0, 1], [0, 2, 1], [-2, 0, 5], nrows=2, ncols=3)
+    B = A.select("!=", 0).new()  # or gb.select.valuene(A, 0).new()
+
+``A.nvals`` is 3 because it counts the zero stored at ``(0, 2)``. In ``B``, that position
+is missing, just like ``(1, 2)``. The shape is still ``(2, 3)``, and ``B.nvals`` is 2
+because only ``-2`` and ``5`` remain.
+
 Reduce
 ------
 
