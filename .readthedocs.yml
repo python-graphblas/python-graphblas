@@ -13,6 +13,10 @@ build:
   os: "ubuntu-24.04"
   tools:
     python: "miniforge3-latest"
+  jobs:
+    pre_install:
+      # Read the Docs edits these files, which would put ".dirty" in our version
+      - git update-index --assume-unchanged docs/env.yml docs/conf.py
 
 conda:
   environment: docs/env.yml
