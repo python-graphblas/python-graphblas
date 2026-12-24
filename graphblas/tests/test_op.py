@@ -52,7 +52,7 @@ from graphblas.dtypes import (
 )
 from graphblas.exceptions import DimensionMismatch, DomainMismatch, InvalidValue, UdfParseError
 
-from .conftest import getop, op_items, shouldhave, skip_without_jit
+from .conftest import getop, op_items, shouldhave, skip_on_emscripten, skip_without_jit
 
 if dtypes._supports_complex:
     from graphblas.dtypes import FC32, FC64
@@ -1531,6 +1531,7 @@ def test_register_under_ss_before_the_ss_module_is_used():
                 module._delayed.pop(name, None)
 
 
+@skip_on_emscripten("no threads")
 def test_lazy_op_first_used_by_threads_at_once():
     """Threads that first get a lazily registered op at once all get it, built once.
 

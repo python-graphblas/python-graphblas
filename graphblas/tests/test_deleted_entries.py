@@ -7,6 +7,8 @@ import pytest
 
 from graphblas import backend
 
+from .conftest import skip_on_emscripten
+
 suitesparse = backend == "suitesparse"
 
 # SuiteSparse:GraphBLAS before 10.6 removes deleted entries of every user-defined type with the
@@ -151,6 +153,7 @@ print("done:", True)
 """
 
 
+@skip_on_emscripten("no subprocesses")
 @pytest.mark.skipif("not suitesparse")
 def test_deleted_entries_of_udts_are_removed_correctly(tmp_path):
     repo_root = pathlib.Path(__file__).resolve().parents[2]
@@ -210,6 +213,7 @@ print("child exit", os.waitstatus_to_exitcode(status))
 """
 
 
+@skip_on_emscripten("no subprocesses")
 @pytest.mark.skipif("not suitesparse or not hasattr(os, 'fork')")
 @pytest.mark.parametrize("control", ["run", "load"])
 def test_fork_while_the_jit_is_paused(control):

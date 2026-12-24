@@ -31,7 +31,7 @@ from graphblas.core.operator.indexbinary import _has_idxbinop
 from graphblas.core.utils import libget
 from graphblas.exceptions import DimensionMismatch, DomainMismatch, EmptyObject
 
-from .conftest import op_items
+from .conftest import op_items, skip_on_emscripten
 
 suitesparse = backend == "suitesparse"
 
@@ -786,6 +786,7 @@ def test_accum_reduction_with_other_type():
             assert_array_equal(w.to_dense(), 100 + x.sum(axis))
 
 
+@skip_on_emscripten("no subprocesses")
 def test_masked_product_returns():
     """A product returns if its mask is dense and an operand has a row of more than 256 entries.
 

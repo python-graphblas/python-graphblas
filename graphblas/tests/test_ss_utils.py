@@ -606,6 +606,7 @@ def test_descriptor_context_nested_in_user_context(capfd, big_square):
     assert gb.core.ss.context.threadlocal.context is gb.ss.global_context
 
 
+@skip_on_emscripten("no threads")
 def test_descriptor_context_freed_on_another_thread():
     """A descriptor's Context freed on another thread changes neither thread's Context.
 

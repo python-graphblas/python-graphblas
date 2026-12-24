@@ -248,6 +248,7 @@ def test_record_failed_call():
     assert "ERROR: OutOfMemory" in rec.data[-1]
 
 
+@skip_on_emscripten("no threads")
 def test_repr_in_two_threads_at_once():
     """Each thread skips recording for its own ``repr`` only.
 
