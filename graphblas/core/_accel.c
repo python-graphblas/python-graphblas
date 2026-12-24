@@ -171,7 +171,7 @@ static char *(*cffi_to_c_pointer)(PyObject *, PyObject *);
 #define DECLARE(type, name) static type *name;
 OBJECTS(DECLARE)
 #undef DECLARE
-static int is_cscalar_default;
+static int is_cscalar_default, is_cscalar_if_none; /* what ``is_cscalar=None`` means */
 static int GxB_SPARSITY_STATUS, GxB_FORMAT;
 static PyTypeObject *ss_types[2]; /* of a Vector and a Matrix; None on the vanilla backend */
 static PyTypeObject *infix_types[3][2]; /* [method][is_matrix] */
@@ -1093,7 +1093,7 @@ scalar_from_value(Wrapper *w, PyObject *const *args, Py_ssize_t nargs, PyObject 
                 name = val;
         }
         else if (key == str_is_cscalar && (val == Py_False || val == Py_True || val == Py_None))
-            is_cscalar = val != Py_False;
+            is_cscalar = val == Py_None ? is_cscalar_if_none : val == Py_True;
         else
             return FALLBACK;
     }
@@ -2698,7 +2698,7 @@ slot_offset(PyObject *cls, const char *name, Py_ssize_t *offset)
 static PyObject *
 module_install(PyObject *module, PyObject *args)
 {
-    PyObject *objects, *type_info, *slot_owners, *default_ = NULL;
+    PyObject *objects, *type_info, *slot_owners;
     if (!PyArg_ParseTuple(args, "O!O!O!:install", &PyDict_Type, &objects, &PyDict_Type, &type_info,
                           &PyDict_Type, &slot_owners))
         return NULL;
@@ -2707,16 +2707,13 @@ module_install(PyObject *module, PyObject *args)
         return NULL;
     OBJECTS(GET)
 #undef GET
-    if (get_item_as(objects, "is_cscalar", &default_) < 0)
-        return NULL;
-    is_cscalar_default = default_ == Py_True;
-    Py_DECREF(default_);
     PyObject *numbers = PyDict_GetItemString(objects, "numbers"); /* borrowed */
     if (numbers == NULL)
         return PyErr_Format(PyExc_KeyError, "numbers");
     unsigned long long all;
-    if (!PyArg_ParseTuple(numbers, "iiKii", &GxB_SPARSITY_STATUS, &GxB_FORMAT, &all,
-                          &GrB_MATERIALIZE, &assign_checks))
+    if (!PyArg_ParseTuple(numbers, "ppiiKii", &is_cscalar_default, &is_cscalar_if_none,
+                          &GxB_SPARSITY_STATUS, &GxB_FORMAT, &all, &GrB_MATERIALIZE,
+                          &assign_checks))
         return NULL;
     GrB_ALL = (void *)(uintptr_t)all;
     if (get_item_as(objects, "VectorEwiseAddExpr", (PyObject **)&infix_types[0][0]) < 0
