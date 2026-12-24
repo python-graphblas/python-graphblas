@@ -661,6 +661,8 @@ def test_expr_is_like_scalar(s):
     if s.is_cscalar:
         expected.add("_empty")
     ignore = {"__sizeof__", "_ewise_add", "_ewise_mult", "_ewise_union"}
+    if not hasattr(Scalar, "__del__"):
+        expected.remove("__del__")  # the accelerator frees in C
     assert attrs - expr_attrs - ignore == expected, (
         "If you see this message, you probably added a method to Scalar.  You may need to "
         "add an entry to `scalar` set in `graphblas.core.automethods` "
@@ -704,6 +706,9 @@ def test_index_expr_is_like_scalar(s):
     if s.is_cscalar:
         expected.add("_empty")
     ignore = {"__sizeof__", "_ewise_add", "_ewise_mult", "_ewise_union"}
+    if not hasattr(Scalar, "__del__"):
+        expected.remove("__del__")  # the accelerator frees in C
+    expected -= expr_attrs & {"__getattr__"}  # the accelerator makes attributes with it
     assert attrs - expr_attrs - ignore == expected, (
         "If you see this message, you probably added a method to Scalar.  You may need to "
         "add an entry to `scalar` set in `graphblas.core.automethods` "

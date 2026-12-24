@@ -5,6 +5,8 @@ inserted entries) and the next read finishes it in place; ``graphblas.core.base`
 under a lock once a second thread has used GraphBLAS (see ``_finish_pending``).
 """
 
+import contextlib
+import ctypes
 import os
 import pathlib
 import queue
@@ -21,7 +23,7 @@ import pytest
 import graphblas as gb
 from graphblas import Matrix, Recorder, Vector
 from graphblas.core import _supports_udfs as supports_udfs  # noqa: F401
-from graphblas.core import base, lib, matrix
+from graphblas.core import base, ffi, lib, matrix
 from graphblas.core.descriptor import call_in_context
 from graphblas.core.ss.jit_config import jit_lock
 from graphblas.core.utils import libget
@@ -317,6 +319,9 @@ def test_something_on_top_of_a_read(sole_thread, monkeypatch, record):
     done = []
     second = threading.Thread(target=lambda: done.append(A.nvals))
 
+    # Nothing can run between the check of the accelerator and its C call, so call the Python method
+    nvals = vars(Matrix)["_nvals"]
+    nvals = getattr(nvals, "__wrapped__", nvals)
     # What runs between the check and the C call: ``nvals`` uses ``call`` only for a Recorder
     module, name = (base, "libget") if record else (matrix, "ffi_new")
     original = getattr(module, name)
@@ -335,8 +340,59 @@ def test_something_on_top_of_a_read(sole_thread, monkeypatch, record):
         with Recorder():
             assert A.nvals == 13
     else:
-        assert A._nvals == 13
+        assert nvals.fget(A) == 13
     assert done == [13]
+
+
+def slow_op(func):
+    """Return a unary operator for FP64 whose C function calls ``func()``, and gives 7."""
+
+    @ctypes.CFUNCTYPE(None, ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double))
+    def c_func(z, x):
+        func()
+        z[0] = 7
+
+    # Called this way since cffi and Numba cannot make such a function here
+    gb_obj = ffi.new("GrB_UnaryOp*")
+    address = ffi.cast("void*", ctypes.cast(c_func, ctypes.c_void_p).value)
+    fp64 = gb.dtypes.FP64._carg
+    assert lib.GrB_UnaryOp_new(gb_obj, address, fp64, fp64) == lib.GrB_SUCCESS
+    ainv = gb.unary.ainv["FP64"]
+    op = type(ainv)(ainv.parent, "slow", ainv.type, ainv.return_type, gb_obj[0], "slow")
+    return op, (c_func, gb_obj)  # what must stay alive
+
+
+@skip_on_emscripten("no threads")
+@pytest.mark.parametrize("record", [False, True])
+@pytest.mark.parametrize("update", [False, True])
+def test_second_thread_waits_while_graphblas_reads(sole_thread, record, update):
+    """The first thread takes no lock for a read, but no other thread reads at the same time.
+
+    A Recorder makes the accelerator leave the call to Python, so this tests both.
+    """
+    v = Vector.from_coo([0], [1.0])
+    w = Vector(float, 1)
+    done = []
+    seen = []
+    second = threading.Thread(target=lambda: done.append(v.nvals))
+
+    def during_the_read():
+        if second.ident is None:  # GraphBLAS may call the function more than once
+            second.start()
+            second.join(timeout=0.2)
+            seen.append(list(done))
+
+    op, _alive = slow_op(during_the_read)
+    with Recorder() if record else contextlib.nullcontext():
+        if update:
+            w << v.apply(op)
+        else:
+            w = v.apply(op).new()
+    second.join(timeout=30)
+    assert seen == [[]]
+    assert done == [1]
+    assert w.to_coo()[1].tolist() == [7]
+    assert base._sole[0] is None  # two threads have used GraphBLAS
 
 
 def test_second_thread_does_not_wait_for_other_functions(sole_thread):
@@ -656,6 +712,35 @@ def test_fork_while_a_thread_holds_a_lock():
     report = f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
     assert result.returncode == 0, report
     assert "child exit 0" in result.stdout, report
+
+
+@pytest.mark.skipif("not hasattr(os, 'fork')")
+@pytest.mark.filterwarnings("ignore::DeprecationWarning")  # fork() of a process with threads
+def test_fork_while_another_thread_reads(sole_thread):
+    """The child has no thread that reads, so its own threads must not wait for one."""
+    v = Vector.from_coo([0], [1.0])
+    status = []
+
+    def fork():
+        pid = os.fork()
+        if pid == 0:  # pragma: no cover (coverage does not see the child)
+            done = [v.nvals]  # this thread is the first of the child to use GraphBLAS
+            thread = threading.Thread(target=lambda: done.append(v.nvals), daemon=True)
+            thread.start()
+            thread.join(timeout=10)
+            os._exit(0 if done == [1, 1] else 3)
+        status.append(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
+
+    def during_the_read():
+        if not status:
+            thread = threading.Thread(target=fork)
+            thread.start()
+            thread.join(timeout=60)
+
+    op, _alive = slow_op(during_the_read)
+    v.apply(op)  # the accelerator learns the operator
+    assert v.apply(op).new().get(0) == 7
+    assert status == [0]
 
 
 # Run in a child process: on main it gives wrong results or crashes. Each round makes an

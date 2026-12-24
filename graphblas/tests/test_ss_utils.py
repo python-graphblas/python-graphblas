@@ -701,7 +701,8 @@ def test_descriptor_context_applies_to_the_call(monkeypatch, prefix, run):
     v = Vector.from_coo([0, 1], [1, 2], size=2)
     n = gb.ss.config["nthreads"] + 1  # Not the global setting
     assert not seen
-    run(A, v, n)
+    with gb.Recorder():  # so that the accelerator does not make the call itself
+        run(A, v, n)
     assert seen == [(n, True)]
     assert not _some_context_engaged()
 
