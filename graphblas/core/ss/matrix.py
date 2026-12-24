@@ -4271,6 +4271,8 @@ class ss:
         else:
             P = None
         desc = get_descriptor(transpose_first=order == "columnwise", **opts)
+        # GxB_sort ignores pending insertions and deletions (SuiteSparse:GraphBLAS 10.5.3)
+        parent.wait()
         check_status(
             lib.GxB_Matrix_sort(
                 NULL if C is None else C._carg,
