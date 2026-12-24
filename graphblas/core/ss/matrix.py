@@ -1,4 +1,7 @@
 import itertools
+import os
+import threading
+from functools import wraps
 
 import numpy as np
 from suitesparse_graphblas.utils import claim_buffer, claim_buffer_2d
@@ -14,7 +17,7 @@ from ...exceptions import (
     check_status,
     check_status_carg,
 )
-from .. import NULL, _has_numba, ffi, lib
+from .. import NULL, ffi, lib
 from ..base import call
 from ..operator import get_typed_op
 from ..utils import (
@@ -4472,6 +4475,27 @@ class ss:
         return rv
 
 
+_kernel_lock = threading.Lock()
+if hasattr(os, "register_at_fork"):  # pragma: no branch (not on Windows)
+    os.register_at_fork(after_in_child=_kernel_lock._at_fork_reinit)
+
+
+def one_at_a_time(kernel):
+    """Let only one thread at a time run ``kernel`` or another function decorated with this.
+
+    Use it on each function that Numba runs in parallel and Python calls. With its "workqueue"
+    threading layer, Numba aborts the process if two threads run parallel code at once.
+    """
+
+    @wraps(kernel)
+    def inner(*args):
+        with _kernel_lock:
+            return kernel(*args)
+
+    return inner
+
+
+@one_at_a_time
 @njit(parallel=True)
 def argsort_values(indptr, indices, values):  # pragma: no cover (numba)
     rv = np.empty(indptr[-1], dtype=np.uint64)
@@ -4482,6 +4506,7 @@ def argsort_values(indptr, indices, values):  # pragma: no cover (numba)
     return rv
 
 
+@one_at_a_time
 @njit(parallel=True)
 def sort_values(indptr, values):  # pragma: no cover (numba)
     rv = np.empty(indptr[-1], dtype=values.dtype)
@@ -4490,44 +4515,40 @@ def sort_values(indptr, values):  # pragma: no cover (numba)
     return rv
 
 
-@njit(parallel=True)
-def compact_values(old_indptr, new_indptr, values):  # pragma: no cover (numba)
-    rv = np.empty(new_indptr[-1], dtype=values.dtype)
-    for i in prange(new_indptr.size - 1):
-        start = np.int64(new_indptr[i])
-        offset = np.int64(old_indptr[i]) - start
-        for j in range(start, new_indptr[i + 1]):
-            rv[j] = values[j + offset]
-    return rv
+def _per_entry(per_row, indptr):
+    """Repeat ``per_row[i]`` once for each entry of row ``i`` in ``indptr``."""
+    return np.repeat(per_row, np.diff(indptr).view(np.int64))
 
 
-@njit(parallel=True)
-def reverse_values(indptr, values):  # pragma: no cover (numba)
-    rv = np.empty(indptr[-1], dtype=values.dtype)
-    for i in prange(indptr.size - 1):
-        offset = np.int64(indptr[i]) + np.int64(indptr[i + 1]) - 1
-        for j in range(indptr[i], indptr[i + 1]):
-            rv[j] = values[offset - j]
-    return rv
+def compact_values(old_indptr, new_indptr, values):
+    """Return the first values of each row, as many as ``new_indptr`` keeps."""
+    offsets = old_indptr[:-1] - new_indptr[:-1]
+    return values[np.arange(new_indptr[-1], dtype=np.uint64) + _per_entry(offsets, new_indptr)]
 
 
-@njit(parallel=True)
-def compact_indices(indptr, k):  # pragma: no cover (numba)
+def reverse_values(indptr, values):
+    """Return the values with those of each row in reverse order."""
+    # Position j in a row from start to end takes the value at start + end - 1 - j
+    offsets = indptr[:-1] + indptr[1:] - np.uint64(1)
+    return values[_per_entry(offsets, indptr) - np.arange(indptr[-1], dtype=np.uint64)]
+
+
+def compact_indices(indptr, k):
     """Given indptr from hypercsr, create a new col_indices array that is compact.
 
-    That is, for each row with degree N, the column indices will be 0..N-1.
+    That is, for each row with degree N, the column indices will be 0..N-1. If ``k`` is given,
+    each row keeps at most ``k`` entries. Return the indptr, the column indices, and the
+    largest degree.
     """
+    degrees = np.diff(indptr)
     if k is not None:
-        indptr = create_indptr(indptr, k)
-    col_indices = np.empty(indptr[-1], dtype=np.uint64)
-    N = np.int64(0)
-    for i in prange(indptr.size - 1):
-        start = np.int64(indptr[i])
-        deg = np.int64(indptr[i + 1]) - start
-        N = max(N, deg)
-        for j in range(deg):
-            col_indices[start + j] = j
-    return indptr, col_indices, N
+        if k < 0:
+            raise ValueError("negative k is not allowed")
+        degrees = np.minimum(degrees, np.uint64(k))
+        indptr = np.zeros_like(indptr)
+        np.cumsum(degrees, out=indptr[1:])
+    col_indices = np.arange(indptr[-1], dtype=np.uint64) - _per_entry(indptr[:-1], indptr)
+    return indptr, col_indices, int(degrees.max(initial=0))
 
 
 @njit(parallel=True)
@@ -4562,6 +4583,7 @@ def create_indptr(indptr, k):  # pragma: no cover (numba)
 
 
 # Assume we are HyperCSR or HyperCSC
+@one_at_a_time
 @njit(parallel=True)
 def choose_random(indptr, k):  # pragma: no cover (numba)
     if k == 1:
@@ -4643,6 +4665,7 @@ def choose_random(indptr, k):  # pragma: no cover (numba)
 
 
 # Assume we are HyperCSR or HyperCSC
+@one_at_a_time
 @njit(parallel=True)
 def choose_first(indptr, k):  # pragma: no cover (numba)
     if k == 1:
@@ -4667,6 +4690,7 @@ def choose_first(indptr, k):  # pragma: no cover (numba)
 
 
 # Assume we are HyperCSR or HyperCSC
+@one_at_a_time
 @njit(parallel=True)
 def choose_last(indptr, k):  # pragma: no cover (numba)
     if k == 1:
@@ -4690,62 +4714,28 @@ def choose_last(indptr, k):  # pragma: no cover (numba)
     return choices, new_indptr
 
 
-@njit
-def issorted(arr):  # pragma: no cover (numba)
-    if arr.size > 1:
-        prev = arr[0]
-        for i in range(1, arr.size):
-            cur = arr[i]
-            if cur == prev:
-                continue
-            if cur < prev:
-                return False
-            prev = cur
-    return True
-
-
-@njit
-def indices_to_indptr(indices, size):  # pragma: no cover (numba)
-    """Calculate the indptr, e.g. for CSR, from uint64 COO rows, each below ``size - 1``.
-
-    Each row's count goes at ``indptr[row + 1]``, then a running sum makes the offsets,
-    so every empty row, wherever it is, gets an empty range.
-    """
-    indptr = np.zeros(size, dtype=indices.dtype)
-    one = np.uint64(1)
-    for i in range(indices.size):
-        indptr[indices[i] + one] += one
-    for i in range(1, size):
-        indptr[i] += indptr[i - 1]
-    return indptr
+def issorted(arr):
+    """Return whether the indices in ``arr`` never decrease."""
+    arr = np.ravel(arr)  # 2-D indices are read flat, as other imports do
+    return bool((arr[1:] >= arr[:-1]).all())
 
 
 def _coo_indptr(indices, size, name, size_name):
     """Return the CSR (or CSC) indptr, of length ``size + 1``, for sorted COO rows (or columns)."""
-    # Read 2-D indices as a flat buffer, as other imports do. The kernel would index
-    # a 2-D array by its rows, past the end of its first axis.
+    # Read 2-D indices as a flat buffer, as other imports do
     indices = ints_to_numpy_buffer(indices, np.uint64, name=name).ravel()
-    # indices_to_indptr writes at each index + 1, with no bounds check under Numba
     if indices.size > 0 and (biggest := indices.max()) >= size:
         raise IndexOutOfBound(f"{name} must be less than {size_name}, {size}; got {biggest}")
-    if _has_numba:
-        return indices_to_indptr(indices, size + 1)
-    # Without Numba the kernel's loops run in Python, once per entry and once per row.
-    # Every index is below size, so it reads the same as int64; counts are never negative.
-    indptr = np.empty(size + 1, np.uint64)
-    indptr[0] = 0
+    # Every index is below size, so it reads the same as int64; counts are never negative
     counts = np.bincount(indices.view(np.int64), minlength=size)
+    indptr = np.zeros(size + 1, np.uint64)
     np.cumsum(counts.view(np.uint64), out=indptr[1:])
     return indptr
 
 
-@njit(parallel=True)
-def indptr_to_indices(indptr):  # pragma: no cover (numba)
-    indices = np.empty(indptr[-1], dtype=indptr.dtype)
-    for i in prange(indptr.size - 1):
-        for j in range(indptr[i], indptr[i + 1]):
-            indices[j] = i
-    return indices
+def indptr_to_indices(indptr):
+    """Return the row (or column) of each entry, from the indptr of CSR (or CSC)."""
+    return _per_entry(np.arange(indptr.size - 1, dtype=indptr.dtype), indptr)
 
 
 # Imported last, so this module can be the first one imported: each leads back here
