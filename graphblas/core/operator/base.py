@@ -342,6 +342,8 @@ class OpBase:
         self.types = {}
         self.coercions = {}
         self._anonymous = anonymous
+        # The caches of ops compiled for UDTs. Write to ``_udt_ops`` first: a lookup checks
+        # ``_udt_types`` and then takes the op, and another thread may do so in between.
         self._udt_types = None
         self._udt_ops = None
 
@@ -384,8 +386,8 @@ class OpBase:
             else:
                 dtypes = op.type
             self.types[dtypes] = op.return_type  # This is a different use of .types
-            self._udt_types[dtypes] = op.return_type
             self._udt_ops[dtypes] = op
+            self._udt_types[dtypes] = op.return_type
         else:
             self._typed_ops[op.type] = op
             self.types[op.type] = op.return_type

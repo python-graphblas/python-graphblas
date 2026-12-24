@@ -1,4 +1,4 @@
-import collections
+from contextlib import contextmanager
 
 from ..dtypes import DataType
 from . import base, lib
@@ -178,5 +178,11 @@ class Recorder:
         return "\n".join(lines)
 
 
-skip_record = Recorder(start=False)
-skip_record.data = collections.deque(maxlen=0)
+@contextmanager
+def skip_record():
+    """Do not record the calls made in this block. Other threads record as before."""
+    token = _recorder.set(None)
+    try:
+        yield
+    finally:
+        _recorder.reset(token)

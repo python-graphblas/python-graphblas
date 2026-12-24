@@ -316,12 +316,16 @@ def register_anonymous(dtype, name=None):
     check_status_carg(status, "Type", gb_obj[0])
 
     # For now, let's use "opaque" unsigned bytes for the c type.
-    if name is None:
-        name = _default_name(dtype)
-    rv = DataType(name, gb_obj, None, f"uint8_t[{dtype.itemsize}]", numba_type, dtype)
-    _registry[gb_obj] = rv
-    _registry[dtype] = rv
+    rv_name = _default_name(dtype) if name is None else name
+    rv = DataType(rv_name, gb_obj, None, f"uint8_t[{dtype.itemsize}]", numba_type, dtype)
     _set_udt_jit_c_definition(rv)
+    # Last, since other threads can use the type from here on. All threads must get the same
+    # object: GraphBLAS does not mix two types, even of the same dtype.
+    if _registry.setdefault(dtype, rv) is not rv:
+        # Another thread registered this dtype in the meantime
+        lib.GrB_Type_free(gb_obj)
+        return register_anonymous(dtype, name)
+    _registry[gb_obj] = rv
     return rv
 
 
