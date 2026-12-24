@@ -1273,6 +1273,7 @@ def test_from_string_does_not_look_for_similar_names(monkeypatch):
     calls = []
     monkeypatch.setattr("difflib.get_close_matches", lambda *args, **_: calls.append(args) or [])
     assert op.from_string("count") is agg.count
+    assert not hasattr(semiring, "__wrapped__")  # as inspect asks
     assert not calls
 
 
