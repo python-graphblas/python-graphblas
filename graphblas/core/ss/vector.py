@@ -8,7 +8,7 @@ import graphblas as gb
 from ... import binary, monoid
 from ...dtypes import _INDEX, INT64, UINT64, lookup_dtype
 from ...exceptions import InvalidValue, _error_code_lookup, check_status, check_status_carg
-from .. import NULL, ffi, lib
+from .. import NULL, ffi, lib, vector_build
 from ..base import call
 from ..operator import get_typed_op
 from ..utils import (
@@ -22,7 +22,6 @@ from ..utils import (
     values_to_numpy_buffer,
     wrapdoc,
 )
-from ..vector_build import as_column, may_build_wrongly
 from ._utils import _pack_securely, _resolve_serialized_dtype, _unclaim_taken, njit
 from .config import BaseConfig
 from .descriptor import get_descriptor
@@ -287,9 +286,9 @@ class ss:
 
         """
         indices = ints_to_numpy_buffer(indices, np.uint64, name="indices")
-        if may_build_wrongly(indices):
+        if vector_build.may_build_wrongly(indices):
             zeros = np.zeros(indices.size, np.uint64)
-            as_column(self._parent).ss.build_scalar(indices, zeros, value)
+            vector_build.as_column(self._parent).ss.build_scalar(indices, zeros, value)
             return
         scalar = _as_scalar(value, self._parent.dtype, is_cscalar=False)  # pragma: is_grbscalar
         call(
