@@ -185,7 +185,8 @@ from graphblas import Vector
 from graphblas.core.udt_deletes import jit_paused
 
 v = Vector.from_coo([0, 1], np.zeros((2, 3)), size=3)
-control = gb.ss.config["jit_c_control"] = sys.argv[1]
+gb.ss.config["jit_c_control"] = sys.argv[1]
+control = gb.ss.config["jit_c_control"]  # "run" if SuiteSparse was built without the JIT
 paused = threading.Event()
 
 def pause():
