@@ -2738,7 +2738,7 @@ def test_ss_lastk(v):
     for w, data in [(v, mixed_data), (iso_v, iso_data)]:
         for k in range(w.nvals + 1):
             x = w.ss.selectk("last", k)
-            expected = Vector.from_coo(data[0][-k:], data[1][-k:], size=w.size)
+            expected = Vector.from_coo(data[0][4 - k :], data[1][4 - k :], size=w.size)
             assert x.isequal(expected)
 
 
@@ -2772,6 +2772,22 @@ def test_ss_smallestk(v):
     w = v.ss.selectk("smallest", 3)
     expected = Vector.from_coo([1, 3, 6], [1, 1, 0], size=v.size)
     assert w.isequal(expected)
+
+
+@pytest.mark.skipif("not suitesparse")
+@pytest.mark.parametrize("how", ["random", "first", "last", "largest", "smallest"])
+def test_ss_selectk_any_k(v, how):
+    """``selectk`` accepts any k: none for 0, and every value for k >= nvals."""
+    for k in range(7):
+        w = v.ss.selectk(how, k)
+        assert w.nvals == min(k, 4)
+        assert w.isequal(v.dup(mask=w.S))
+        values = sorted(w.to_coo()[1].tolist())
+        if how == "largest":
+            assert values == [0, 1, 1, 2][4 - w.nvals :]
+        elif how == "smallest":
+            assert values == [0, 1, 1, 2][: w.nvals]
+    assert Vector(int, 3).ss.selectk(how, 2).nvals == 0
 
 
 @pytest.mark.skipif("not suitesparse")
