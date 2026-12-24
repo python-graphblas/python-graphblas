@@ -28,6 +28,7 @@ from numba.core.imputils import (
     lower_constant,
     lower_getattr,
 )
+from numba.cpython.listobj import sequence_bool
 from numba.extending import NativeValue, box, unbox
 from suitesparse_graphblas import lib as ss_lib
 
@@ -589,6 +590,15 @@ def _lower_scalar_get(context, builder, sig, args):
 @lower_builtin(gt.keep, types.Any)
 def _lower_keep(context, builder, sig, args):
     return context.get_dummy_value()
+
+
+@lower_builtin(bool, types.List)
+@lower_builtin(operator.truth, types.List)
+def _lower_truth_of_list(context, builder, sig, args):
+    if not gt.has_object(*sig.args):
+        return sequence_bool(context, builder, sig, args)  # what Numba does without us
+    size = context.get_function(len, types.intp(*sig.args))(builder, args)
+    return cgutils.is_not_null(builder, size)
 
 
 @lower_builtin(gt.update, types.Any, types.Any)

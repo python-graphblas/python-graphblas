@@ -19,7 +19,7 @@ from numba.core.errors import NumbaTypeError, UnsupportedError
 from numba.core.rewrites import Rewrite, register_rewrite
 from numba.core.targetconfig import Option
 from numba.core.typed_passes import InlineOverloads, NopythonTypeInference
-from numba.core.types import BoundFunction, IteratorType, Pair
+from numba.core.types import BoundFunction, IteratorType, List, Pair, SliceType
 from numba.core.unsafe import eh
 from numba.core.untyped_passes import InlineInlinables, IRProcessing
 
@@ -169,6 +169,15 @@ class _CheckVariables(AnalysisPass):
                     f"A Matrix or a Vector cannot be in this {type(ty).__name__} in compiled "
                     "functions. It can be in a tuple, or in a list that has nothing else"
                 )
+        for block in blocks:
+            for stmt in block.body:
+                if _can_crash_in_numba(stmt, state.typemap):
+                    raise UnsupportedError(
+                        "Numba can crash after `x.pop(i)`, `del x[i]`, `del x[i:j]` and "
+                        "`x[i:j] = y` for a list with a Matrix or a Vector. Use `x.pop()`, or a "
+                        "new list such as `x[1:]`",
+                        stmt.loc,
+                    )
         # A variable without a value is a null pointer, where Python raises UnboundLocalError
         for block in blocks:
             for stmt in block.find_insts(ir.Assign):
@@ -185,6 +194,26 @@ class _CheckVariables(AnalysisPass):
                         stmt.loc,
                     )
         return False
+
+
+def _can_crash_in_numba(stmt, typemap):
+    """Whether this removes items of a list with objects, other than its last item.
+
+    Numba (at least 0.65.1 to 0.68.1) moves the items after them, and leaves a second copy of the
+    last one behind the end of the list. ``append`` then releases it, which is once too often:
+    https://github.com/numba/numba/issues/4250
+    """
+    if isinstance(stmt, (ir.DelItem, ir.SetItem, ir.StaticSetItem)):
+        ty = typemap[stmt.target.name]
+        index = stmt.index_var if isinstance(stmt, ir.StaticSetItem) else stmt.index
+        is_risky = isinstance(stmt, ir.DelItem) or isinstance(typemap[index.name], SliceType)
+        return is_risky and isinstance(ty, List) and types.has_object(ty)
+    value = getattr(stmt, "value", None)
+    if not isinstance(value, ir.Expr) or value.op != "call":
+        return False
+    func = typemap[value.func.name]
+    is_pop = isinstance(func, BoundFunction) and func.typing_key == "list.pop"
+    return is_pop and bool(value.args or value.vararg) and types.has_object(func.this)
 
 
 def keep_updates(func_ir, block):

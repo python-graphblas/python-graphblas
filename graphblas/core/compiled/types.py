@@ -189,8 +189,16 @@ def is_ours():
 
 
 def check_njit():
-    if not is_ours():
-        raise NumbaTypeError(USE_OUR_NJIT)
+    if is_ours():
+        return
+    if any(getattr(flags, "uses_graphblas", False) for flags in ConfigStack()._stk._stack):
+        raise NumbaTypeError(
+            "This gives a Matrix or a Vector to a function that Numba compiles without the step "
+            "that keeps updates. Use `graphblas.compiled.njit` for your own functions, instead of "
+            "another decorator such as `register_jitable`. What Numba does with functions of its "
+            "own, such as `x.copy()` and `x.reverse()` for a list, is not supported"
+        )
+    raise NumbaTypeError(USE_OUR_NJIT)
 
 
 def has_object(ty):
@@ -572,6 +580,15 @@ class _Update(AbstractTemplate):
         if isinstance(value, Expression) and value.kind == out.kind:
             return signature(types.none, target, value)
         raise NumbaTypeError(f"Compiled functions cannot store {value} in a {out.kind}")
+
+
+@infer_global(operator.truth)
+class _Truth(AbstractTemplate):
+    """``while todo:`` for a list of objects. What Numba has for this is a function of its own."""
+
+    def generic(self, args, kws):
+        if len(args) == 1 and isinstance(args[0], types.List) and has_object(args[0]):
+            return signature(types.boolean, *args)
 
 
 @infer_global(operator.setitem)

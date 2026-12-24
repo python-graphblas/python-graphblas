@@ -659,6 +659,14 @@ def _containers(w):
     return len(vectors)
 
 
+def _queue(w):
+    todo, count = [w.dup(), w.dup()], 0
+    while todo:
+        w(binary.plus) << todo.pop()
+        count += 1
+    return count if not todo else -1
+
+
 def _comprehensions(w):
     numbers = [2 * i for i in range(3)]
     vectors = [binary.plus(w, i).new() for i in numbers if i > 0]
@@ -684,6 +692,7 @@ def _default_argument(w):
         _local_array,
         _object_mode,
         _containers,
+        _queue,
         _comprehensions,
         _default_argument,
     ],
@@ -691,6 +700,28 @@ def _default_argument(w):
 def test_updates_in_other_code(func):
     """Numba removes dead code from these parts of a function by themselves."""
     check(func, make_vector())
+
+
+def _delete_item(x):
+    del x[0]
+
+
+def _delete_slice(x):
+    del x[:1]
+
+
+def _assign_slice(x):
+    x[:1] = [x[1], x[0]]
+
+
+@pytest.mark.parametrize("func", [lambda x: x.pop(0), _delete_item, _delete_slice, _assign_slice])
+def test_removing_items_is_refused(func):
+    """If ``append`` follows one of these, Numba releases an item once too often, and can crash."""
+    v = make_vector()
+    with pytest.raises(numba.core.errors.UnsupportedError, match=r"Use `x\.pop\(\)`"):
+        njit(func)([v, v])
+    compiled = njit(func)
+    njit(lambda n: compiled([n, n, n]))(1)  # a list of numbers is fine
 
 
 # Numba removes the update from each of these if it compiles them without our step, since it removes
@@ -796,6 +827,16 @@ def test_code_of_others_from_python():
     ]:
         with pytest.raises((numba.core.errors.NumbaError, TypeError), match=REFUSED):
             func()
+
+
+@pytest.mark.parametrize("func", [lambda x: len(x.copy()), lambda x: x.reverse()])
+def test_functions_of_numba(func):
+    """Numba compiles these when they are used, so they cannot get an object either."""
+    v = make_vector()
+    with pytest.raises(numba.core.errors.NumbaError, match="with functions of its own"):
+        njit(func)([v, v])
+    compiled = njit(func)
+    njit(lambda n: compiled([n, n]))(1)  # a list of numbers is fine
 
 
 def test_code_without_types():

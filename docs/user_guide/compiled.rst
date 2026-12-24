@@ -110,7 +110,14 @@ What Compiled Functions Can Use
 User-defined types, aggregators, arithmetic such as ``u + v``, index lists, slices, arrays, subclasses
 and options such as ``nthreads=`` are not supported. They raise an error. So do ``try``, ``yield``,
 and a Matrix or a Vector in a container of Numba, such as ``numba.typed.List`` or a ``jitclass``.
-Tuples can have them, and so can lists that have nothing else.
+Tuples can have them, and so can lists that have nothing else, but not lists of tuples.
+
+Such a list can be used in ``for x in todo``, ``while todo`` and comprehensions, with an index or a
+slice, as in ``todo[1:]``, and with ``append``, ``insert``, ``extend``, ``pop()`` and ``clear``. It has
+no ``copy`` and ``reverse``. Also not supported are ``todo.pop(i)``, ``del todo[i]`` and assignment to a
+slice, since Numba can crash after them, and to return a Matrix or a Vector from a block, as in
+``with numba.objmode(x=...)``. These raise an error too. For a list of arrays, Numba has the same
+problem and there is no error.
 
 What Is Different
 -----------------
