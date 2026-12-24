@@ -206,6 +206,11 @@ The function can use numbers and numpy arrays from outside it, but not lists or 
 Dividing by zero gives numpy's answer (``inf``, ``nan``, or 0 for integers) instead of
 raising.
 
+Do not raise errors in the function. An error there, from ``raise`` or from arrays whose
+shapes do not match, does not stop the computation: Numba prints it after "Exception
+ignored in", and the result has an arbitrary value in that place. Return a value that marks
+bad input instead, such as ``np.nan``.
+
 If the function compiles for no built-in type, ``register_new`` raises
 ``UdfParseError``. An operator registered with ``is_udt=True`` raises it when it is first
 used on a type it does not compile for, with Numba's message.
