@@ -707,6 +707,28 @@ def test_update(X):
     assert T.nvals == 3
 
 
+@pytest.mark.parametrize("dtype", ["INT64", "FP32", "BOOL"])
+@pytest.mark.parametrize("op", ["plus", "minus", "first", "second", "lt", "lor", "truediv"])
+def test_accum(op, dtype):
+    """``T(op) << X`` is what it is for a Matrix, also if ``op`` returns another dtype."""
+    x, y = random_array((4, 6)), random_array((4, 6))
+    A, B = Matrix.from_dense(x, 0).dup(dtype), Matrix.from_dense(y, 0).dup("INT64")
+    op = getattr(binary, op)
+    for other in [B, B.dup(dtype)]:
+        T, U = Tensor.from_matrix(A), Tensor.from_matrix(other)
+        try:
+            expected = A.dup()
+            expected(op) << other
+        except KeyError:  # such as plus for BOOL
+            with pytest.raises(KeyError):
+                T(op) << U
+            expected = A
+        else:
+            T(op) << U
+        assert T.isequal(expected, check_dtype=True)
+        assert U.isequal(other)
+
+
 def test_an_update_leaves_views_unchanged(X):
     """Tensors that share a stored Matrix do not see each other's updates."""
     x = X.to_dense(fill_value=0)

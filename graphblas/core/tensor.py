@@ -189,6 +189,13 @@ class Tensor(BaseType):
             C = Matrix(self.dtype, tl.size(shape, layout.rows), tl.size(shape, layout.cols))
         else:
             C, _ = tl.move(self._M, shape, self._layout, *layout)
+            if mask is None and type(M) is Matrix and M.dtype == self.dtype:
+                # The old entries are copied in any case. One elementwise add does both, but its
+                # result has the dtype that the operator returns.
+                added = C.ewise_add(M, accum)
+                if added.dtype == self.dtype:
+                    self._M, self._layout = added.new(**opts), layout
+                    return
             C = C.dup() if C is self._M else C
         if mask is not None:
             mask = _mask_in_layout(mask, shape, layout)
