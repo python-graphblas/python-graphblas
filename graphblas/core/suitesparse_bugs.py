@@ -4,13 +4,16 @@
 and ``_delete_element`` calls ``prepare_to_remove`` just before the one that removes an element.
 Each bug has one function here, and a test in ``test_suitesparse_bugs.py`` that fails without it.
 Both backends need them, since both use SuiteSparse:GraphBLAS, but the vanilla backend does not
-have the semirings of ``_avoid_dot_product``. 9.3.1 has all of these bugs.
+have the semirings of ``_avoid_dot_product``. 9.3.1 has all of these bugs but the one of
+``_apply_mask_to_sparse``, which came with 9.4.
 
 =====================  =======================================================  ========
 Function               What goes wrong without it                               Fixed in
 =====================  =======================================================  ========
 _accum_in_two_steps    ``w(m.S, accum) << v`` crashes if v has every entry and  10.0.5
                        w and m are sparse
+_apply_mask_to_sparse  ``(A @ B).new(mask=M.S)`` loses entries if few of its    10.3.1
+                       rows have entries, and the JIT is on
 _clear_iso_output      ``w[:] = 0; w << u + v`` gives wrong values or crashes   10.6.0
 _without_full_mask     ``C(M.S, accum) << A`` crashes if M has every entry      10.6.0
 _is_empty_result       ``A.reduce_rowwise()`` has entries if A has 0 columns;   10.6.0
@@ -51,8 +54,9 @@ from ..select import valuene
 from . import ffi
 from .descriptor import lookup as descriptor_lookup
 from .expr import _ALL_INDICES
-from .ss import version_major, version_minor
+from .ss import version_bug, version_major, version_minor
 
+_HAS_WRONG_MASK_KERNEL = (9, 4) <= (version_major, version_minor, version_bug) < (10, 3, 1)
 _IS_BEFORE_10_1 = (version_major, version_minor) < (10, 1)
 _IS_BEFORE_10_4 = (version_major, version_minor) < (10, 4)
 _IS_BEFORE_10_6 = (version_major, version_minor) < (10, 6)
@@ -73,6 +77,17 @@ def avoid_bugs(output, expr, mask, accum, replace, opts):
         _check_types(output, expr)
         output._update(expr.construct_output(), mask, accum, replace, opts=opts)
         return None, None, None
+    if (
+        _HAS_WRONG_MASK_KERNEL
+        and mask is not None
+        and output.ndim == 2
+        and method != "__setitem__"  # an assign applies the mask in another way
+        and _may_mask_hypersparse(output, replace)
+    ):
+        mask = _turn_mask(output, mask)
+        if not _is_hypersparse(mask.parent):
+            _apply_mask_to_sparse(output, expr, mask, accum, replace, opts)
+            return None, None, None
     if _IS_BEFORE_10_6:
         if mask is not None and accum is not None:
             mask = _without_full_mask(output, expr, mask)
@@ -167,6 +182,47 @@ def _removes_one_element(expr):
         and all(count.value == 1 for count in expr.args[2::2])
         and expr.args[0]._is_empty
     )
+
+
+def _may_mask_hypersparse(output, replace):
+    """Whether GraphBLAS may apply a mask to a hypersparse output.
+
+    With ``replace``, it clears a sparse output, and makes it hypersparse.
+    """
+    if _get_option(output, ss_lib.GxB_SPARSITY_STATUS) in {ss_lib.GxB_BITMAP, ss_lib.GxB_FULL}:
+        return False  # nothing is unfinished in these formats, so there is no need to wait
+    return replace or _is_hypersparse(output)
+
+
+def _apply_mask_to_sparse(output, expr, mask, accum, replace, opts):
+    """Perform the update with an output that is stored as sparse, not as hypersparse.
+
+    A hypersparse Matrix has a list of the rows that have entries (or columns, if it is stored by
+    column). If the output and the result of ``expr`` are hypersparse, SuiteSparse:GraphBLAS makes
+    such a list for the masked result too. But a JIT kernel that counts the entries of each row
+    takes a row's position in the list for the row, and so uses another row of the mask. Entries
+    are then lost, or written past the end of an array. Only a hypersparse mask is safe.
+
+    With ``replace``, the output would become hypersparse again, so use another one then. We do not
+    know here whether the result of ``expr`` is hypersparse. Nor do we check whether the JIT is on,
+    since its control does not tell which kernels are loaded.
+
+    A sparse output needs memory for every row, but so does a mask that is not hypersparse.
+    """
+    result = output
+    if replace:
+        result = type(output)(output.dtype, *output.shape)
+        _set_option(result, ss_lib.GxB_FORMAT, _get_option(output, ss_lib.GxB_FORMAT))
+    sparsity = _get_option(result, ss_lib.GxB_SPARSITY_CONTROL)
+    _set_option(result, ss_lib.GxB_SPARSITY_CONTROL, ss_lib.GxB_SPARSE)
+    try:
+        if replace and accum is not None:
+            result._update(output, mask, None, False, opts={})
+        result._update(expr, mask, accum, False, opts=opts)
+    finally:
+        _set_option(result, ss_lib.GxB_SPARSITY_CONTROL, sparsity)
+    if replace:
+        output._update(result, None, None, False, opts={})
 
 
 def _clear_iso_output(output, expr, opts):
@@ -373,8 +429,7 @@ def _cast(x, dtype):
     parent = _get_matrix(x)
     copy = type(parent)(dtype, *parent.shape)
     if x.ndim == 2:
-        orientation = _get_option(parent, ss_lib.GxB_FORMAT)
-        ss_lib.GxB_Matrix_Option_set_INT32(copy.gb_obj[0], ss_lib.GxB_FORMAT, orientation)
+        _set_option(copy, ss_lib.GxB_FORMAT, _get_option(parent, ss_lib.GxB_FORMAT))
     copy[...] = parent
     return copy if parent is x else copy.T
 
@@ -404,7 +459,7 @@ def _turn_mask(output, mask):
     if _get_option(mask.parent, ss_lib.GxB_FORMAT) == orientation:
         return mask
     copy = mask.parent.dup()
-    ss_lib.GxB_Matrix_Option_set_INT32(copy.gb_obj[0], ss_lib.GxB_FORMAT, orientation)
+    _set_option(copy, ss_lib.GxB_FORMAT, orientation)
     return type(mask)(copy)
 
 
@@ -567,3 +622,7 @@ def _get_option(x, option):
     value = ffi.new("int32_t*")
     get(x.gb_obj[0], option, value)
     return value[0]
+
+
+def _set_option(matrix, option, value):
+    ss_lib.GxB_Matrix_Option_set_INT32(matrix.gb_obj[0], option, value)

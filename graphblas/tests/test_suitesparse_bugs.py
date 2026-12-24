@@ -904,3 +904,52 @@ def check_masked_products():
         assert_array_equal(result.to_dense(fill_value=0), expected)
         with pytest.raises(ValueError, match="bad_option"):
             plus_times(v @ sparse(many)).new(mask=bitmap[0, :].new().S, bad_option=1)
+
+
+@pytest.mark.skipif("not suitesparse")
+def test_masked_update_with_few_rows():
+    """With the JIT on, a masked update is right if few rows of the output and result have entries.
+
+    Without the workaround, SuiteSparse:GraphBLAS 9.4 to 10.3.0 loses entries, and it may crash.
+    """
+    control = gb.ss.config["jit_c_control"]
+    try:
+        if not gb.ss.fix_jit_config():
+            pytest.skip("requires a C compiler for the JIT")
+        check_masked_updates_with_few_rows()
+    finally:
+        gb.ss.config["jit_c_control"] = control
+
+
+def check_masked_updates_with_few_rows():
+    n = 100
+    rng = np.random.default_rng(0)
+    x = np.zeros((n, n), int)
+    x[[40, 90]] = rng.integers(1, 9, (2, n))
+    old = np.zeros((n, n), int)
+    old[[7, 40], [5, 6]] = 9
+    is_masked = rng.random((n, n)) < 0.1
+    A = Matrix.from_dense(x, missing_value=0)
+    A.ss.config["sparsity_control"] = "auto"
+    eye = Matrix.from_coo(range(n), range(n), 1)
+    output = Matrix.from_dense(old, missing_value=0)
+    output.ss.config["sparsity_control"] = "auto"
+    M = Matrix.from_dense(is_masked, missing_value=False)
+    M.ss.config["sparsity_control"] = "sparse"
+    M_by_col = M.dup()
+    M_by_col.ss.config["format"] = "by_col"
+    assert A.ss.format == output.ss.format == "hypercsr"
+    for expr in [A.apply(unary.identity), A.ewise_add(output, binary.first), A.mxm(eye)]:
+        expected = expr.new().to_dense(fill_value=0)
+        for mask, selected in [(M.S, is_masked), (M_by_col.S, is_masked), (~M.S, ~is_masked)]:
+            result = expr.new(mask=mask)
+            assert_array_equal(result.to_dense(fill_value=0), np.where(selected, expected, 0))
+            for accum, replace in itertools.product([None, binary.plus], [False, True]):
+                result = output.dup()
+                result(mask, accum=accum, replace=replace) << expr
+                updated = expected if accum is None else old + expected
+                assert_array_equal(
+                    result.to_dense(fill_value=0),
+                    np.where(selected, updated, 0 if replace else old),
+                )
+                assert result.ss.config["sparsity_control"] == {"auto"}
