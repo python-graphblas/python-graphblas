@@ -1,12 +1,13 @@
 """Workarounds for bugs in SuiteSparse:GraphBLAS.
 
 ``BaseType._update`` calls ``avoid_bugs`` just before the GraphBLAS call that updates an object,
-and ``_delete_element`` calls ``prepare_to_remove`` just before the one that removes an element.
+and ``lacks_c_definition`` to ask whether to make that call without the JIT.
+``_delete_element`` calls ``prepare_to_remove`` just before the one that removes an element.
 ``_assign_literal``, a shortcut that skips ``avoid_bugs``, calls ``mask_without_floats``.
 Each bug has one function here, and a test in ``test_suitesparse_bugs.py`` that fails without it.
 Both backends need them, since both use SuiteSparse:GraphBLAS, but the vanilla backend does not
-have the semirings of ``_avoid_dot_product``. 9.3.1 has all of these bugs but the one of
-``_apply_mask_to_sparse``, which came with 9.4.
+have the semirings of ``_avoid_dot_product`` or operators with a C definition. 9.3.1 has all of
+these bugs but those of ``_apply_mask_to_sparse`` and ``lacks_c_definition``, which came with 9.4.
 
 =====================  =======================================================  ========
 Function               What goes wrong without it                               Fixed in
@@ -52,6 +53,9 @@ _avoid_empty_rows      ``A[1, :] << v; A.reduce_rowwise()`` is wrong or         
                        crashes if v is empty, and A is empty after row 0
 prepare_to_remove      ``w[1] = 1; del w[1]`` crashes if w[1] was the only     not yet
                        element missing from w
+lacks_c_definition     ``w(accum) << v`` raises JitError and w is lost, if all  not yet
+                       entries of w are equal and accum has a C definition;
+                       ``A.kronecker(A, op)`` raises for such an A and op
 =====================  =======================================================  ========
 
 A workaround is skipped in versions that have the fix. Once we support only those, remove it and
@@ -74,6 +78,7 @@ from .ss import version_bug, version_major, version_minor
 from .udt_deletes import HAS_BUG, jit_paused
 
 _HAS_WRONG_MASK_KERNEL = (9, 4) <= (version_major, version_minor, version_bug) < (10, 3, 1)
+_IS_BEFORE_9_4 = (version_major, version_minor) < (9, 4)
 _IS_BEFORE_10_1 = (version_major, version_minor) < (10, 1)
 _IS_BEFORE_10_4 = (version_major, version_minor) < (10, 4)
 _IS_BEFORE_10_6 = (version_major, version_minor) < (10, 6)
@@ -341,6 +346,30 @@ def _is_iso(x):
     is_iso = ffi.new("bool*")
     get_iso(is_iso, _get_matrix(x).gb_obj[0])  # if this fails, so will the call, which reports it
     return is_iso[0]
+
+
+def lacks_c_definition(output, accum, expr=None):
+    """Whether a JIT kernel for ``output(accum) << expr`` would lack a C definition it needs.
+
+    If all entries of the output are equal before and after the update, or if those of a Kronecker
+    product are, SuiteSparse:GraphBLAS stores only one value (the object is iso). The kernel then
+    does not use the operator, so GraphBLAS leaves out its definition. But a function that checks
+    the kernel still needs the definition. So the kernel does not compile, the call raises JitError,
+    and the JIT compiles nothing from then on. An accumulate also leaves the output invalid.
+
+    Only operators with a C definition have this bug: those on UDTs, and those that were registered
+    with ``binary.ss.register_new``. We do not know here whether the output will stay iso.
+    """
+    if _IS_BEFORE_9_4:
+        return False
+    if accum is not None and accum.jit_c_name is not None and output.ndim > 0 and _is_iso(output):
+        return True
+    return (
+        expr is not None
+        and expr.method_name == "kronecker"
+        and expr.op.jit_c_name is not None
+        and all(map(_is_iso, expr.args))
+    )
 
 
 def _check_types(output, expr):

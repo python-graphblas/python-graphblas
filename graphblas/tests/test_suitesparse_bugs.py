@@ -32,9 +32,10 @@ from graphblas.core.operator.indexbinary import _has_idxbinop
 from graphblas.core.utils import libget
 from graphblas.exceptions import DimensionMismatch, DomainMismatch, EmptyObject
 
-from .conftest import op_items, skip_on_emscripten
+from .conftest import op_items, skip_on_emscripten, skip_without_jit
 
 suitesparse = backend == "suitesparse"
+needs_udfs = pytest.mark.skipif(not supports_udfs, reason="requires Numba")
 
 
 @pytest.mark.parametrize("dtype", ["FP32", "FP64", "FC32", "FC64"])
@@ -1454,6 +1455,57 @@ def check_masked_updates_with_few_rows():
                     np.where(selected, updated, 0 if replace else old),
                 )
                 assert result.ss.config["sparsity_control"] == {"auto"}
+
+
+@pytest.mark.skipif("not suitesparse")
+@pytest.mark.parametrize("dtype", ["FP64", pytest.param("udt", marks=needs_udfs)])
+def test_operator_with_c_definition_and_equal_entries(dtype):
+    """With the JIT on, an accumulate or a Kronecker product may give entries that are all equal.
+
+    Without the workaround, such a call raises JitError, and the JIT compiles nothing after it. An
+    accumulate also leaves its output invalid.
+    """
+    if gb.ss.config["jit_use_cmake"]:
+        pytest.skip("compiling a kernel with cmake takes about 10 seconds")
+    if not gb.ss.fix_jit_config():
+        skip_without_jit("the JIT cannot compile here")
+    if dtype == "udt":
+        dtype = dtypes.register_anonymous([("x", np.int64), ("y", np.float64)])
+        op, value = binary.max, (5, 2.0)
+    else:
+        name = "max_for_equal_entries"
+        op = binary.ss.register_new(
+            name,
+            f"void {name} (double *z, const double *x, const double *y) "
+            "{ (*z) = (*x) > (*y) ? (*x) : (*y) ; }",
+            *(["FP64"] * 3),
+        )
+        value = 5.0
+    everywhere = Vector.from_scalar(value, 20, dtype)
+    for sparsity in ["bitmap", "sparse"]:
+        v = Vector(dtype, 20)
+        v.ss.config["sparsity_control"] = sparsity
+        v[[1, 3]] = value
+        no_entries = v.dup()
+        del no_entries[1]
+        del no_entries[3]
+        for w in [v.dup(), no_entries]:
+            w(op) << v.apply(unary.identity)  # not an assign
+            assert w.isequal(v, check_dtype=True)
+            w(op) << v
+            w(op)[[1, 3]] << value
+            assert w.isequal(v)
+            w(op) << value
+            assert w.isequal(everywhere)
+        A = Matrix(dtype, 2, 2)
+        A.ss.config["sparsity_control"] = sparsity
+        A[[0, 1], [0, 1]] = value
+        del A[0, 1]
+        expected = Matrix.from_scalar(value, 4, 4, dtype).select("tril").new()
+        del expected[2, 1]
+        assert A.kronecker(A, op).new().isequal(expected, check_dtype=True)
+        assert A.T.kronecker(A.T, op).new().isequal(expected.T.new())
+    assert gb.ss.config["jit_c_control"] == "on"
 
 
 @pytest.mark.skipif("not suitesparse")

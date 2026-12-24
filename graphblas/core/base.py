@@ -23,7 +23,12 @@ from .mask import (
     _check_mask,
 )
 from .operator import UNKNOWN_OPCLASS, binary_from_string, find_opclass, get_typed_op
-from .suitesparse_bugs import avoid_bugs, mask_without_floats, prepare_to_remove
+from .suitesparse_bugs import (
+    avoid_bugs,
+    lacks_c_definition,
+    mask_without_floats,
+    prepare_to_remove,
+)
 from .udt import _fused_store_expr, _scalar_accum_operand, _store_cast_op
 from .udt_deletes import HAS_BUG, DeletedEntries, jit_paused
 from .utils import _name_bad_index, _Pointer, libget, output_type
@@ -301,7 +306,17 @@ def _assign_literal(output, value, mask, accum, replace, opts):
     kind = "Vector" if output.ndim == 1 else "Matrix"
     if accum is not None and accum._owns_gb_obj:
         _keep_accum(output, accum)
-    call(f"GrB_{kind}_assign_{_LITERAL_DTYPE_NAMES[type(value)]}", args)
+    is_safe = accum is None or not lacks_c_definition(output, accum)
+    make_call = call if is_safe else _call_without_jit
+    make_call(f"GrB_{kind}_assign_{_LITERAL_DTYPE_NAMES[type(value)]}", args)
+
+
+def _call_without_jit(cfunc_name, args):
+    """``call`` while the JIT is paused; see ``lacks_c_definition``."""
+    if get_ident() != _sole[0]:
+        _finish_pending(())  # as in ``_call_deleting``
+    with jit_paused():
+        call(cfunc_name, args)
 
 
 def _call_deleting(cfunc_name, args):
@@ -884,16 +899,22 @@ class BaseType:
         # A GrB_Scalar never has entries that wait for an accumulator
         if accum is not None and accum._owns_gb_obj and not self._is_scalar:
             _keep_accum(self, accum)
+        make_call = call
+        if self.dtype._is_udt and (
+            mask is not None
+            or expr.method_name == "__setitem__"
+            or cfunc_name in {"GrB_mxm", "GrB_mxv", "GrB_vxm"}
+        ):
+            make_call = call_deleting  # this pauses the JIT too, unless it is ``call``
+        if (
+            (accum is not None or expr.method_name == "kronecker")
+            and make_call is call
+            and lacks_c_definition(self, accum, expr)
+        ):
+            make_call = _call_without_jit
         # Make the GraphBLAS call
         try:
-            if self.dtype._is_udt and (
-                mask is not None
-                or expr.method_name == "__setitem__"
-                or cfunc_name in {"GrB_mxm", "GrB_mxv", "GrB_vxm"}
-            ):
-                call_deleting(cfunc_name, args)
-            else:
-                call(cfunc_name, args)
+            make_call(cfunc_name, args)
         except (DomainMismatch, NotImplementedException) as exc:
             if cfunc_name != "GrB_Matrix_reduce_BinaryOp" or str(exc):
                 raise
