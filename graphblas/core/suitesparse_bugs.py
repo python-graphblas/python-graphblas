@@ -14,7 +14,8 @@ _accum_in_two_steps    ``w(m.S, accum) << v`` crashes if v has every entry and  
                        w and m are sparse
 _apply_mask_to_sparse  ``(A @ B).new(mask=M.S)`` loses entries if few of its    10.3.1
                        rows have entries, and the JIT is on
-_clear_iso_output      ``w[:] = 0; w << u + v`` gives wrong values or crashes   10.6.0
+_clear_iso_output      ``w[:] = 0; w << u + v`` gives wrong values or crashes;  10.6.0
+                       the same for ``w(~m.V)`` if all values of m are false
 _without_full_mask     ``C(M.S, accum) << A`` crashes if M has every entry      10.6.0
 _is_empty_result       ``A.reduce_rowwise()`` has entries if A has 0 columns;   10.6.0
                        the same for ``A @ B``
@@ -77,6 +78,8 @@ def avoid_bugs(output, expr, mask, accum, replace, opts):
         _check_types(output, expr)
         output._update(expr.construct_output(), mask, accum, replace, opts=opts)
         return None, None, None
+    if _IS_BEFORE_10_6 and mask is not None and _ignores_mask(mask):
+        mask, replace = None, False  # as GraphBLAS does
     if (
         _HAS_WRONG_MASK_KERNEL
         and mask is not None
@@ -238,13 +241,9 @@ def _clear_iso_output(output, expr, opts):
     GraphBLAS does not do this for an iso input. The output keeps its values too if the call will
     raise: for a wrong shape or type, an empty default of an eWiseUnion, or an invalid option.
     """
-    # The vanilla backend needs this too, but its ``lib`` leaves out GxB functions
-    get_iso = ss_lib.GxB_Vector_iso if output.ndim == 1 else ss_lib.GxB_Matrix_iso
-    is_iso = ffi.new("bool*")
     handle = output.gb_obj[0]
-    get_iso(is_iso, handle)  # if this fails, so will the call, which reports it
     if (
-        is_iso[0]
+        _is_iso(output)
         and output.shape == expr.shape
         and all(x._carg != handle and not (x.ndim == 0 and x._is_empty) for x in expr.args)
     ):
@@ -252,6 +251,31 @@ def _clear_iso_output(output, expr, opts):
             descriptor_lookup(**opts)  # raises for an invalid option
         _check_types(output, expr)
         output.clear()
+
+
+def _ignores_mask(mask):
+    """Whether SuiteSparse:GraphBLAS takes ``mask`` for no mask.
+
+    It does so for ``~m.V`` if ``m`` is iso and its value is false, since such a mask selects every
+    element. The update then has the same bugs as one without a mask. GraphBLAS does not even check
+    the shape of the mask, but it raises for a UDT.
+    """
+    parent = mask.parent
+    if not (mask.complement and mask.value) or parent.dtype._is_udt or not _is_iso(parent):
+        return False
+    reduce = ss_lib.GrB_Vector_reduce_BOOL if parent.ndim == 1 else ss_lib.GrB_Matrix_reduce_BOOL
+    has_true = ffi.new("bool*", True)  # it stays true if this fails, and so will the call
+    reduce(has_true, ffi.NULL, ss_lib.GrB_LOR_MONOID_BOOL, parent.gb_obj[0], ffi.NULL)
+    return not has_true[0]
+
+
+def _is_iso(x):
+    """Whether ``x`` stores one value for all its entries. It may do so if it has none."""
+    # The vanilla backend needs this too, but its ``lib`` leaves out GxB functions
+    get_iso = ss_lib.GxB_Vector_iso if x.ndim == 1 else ss_lib.GxB_Matrix_iso
+    is_iso = ffi.new("bool*")
+    get_iso(is_iso, _get_matrix(x).gb_obj[0])  # if this fails, so will the call, which reports it
+    return is_iso[0]
 
 
 def _check_types(output, expr):

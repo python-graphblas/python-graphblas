@@ -75,6 +75,45 @@ def test_ewise_into_iso_output():
     assert_array_equal(C.to_dense(), [[6, 5], [4, 3]])
 
 
+@pytest.mark.parametrize("dtype", [bool, int, float])
+@pytest.mark.parametrize("replace", [False, True])
+def test_value_mask_that_selects_every_element(dtype, replace):
+    """If all values of ``m`` are false, ``~m.V`` is no mask, and has the bugs of no mask."""
+    x = np.array([1.0, 2, 3, 4])
+    y = np.array([20, 22, 24, 26])
+    for cls, shape in [(Vector, (4,)), (Matrix, (2, 2))]:
+        a = cls.from_dense(x.reshape(shape))
+        b = cls.from_dense(y.reshape(shape).astype(float))
+        no_entries = cls(dtype, *shape)
+        no_entries[...] = 1
+        no_entries.clear()
+        few_entries = cls(dtype, *shape)
+        few_entries[0 if cls is Vector else (0, 0)] = 0
+        for mask in [cls.from_scalar(0, *shape, dtype=dtype), few_entries, no_entries, None]:
+            for expr in [
+                a.ewise_add(b, binary.minus),
+                a.ewise_mult(b, binary.minus),
+                a.ewise_union(b, binary.minus, 0, 0),
+            ]:
+                c = cls.from_scalar(0.0, *shape)
+                m = c if mask is None else mask
+                c(~m.V, replace=replace) << expr
+                assert_array_equal(c.to_dense(), (x - y).reshape(shape))
+        # A UDT cannot be a value mask
+        c = cls.from_scalar(7.0, *shape)
+        m = cls.from_scalar([0, 0], *shape, dtype="INT64[2]")
+        with pytest.raises(DomainMismatch):
+            c(~m.V, replace=replace) << a.ewise_add(b)
+        assert c.isequal(cls.from_scalar(7.0, *shape))
+    # Accumulate a product of mixed types
+    A = Matrix.from_dense(x.reshape(2, 2))
+    v = Vector.from_dense(y[:2])
+    w = Vector.from_dense(x[:2])
+    m = Vector.from_scalar(0, 2, dtype=dtype)
+    w(~m.V, binary.plus, replace=replace) << semiring.plus_times(A @ v)
+    assert_array_equal(w.to_dense(), [65, 150])
+
+
 @pytest.mark.parametrize("kind", ["S", "V"])
 @pytest.mark.parametrize("dtype", [bool, int, float])
 @pytest.mark.parametrize("all_true", [True, False])
