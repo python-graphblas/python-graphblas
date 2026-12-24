@@ -24,6 +24,7 @@ from graphblas.exceptions import (
     InvalidValue,
     NotImplementedException,
     NullPointer,
+    OutOfMemory,
     OutputNotEmpty,
 )
 
@@ -32,6 +33,7 @@ from .conftest import autocompute, compute, op_items, pypy, shouldhave
 from graphblas import Matrix, Scalar, Vector  # isort:skip (for dask-graphblas)
 
 suitesparse = backend == "suitesparse"
+uses_suitesparse = suitesparse or backend == "suitesparse-vanilla"
 
 
 @pytest.fixture
@@ -781,6 +783,19 @@ def test_assign_wrong_dims(A):
     B = Matrix.from_coo([0, 0, 1], [0, 1, 0], [9, 8, 7])
     with pytest.raises(DimensionMismatch):
         A[[0, 2, 4], [0, 5]] = B
+
+
+def test_assign_row_or_column_wrong_size(A):
+    expected = A.dup()
+    for size in [2, 4]:  # The regions below have three elements
+        v = Vector.from_scalar(1, size)
+        for region in [(0, [1, 3, 5]), ([1, 3, 5], 0), (0, slice(4, None)), (slice(4, None), 0)]:
+            for args in [(), (binary.plus,)]:
+                with pytest.raises(DimensionMismatch):
+                    A[region](*args) << v
+                with pytest.raises(DimensionMismatch):
+                    A(*args)[region] << v
+    assert A.isequal(expected)
 
 
 def test_assign_row(A, v):
@@ -2355,9 +2370,12 @@ def test_reduce_row_udf(A):
         return x + y
 
     binop = gb.core.operator.BinaryOp.register_anonymous(plus)
-    with pytest.raises(NotImplementedException):
-        # Although allowed by the spec, SuiteSparse doesn't like user-defined binarops here
-        A.reduce_rowwise(binop).new()
+    if uses_suitesparse:
+        with pytest.raises(NotImplementedException):
+            # Although allowed by the spec, SuiteSparse doesn't like user-defined binarops here
+            A.reduce_rowwise(binop).new()
+    else:
+        assert A.reduce_rowwise(binop).new().isequal(result)
     # If the user creates a monoid from the binop, then we can use the monoid instead
     monoid = gb.core.operator.Monoid.register_anonymous(binop, 0)
     w = A.reduce_rowwise(binop).new()
@@ -2366,6 +2384,7 @@ def test_reduce_row_udf(A):
     assert w2.isequal(result)
 
 
+@pytest.mark.skipif("not uses_suitesparse", reason="The C API allows any associative BinaryOp")
 def test_reduce_rowwise_columnwise_binaryop_without_monoid(A):
     """A rowwise or columnwise reduce with a BinaryOp that is not a Monoid says what to use."""
     for reduce in [A.reduce_rowwise, A.reduce_columnwise, A.T.reduce_rowwise]:
@@ -5039,7 +5058,8 @@ def test_to_csr_from_csc(A):
 
     with pytest.raises(ValueError, match="nrows must"):
         assert Matrix.from_csr(*A.to_csr(), nrows=8)
-    with pytest.raises(InvalidObject):
+    # The C API asks for GrB_INDEX_OUT_OF_BOUNDS, and SuiteSparse returns GrB_INVALID_OBJECT
+    with pytest.raises(InvalidObject if uses_suitesparse else IndexOutOfBound):
         assert Matrix.from_csr(*A.to_csr(), ncols=6)
     with pytest.raises(ValueError, match="ncols must"):
         assert Matrix.from_csc(*A.to_csc(), ncols=8)
@@ -5938,8 +5958,6 @@ def test_ss_import_column_order_copies_once():
             assert values.flags.writeable
 
 
-# Without SuiteSparse, building a UDT uses dup_op=binary.any, which needs Numba.
-@pytest.mark.skipif("not suitesparse and not supports_udfs")
 def test_subarray_dtype_values_in_another_array_dtype():
     # The values convert number by number. (numpy's astype would make an element of each.)
     dense = np.arange(2 * 3 * 4, dtype=np.int64).reshape(2, 3, 4)
@@ -5963,7 +5981,13 @@ def test_subarray_dtype_values_in_another_array_dtype():
             np.testing.assert_array_equal(getattr(M, f"to_{method}")(dtype="FP64[4]")[-1], values)
 
 
-# Without SuiteSparse, building a UDT uses dup_op=binary.any, which needs Numba.
+def test_duplicate_indices_of_udt_values():
+    values = np.array([(1, 2), (3, 4), (5, 6)], [("x", np.int32), ("y", np.int8)])
+    with pytest.raises(ValueError, match="Duplicate indices found"):
+        Matrix.from_coo([0, 1, 1], [2, 0, 0], values)
+
+
+# Without SuiteSparse, from_coo of a single UDT value uses binary.any, which needs Numba.
 @pytest.mark.skipif("not suitesparse and not supports_udfs")
 def test_subarray_dtype_values_shape():
     # Each of these has one entry per index but not two numbers per entry. Regression:
@@ -6627,3 +6651,13 @@ def test_ss_sort_strict_orderings():
     b = Matrix.from_coo([0, 0, 0], [0, 1, 2], [True, False, True], nrows=1, ncols=3)
     assert b.ss.sort(binary.islt)[0].isequal(b.ss.sort(binary.lt)[0])
     assert b.ss.sort(binary.isgt)[0].isequal(b.ss.sort(binary.gt)[0])
+
+
+@pytest.mark.skipif("uses_suitesparse", reason="SuiteSparse does not hold every product at once")
+def test_product_too_large_for_the_reference():
+    # 25 million products, although A has only 5,000 entries
+    A = Matrix.from_coo(np.arange(5000), np.zeros(5000, int), 1, ncols=1)
+    with pytest.raises(OutOfMemory, match="too many elements to multiply"):
+        semiring.plus_times(A @ A.T).new()
+    with pytest.raises(OutOfMemory, match="too many elements to multiply"):
+        A.kronecker(A, binary.times).new()

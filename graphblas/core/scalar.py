@@ -72,7 +72,7 @@ def _s_union_s(updater, left, right, left_default, right_default, op):
     new_right = right.dup(op.type2, clear=True)
     new_right(**opts) << binary.second(left, right_default)
     new_right(**opts) << binary.first(right | new_right)
-    updater << op(new_left & new_right)
+    updater << new_left.ewise_mult(new_right, op)
 
 
 class Scalar(BaseType):

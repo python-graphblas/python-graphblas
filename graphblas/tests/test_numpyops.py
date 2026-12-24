@@ -20,6 +20,7 @@ from .conftest import compute, shouldhave
 
 is_win = sys.platform.startswith("win")
 suitesparse = backend == "suitesparse"
+uses_suitesparse = suitesparse or backend == "suitesparse-vanilla"
 
 
 def test_numpyops_dir():
@@ -405,13 +406,14 @@ def test_npmonoid():
             if binary_name in reduction_blocklist.get(gb_left.dtype.name, ()):
                 continue
 
-            gb_result = gb_left.reduce(op).new()
-            np_result = getattr(np, binary_name).reduce(np_left)
-            assert gb_result.value == np_result
-
-            gb_result = gb_right.reduce(op).new()
-            np_result = getattr(np, binary_name).reduce(np_right)
-            assert gb_result.value == np_result
+            for gb_values, np_values in [(gb_left, np_left), (gb_right, np_right)]:
+                gb_result = gb_values.reduce(op).new()
+                np_result = getattr(np, binary_name).reduce(np_values)
+                if uses_suitesparse:
+                    assert gb_result.value == np_result
+                else:
+                    # It may combine the values in another order, which rounds floats differently
+                    assert gb_result.isclose(np_result)
 
 
 @pytest.mark.slow

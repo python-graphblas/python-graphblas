@@ -262,8 +262,10 @@ def _warn_if_no_memory_handler():
     ``can_unclaim_buffer``) exports arrays with no handler, so it would fail
     every export.
     """
-    from suitesparse_graphblas import utils
-
+    try:
+        from suitesparse_graphblas import utils
+    except ImportError:  # pragma: no cover (import)
+        utils = None  # a backend that does not need it
     if _set_numpy_warn_if_no_mem_policy is None or not hasattr(utils, "can_unclaim_buffer"):
         yield
         return

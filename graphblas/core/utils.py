@@ -2,15 +2,17 @@ from operator import index
 
 import numpy as np
 
+from .. import backend
 from ..dtypes import _INDEX, lookup_dtype
 from . import ffi, lib
 from .dtypes import _nats_in_leaf_units, _view_if_same_layout
 
-try:
-    from suitesparse_graphblas.utils import can_unclaim_buffer, empty
-except ImportError:  # pragma: no cover (import)
-    # MAINT 2026-10-18: suitesparse-graphblas < 10.5.1.1 has neither
-    can_unclaim_buffer = empty = None
+can_unclaim_buffer = empty = None
+if backend in {"suitesparse", "suitesparse-vanilla"}:
+    try:
+        from suitesparse_graphblas.utils import can_unclaim_buffer, empty
+    except ImportError:  # pragma: no cover (import)
+        pass  # MAINT 2026-10-18: suitesparse-graphblas < 10.5.1.1 has neither
 
 
 def libget(name):

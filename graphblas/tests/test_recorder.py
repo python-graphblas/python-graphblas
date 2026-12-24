@@ -235,6 +235,9 @@ def test_record_repr_html():
     "GraphBLAS truncates the size of a 4 GiB or larger request to 32 bits and crashes, "
     "instead of raising OutOfMemory"
 )
+@pytest.mark.skipif(
+    not gb.backend.startswith("suitesparse"), reason="Needs iso values for a full Vector this large"
+)
 def test_record_failed_call():
     BIG = gb.Vector(int, size=2**55)
     small = gb.Vector(int, size=2**55)

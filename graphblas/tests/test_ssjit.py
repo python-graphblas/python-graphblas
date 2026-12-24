@@ -28,7 +28,6 @@ from graphblas import (
 )
 from graphblas.core import _supports_udfs as supports_udfs
 from graphblas.core.operator.indexbinary import _has_idxbinop
-from graphblas.core.ss.jit_config import _enable_jit_for_udt
 from graphblas.core.udt_deletes import HAS_BUG, jit_paused
 from graphblas.exceptions import EmptyObject
 
@@ -43,6 +42,8 @@ except ImportError:
 
 if backend != "suitesparse":
     pytest.skip("not suitesparse backend", allow_module_level=True)
+
+from graphblas.core.ss.jit_config import _enable_jit_for_udt  # isort:skip
 
 
 def _jit_works_here():

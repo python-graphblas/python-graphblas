@@ -33,9 +33,8 @@ def indexunaryanon(x, row, col, thunk):
 
 @pytest.fixture
 def extra():
-    if gb.backend == "suitesparse-vanilla":
-        return "-vanilla"
-    return ""
+    # Other backends read the pickles of the vanilla backend: it stores the indices and values
+    return "" if suitesparse else "-vanilla"
 
 
 @pytest.mark.skipif("not supports_udfs")

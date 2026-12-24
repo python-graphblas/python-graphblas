@@ -3,7 +3,7 @@
 ``BaseType._update`` calls ``avoid_bugs`` just before the GraphBLAS call that updates an object,
 and ``_delete_element`` calls ``prepare_to_remove`` just before the one that removes an element.
 Each bug has one function here, and a test in ``test_suitesparse_bugs.py`` that fails without it.
-Both backends need them, since both use SuiteSparse:GraphBLAS, but the vanilla backend does not
+The backends "suitesparse" and "suitesparse-vanilla" need them, but the vanilla backend does not
 have the semirings of ``_avoid_dot_product``. 9.3.1 has all of these bugs.
 
 =====================  =======================================================  ========
@@ -44,18 +44,21 @@ its line above. The test can stay.
 
 import math
 
-from suitesparse_graphblas import lib as ss_lib
-
 from .. import backend
 from ..select import valuene
 from . import ffi
 from .descriptor import lookup as descriptor_lookup
 from .expr import _ALL_INDICES
-from .ss import version_major, version_minor
 
-_IS_BEFORE_10_1 = (version_major, version_minor) < (10, 1)
-_IS_BEFORE_10_4 = (version_major, version_minor) < (10, 4)
-_IS_BEFORE_10_6 = (version_major, version_minor) < (10, 6)
+_USES_SUITESPARSE = backend in {"suitesparse", "suitesparse-vanilla"}
+if _USES_SUITESPARSE:
+    from suitesparse_graphblas import lib as ss_lib
+
+    from .ss import version_major, version_minor
+
+    _IS_BEFORE_10_1 = (version_major, version_minor) < (10, 1)
+    _IS_BEFORE_10_4 = (version_major, version_minor) < (10, 4)
+    _IS_BEFORE_10_6 = (version_major, version_minor) < (10, 6)
 _REDUCTIONS = {"reduce_columnwise", "reduce_rowwise"}
 _SUMS = {"inner", "mxm", "mxv", "vxm"} | _REDUCTIONS
 _EWISE = {"ewise_add", "ewise_mult", "ewise_union"}
@@ -68,6 +71,8 @@ def avoid_bugs(output, expr, mask, accum, replace, opts):
     as ``expr.args``. ``args`` is None if the update is already done.
     """
     args = expr.args
+    if not _USES_SUITESPARSE:
+        return args, mask, opts
     method = expr.method_name
     if _is_empty_result(method, args):
         _check_types(output, expr)
@@ -127,6 +132,8 @@ def prepare_to_remove(x, *indices):
     element by then, SuiteSparse:GraphBLAS drops the indices, and the second look reads through a
     null pointer. isStoredElement looks, stores, and looks again in the same way, but correctly.
     """
+    if not _USES_SUITESPARSE:
+        return
     # If a call here fails, so will the removal, which reports it
     handle = x.gb_obj[0]
     if _IS_BEFORE_10_4:

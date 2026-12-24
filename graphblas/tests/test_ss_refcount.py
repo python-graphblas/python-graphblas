@@ -13,11 +13,12 @@ import numpy as np
 import pytest
 
 from graphblas import Matrix, Vector, backend, semiring
-from graphblas.core.ss.matrix import ss as matrix_ss_class
-from graphblas.core.ss.vector import ss as vector_ss_class
 
 if backend != "suitesparse":
     pytest.skip("A.ss only available with suitesparse backend", allow_module_level=True)
+
+from graphblas.core.ss.matrix import ss as matrix_ss_class  # isort:skip
+from graphblas.core.ss.vector import ss as vector_ss_class  # isort:skip
 
 
 def _dies_by_reference_count(factory):

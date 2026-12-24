@@ -15,7 +15,6 @@ from numpy.testing import assert_array_equal
 import graphblas as gb
 from graphblas import Matrix, Vector, backend
 from graphblas.core import _supports_udfs as supports_udfs
-from graphblas.core.ss import matrix as ss_matrix
 from graphblas.core.utils import _distinct_buffers, values_to_numpy_buffer
 from graphblas.exceptions import DomainMismatch, InvalidValue
 
@@ -23,6 +22,8 @@ from .conftest import skip_on_emscripten
 
 if backend != "suitesparse":
     pytest.skip("gb.ss and A.ss only available with suitesparse backend", allow_module_level=True)
+
+from graphblas.core.ss import matrix as ss_matrix  # isort:skip
 
 try:
     from suitesparse_graphblas.utils import can_unclaim_buffer, empty
