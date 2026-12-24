@@ -212,13 +212,13 @@ class TypedBuiltinBinaryOp(TypedOpBase):
     @property
     def commutes_to(self):
         commutes_to = self.parent.commutes_to
-        if commutes_to is not None and (self.type in commutes_to._typed_ops or self.type._is_udt):
+        if commutes_to is not None and (self.type in commutes_to.types or self.type._is_udt):
             return commutes_to[self.type]
 
     @property
     def _semiring_commutes_to(self):
         commutes_to = self.parent._semiring_commutes_to
-        if commutes_to is not None and (self.type in commutes_to._typed_ops or self.type._is_udt):
+        if commutes_to is not None and (self.type in commutes_to.types or self.type._is_udt):
             return commutes_to[self.type]
 
     @property
@@ -565,6 +565,57 @@ if _has_numba:
     )
 
 
+def _compile_binaryop(parent, type_, ret_type):
+    """Compile the UDF of ``parent`` for ``type_`` and return the typed op."""
+    nt = numba.types
+    binary_udf = parent._numba_func
+    input_type = _bool_to_int8(type_)
+    return_type = _bool_to_int8(ret_type)
+
+    # Build wrapper because GraphBLAS wants pointers and void return
+    wrapper_sig = nt.void(
+        nt.CPointer(return_type.numba_type),
+        nt.CPointer(input_type.numba_type),
+        nt.CPointer(input_type.numba_type),
+    )
+
+    if type_ == BOOL:
+        if ret_type == BOOL:
+
+            def binary_wrapper(z, x, y):  # pragma: no cover (numba)
+                z[0] = bool(binary_udf(bool(x[0]), bool(y[0])))
+
+        else:
+
+            def binary_wrapper(z, x, y):  # pragma: no cover (numba)
+                z[0] = binary_udf(bool(x[0]), bool(y[0]))
+
+    elif ret_type == BOOL:
+
+        def binary_wrapper(z, x, y):  # pragma: no cover (numba)
+            z[0] = bool(binary_udf(x[0], y[0]))
+
+    else:
+
+        def binary_wrapper(z, x, y):  # pragma: no cover (numba)
+            z[0] = binary_udf(x[0], y[0])
+
+    binary_wrapper = numba.cfunc(wrapper_sig, nopython=True, error_model="numpy")(binary_wrapper)
+    new_binary = ffi_new("GrB_BinaryOp*")
+    check_status_carg(
+        lib.GrB_BinaryOp_new(
+            new_binary,
+            binary_wrapper.cffi,
+            ret_type.gb_obj,
+            type_.gb_obj,
+            type_.gb_obj,
+        ),
+        "BinaryOp",
+        new_binary[0],
+    )
+    return TypedUserBinaryOp(parent, parent.name, type_, ret_type, new_binary[0])
+
+
 class BinaryOp(OpBase):
     """Takes two inputs and returns one output, possibly of a different data type.
 
@@ -686,13 +737,13 @@ class BinaryOp(OpBase):
     }
 
     @classmethod
-    def _build(cls, name, func, *, is_udt=False, anonymous=False, cache=False):
+    def _build(cls, name, func, *, is_udt=False, anonymous=False, types=None):
         if not isinstance(func, FunctionType):
             raise TypeError(f"UDF argument must be a function, not {type(func)}")
         if name is None:
             name = getattr(func, "__name__", "<anonymous_binary>")
         success = False
-        # The error model has to be set here, not only on the cfunc wrapper below.
+        # The error model has to be set here, not only in ``_compile_binaryop``.
         # ``.compile(sig)`` further down builds the specialization the wrapper then
         # reuses, and a Dispatcher keeps one compilation per signature, so the first
         # compile fixes the model. Set only on the wrapper, ``x // 0`` raises
@@ -700,10 +751,11 @@ class BinaryOp(OpBase):
         # returns, handing GraphBLAS an element it never wrote. The other op classes'
         # ``_build`` point here.
         #
-        # ``cache`` is True only for the built-in UDFs, which are module-level
-        # functions; Numba cannot cache a lambda or an interactively defined function
-        # (docs/technical_notes/udfs.rst, "The Numba disk cache").
-        if cache:
+        # ``types`` gives the result type of each input type. Only the built-in UDFs have
+        # it. They are module-level functions, so Numba can save their compiled code on
+        # disk for later processes. It cannot do that for a lambda or an interactively
+        # defined function (docs/technical_notes/udfs.rst, "The Numba disk cache").
+        if types is not None:
             try:
                 binary_udf = numba.njit(func, error_model="numpy", cache=True)
             except RuntimeError:
@@ -714,8 +766,11 @@ class BinaryOp(OpBase):
             binary_udf = numba.njit(func, error_model="numpy")
         new_type_obj = cls(name, func, anonymous=anonymous, is_udt=is_udt, numba_func=binary_udf)
         return_types = {}
-        nt = numba.types
-        if not is_udt:
+        if types is not None:
+            # ``__getitem__`` compiles each dtype when it is first used
+            new_type_obj.types.update(types)
+            success = True
+        elif not is_udt:
             for type_ in _sample_values:
                 sig = (type_.numba_type, type_.numba_type)
                 if not _compile_for_dtype(binary_udf, sig):
@@ -734,54 +789,7 @@ class BinaryOp(OpBase):
                 elif type_ == BOOL and ret_type == INT64 and return_types.get(INT8) == INT8:
                     ret_type = INT8
 
-                input_type = _bool_to_int8(type_)
-                return_type = _bool_to_int8(ret_type)
-
-                # Build wrapper because GraphBLAS wants pointers and void return
-                wrapper_sig = nt.void(
-                    nt.CPointer(return_type.numba_type),
-                    nt.CPointer(input_type.numba_type),
-                    nt.CPointer(input_type.numba_type),
-                )
-
-                if type_ == BOOL:
-                    if ret_type == BOOL:
-
-                        def binary_wrapper(z, x, y):  # pragma: no cover (numba)
-                            z[0] = bool(binary_udf(bool(x[0]), bool(y[0])))
-
-                    else:
-
-                        def binary_wrapper(z, x, y):  # pragma: no cover (numba)
-                            z[0] = binary_udf(bool(x[0]), bool(y[0]))
-
-                elif ret_type == BOOL:
-
-                    def binary_wrapper(z, x, y):  # pragma: no cover (numba)
-                        z[0] = bool(binary_udf(x[0], y[0]))
-
-                else:
-
-                    def binary_wrapper(z, x, y):  # pragma: no cover (numba)
-                        z[0] = binary_udf(x[0], y[0])
-
-                binary_wrapper = numba.cfunc(wrapper_sig, nopython=True, error_model="numpy")(
-                    binary_wrapper
-                )
-                new_binary = ffi_new("GrB_BinaryOp*")
-                check_status_carg(
-                    lib.GrB_BinaryOp_new(
-                        new_binary,
-                        binary_wrapper.cffi,
-                        ret_type.gb_obj,
-                        type_.gb_obj,
-                        type_.gb_obj,
-                    ),
-                    "BinaryOp",
-                    new_binary[0],
-                )
-                op = TypedUserBinaryOp(new_type_obj, name, type_, ret_type, new_binary[0])
-                new_type_obj._add(op)
+                new_type_obj._add(_compile_binaryop(new_type_obj, type_, ret_type))
                 success = True
                 return_types[type_] = ret_type
         if success or is_udt:
@@ -937,7 +945,7 @@ class BinaryOp(OpBase):
 
     @classmethod
     def register_new(
-        cls, name, func, *, parameterized=False, is_udt=False, lazy=False, _cache=False
+        cls, name, func, *, parameterized=False, is_udt=False, lazy=False, _types=None
     ):
         """Register a new BinaryOp and save it to ``graphblas.binary`` namespace.
 
@@ -1010,14 +1018,14 @@ class BinaryOp(OpBase):
                     "func": func,
                     "parameterized": parameterized,
                     "is_udt": is_udt,
-                    "_cache": _cache,
+                    "_types": _types,
                 },
             )
         elif parameterized:
             binary_op = ParameterizedBinaryOp(name, func, is_udt=is_udt)
             setattr(module, funcname, binary_op)
         else:
-            binary_op = cls._build(name, func, is_udt=is_udt, cache=_cache)
+            binary_op = cls._build(name, func, is_udt=is_udt, types=_types)
             setattr(module, funcname, binary_op)
         # Also save it to `graphblas.op` if not yet defined
         opmodule, funcname = cls._remove_nesting(name, module=op, modname="op", strict=False)
@@ -1070,19 +1078,24 @@ class BinaryOp(OpBase):
         if _supports_udfs:
             # Add floordiv
             # cdiv truncates towards 0, while floordiv truncates towards -inf
-            # ``_cache=True`` saves Numba's compiled code for these UDFs on disk, so
-            # later processes load it instead of compiling. A warm cache cuts about 20%
-            # from the first use of one op, and about 45% when several are used; the
-            # per-process LLVM setup and linking are not cached. See ``_build``.
-            BinaryOp.register_new("floordiv", _floordiv, lazy=True, _cache=True)  # cast to integer
+            #
+            # ``_types`` gives the result type of each input type. Then ``op.types`` needs no
+            # compiling, and each dtype compiles when it is first used. See ``_build``.
+            types = {dtype: dtype for dtype in _sample_values}
+            rpow_types = {**types, BOOL: INT8}
+            floordiv_types = {key: val for key, val in rpow_types.items() if "FC" not in key.name}
+            abs_types = {**types, FC32: FP32, FC64: FP64} if _supports_complex else types
             BinaryOp.register_new(
-                "rfloordiv", _rfloordiv, lazy=True, _cache=True
+                "floordiv", _floordiv, lazy=True, _types=floordiv_types
+            )  # cast to integer
+            BinaryOp.register_new(
+                "rfloordiv", _rfloordiv, lazy=True, _types=floordiv_types
             )  # cast to integer
 
             # For aggregators
-            BinaryOp.register_new("absfirst", _absfirst, lazy=True, _cache=True)
-            BinaryOp.register_new("abssecond", _abssecond, lazy=True, _cache=True)
-            BinaryOp.register_new("rpow", _rpow, lazy=True, _cache=True)
+            BinaryOp.register_new("absfirst", _absfirst, lazy=True, _types=abs_types)
+            BinaryOp.register_new("abssecond", _abssecond, lazy=True, _types=abs_types)
+            BinaryOp.register_new("rpow", _rpow, lazy=True, _types=rpow_types)
 
             # For algorithms
             binary._delayed["binom"] = (_register_binom, {})  # Lazy with custom creation
@@ -1257,6 +1270,13 @@ class BinaryOp(OpBase):
             self._udt_types = {}
             self._udt_ops = {}
             self._custom_dtype = _udt_dtype
+
+    def _compile_deferred(self, type_):
+        """Compile a built-in UDF for a dtype in ``.types`` that has not been used yet."""
+        op = _compile_binaryop(self, type_, self.types[type_])
+        # Another thread may have compiled it at the same time. Keep the first op, which
+        # other objects may already use.
+        return self._typed_ops.setdefault(type_, op)
 
     __call__ = TypedBuiltinBinaryOp.__call__
     is_commutative = TypedBuiltinBinaryOp.is_commutative
