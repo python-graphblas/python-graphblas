@@ -29,6 +29,10 @@
 #define FALLBACK ((PyObject *)&fallback_marker)
 static char fallback_marker;
 
+#ifndef SOURCE_HASH /* of this file, from setup.py. accelerate.py compares it with the file. */
+#define SOURCE_HASH 0
+#endif
+
 /* The limited API lacks these. All types here are heap types with GC, so ``PyType_GenericAlloc``
  * and ``PyObject_GC_Del`` are what ``tp_alloc`` and ``tp_free`` are. */
 #define TYPE_OF(obj) Py_TYPE((PyObject *)(obj))
@@ -2861,6 +2865,7 @@ module_exec(PyObject *module)
 #define CONSTANT(name)                                                                            \
     if (PyModule_AddIntConstant(module, #name, name) < 0)                                         \
         return -1;
+    CONSTANT(SOURCE_HASH)
     CONSTANT(SUCCESS) CONSTANT(NO_VALUE) CONSTANT(LAST_API_ERROR)
     CONSTANT(M_APPLY) CONSTANT(M_REDUCE) CONSTANT(M_REDUCE_ROWWISE) CONSTANT(M_REDUCE_COLUMNWISE)
     CONSTANT(CHECK_ISO_OUTPUT) CONSTANT(CHECK_FULL_MASK) CONSTANT(CHECK_REPLACED_INPUT)

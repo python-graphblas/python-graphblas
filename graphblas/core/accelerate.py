@@ -24,6 +24,8 @@ accelerator, and ``0`` that it is an error not to have it. By default, it is use
 import copyreg
 import os
 import warnings
+import zlib
+from pathlib import Path
 
 from . import ffi
 
@@ -102,6 +104,19 @@ def _find_functions(accel):
     return rv
 
 
+def _check_source(accel):
+    """Raise ImportError if ``_accel.c`` has changed since it was compiled, as after ``git pull``.
+
+    An installed package does not have the file, and an editable install does.
+    """
+    try:
+        source = Path(__file__).with_name("_accel.c").read_bytes()
+    except FileNotFoundError:
+        return
+    if zlib.crc32(source) >> 1 != accel.SOURCE_HASH:  # as in setup.py
+        raise ImportError("it was compiled from another version of _accel.c. Please install again")
+
+
 def _load():
     """Return the module ``_accel`` when it is ready to hold GraphBLAS objects, or None."""
     choice = os.environ.get("PYTHON_GRAPHBLAS_PURE") or None
@@ -112,6 +127,7 @@ def _load():
 
         import graphblas.core._accel as accel
 
+        _check_source(accel)
         functions = _find_functions(accel)
     except ImportError as exc:
         if choice == "0":

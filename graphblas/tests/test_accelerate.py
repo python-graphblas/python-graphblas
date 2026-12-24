@@ -1403,6 +1403,7 @@ def run_with_changes(changes, choice=""):
         ("accel.SIGNATURES['GrB_Scalar_setElement_FP64'] = '(void *, int64_t)'", "FP64 is "),
         ("accel.SIGNATURES['Unary'] = accel.SIGNATURES['Binary']", "GrB_Matrix_reduce_"),
         ("accel.NO_VALUE = 7", "return codes"),
+        ("accel.SOURCE_HASH += 1", "it was compiled from another version of _accel.c"),
     ],
 )
 def test_unexpected_graphblas(changes, message):
