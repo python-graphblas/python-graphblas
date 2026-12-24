@@ -1,4 +1,5 @@
 import itertools
+from threading import get_ident
 
 import numpy as np
 
@@ -6,7 +7,14 @@ from .. import _config_bool, backend, binary, monoid
 from ..dtypes import _INDEX, FP64, INT64, UINT64, _index_dtypes, lookup_dtype, unify
 from ..exceptions import EmptyObject, check_status
 from . import _has_numba, _supports_udfs, automethods, ffi, lib, utils
-from .base import BaseExpression, BaseType, _is_recording, call
+from .base import (
+    BaseExpression,
+    BaseType,
+    _finish_pending,
+    _is_recording,
+    _sole,
+    call,
+)
 from .expr import AmbiguousAssignOrExtract
 from .literals import (
     _SINGLE_PRECISION,
@@ -531,9 +539,11 @@ class Scalar(BaseType):
             "complete" establishes a "happens-before" relation useful with multi-threading.
             See GraphBLAS documentation for more details.
 
+        Notes
+        -----
         In `non-blocking mode <../user_guide/init.html#graphblas-modes>`__,
-        the computations may be delayed and not yet safe to use by multiple threads.
-        Use wait to force completion of the Scalar.
+        the computations may be delayed. Use wait to force completion of the Scalar.
+        Threads may share a Scalar without calling wait first.
 
         Has no effect in `blocking mode <../user_guide/init.html#graphblas-modes>`__.
 
@@ -1088,6 +1098,8 @@ class ScalarIndexExpr(AmbiguousAssignOrExtract):
         ):
             indices = self.resolved_indexes.indices
             result = Scalar(parent.dtype, is_cscalar=False, name=name)  # pragma: is_grbscalar
+            if get_ident() != _sole[0]:
+                _finish_pending((parent,))
             if len(indices) == 1:
                 err_code = lib.GrB_Vector_extractElement_Scalar(
                     result.gb_obj[0], parent.gb_obj[0], indices[0].index._carg
