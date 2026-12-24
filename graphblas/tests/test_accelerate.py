@@ -20,7 +20,7 @@ import pytest
 
 import graphblas as gb
 from graphblas import Matrix, Scalar, Vector, binary, dtypes, monoid, semiring, unary
-from graphblas.core import _supports_udfs as supports_udfs  # noqa: F401
+from graphblas.core import _supports_udfs as supports_udfs
 from graphblas.core import base, ffi, lib, suitesparse_bugs
 from graphblas.core.accelerate import _accel
 from graphblas.core.expr import Updater
@@ -575,6 +575,8 @@ def test_every_workaround_is_considered():
 )
 def test_udts_are_left_to_python(case, expected):
     """An operator may ignore an operand, so an expression with a UDT may have a built-in dtype."""
+    if not supports_udfs and "pair" not in case:
+        pytest.skip("only pair works on UDTs without Numba")
     dtype = dtypes.register_anonymous(np.dtype([("x", np.uint8, (100,))]))
     # Every element has the same value, as when ``_replace_ignored_udts`` is needed
     objects = {**make_objects(), "U": Matrix(dtype, 4, 4), "u": Vector(dtype, 4)}
@@ -1396,12 +1398,13 @@ def test_missing_accelerator():
 def get_errors_without_memory(testcapi):
     """Let each allocation of a call fail, one at a time, and return the types of the errors.
 
-    A call that gives no error must give its usual result.
+    A call that gives no error must give its usual result. This leaves out from_coo and to_coo,
+    which have no C code. NumPy 2.3 raises SystemError in them.
     """
     rv = set()
     gb.config.set(autocompute=True)
     for case in LEAKS:
-        if case.startswith(("fails", "x = gb.Recorder")):
+        if case.startswith(("fails", "x = gb.Recorder")) or "_coo(" in case:
             continue
         objects = make_objects()
         statement = case if " = " in case else f"return {case}"
