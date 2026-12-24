@@ -610,7 +610,7 @@ def test_workarounds(cls, version, monkeypatch):
         calls.append(expr)
         python_update(updater, expr)
 
-    update = _accel.method("update", spy, 1)
+    update = _accel.method("update", spy, None, 1)
     fast = set()
     parents = ["sparse", "full", "output", "by column"]
     masks = [None, *itertools.product(["S", "V", "~S", "~V"], parents)]
@@ -1301,7 +1301,7 @@ def test_wrong_sizes(cls):
         calls.append(right)
         python_update(updater, right)
 
-    fast_update = _accel.method("update", spy, 1)
+    fast_update = _accel.method("update", spy, None, 1)
 
     def make(*shape):
         return cls.from_scalar(2.0, *(shape or (5,) * ndim))

@@ -479,11 +479,17 @@ def describe_error(exc):
     return ["raises", type(exc).__name__, re.sub(r"0x[0-9a-f]+", "0x", text)]
 
 
-def run(cls, name, func, seed, *, is_original):
-    """Make random arguments and call ``func``. Return what it gave and what is in each object."""
+def run(cls, name, func, seed, *, is_original, has_other_self=False):
+    """Make random arguments and call ``func``. Return what it gave and what is in each object.
+
+    With ``has_other_self``, a method of Vector gets a Matrix as ``self``, and the other way round.
+    """
     make = Maker(seed)
     try:
         arguments = get_arguments_for(make, cls, name)
+        if has_other_self:
+            other = make.operand("v" if cls is Matrix else "A")
+            arguments = (other, *arguments[0][1:]), arguments[1]
     except Exception as exc:
         return ["arguments", describe_error(exc)], None
     if arguments is None:
@@ -502,7 +508,7 @@ def run(cls, name, func, seed, *, is_original):
     return result, [describe(x) for x in make.kept]
 
 
-def compare(method, seeds):
+def compare(method, seeds, **kwargs):
     cls, name, wrapper = METHODS[method]
     fast, original = wrapper, wrapper.__wrapped__
     if name.startswith("from_"):
@@ -511,10 +517,10 @@ def compare(method, seeds):
     n_results = 0
     for seed in seeds:
         with gb.config.set(autocompute=seed % 3 > 0):
-            expected = run(cls, name, original, seed, is_original=True)
+            expected = run(cls, name, original, seed, is_original=True, **kwargs)
             # Twice, since the accelerator learns from the first call with an operator and dtypes
-            result = run(cls, name, fast, seed, is_original=False)
-            again = run(cls, name, fast, seed, is_original=False)
+            result = run(cls, name, fast, seed, is_original=False, **kwargs)
+            again = run(cls, name, fast, seed, is_original=False, **kwargs)
         assert result == expected, (method, seed)
         assert again == expected, (method, seed)
         n_results += result[1] is not None and "raises" not in result[0][:1]
@@ -535,6 +541,18 @@ def test_every_method_is_here():
 def test_random_calls(method):
     n_results = compare(method, range(60))
     assert n_results > 5 or "TypedUser" in method and not supports_udfs
+
+
+@pytest.mark.parametrize(
+    "method", [method for method in METHODS if re.match(r"(Vector|Matrix)\.(?!__new__)", method)]
+)
+def test_self_of_another_class(method):
+    """``Vector.reduce(A, op)`` is wrong, and must not change what ``A.reduce_scalar(op)`` does."""
+    _accel.forget_plans()
+    compare(method, range(40), has_other_self=True)
+    for other in METHODS:
+        if re.search(r"\.(apply|reduce\w*|__call__)$", other):
+            compare(other, range(5))
 
 
 @pytest.mark.slow

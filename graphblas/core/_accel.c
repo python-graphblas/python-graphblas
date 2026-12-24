@@ -897,7 +897,7 @@ struct Wrapper {
     vectorcallfunc vectorcall;
     PyObject *fallback; /* the Python function, classmethod or property */
     PyObject *bound;    /* ClassMethod: what ``owner.name`` is */
-    PyObject *owner;    /* ClassMethod: the class; a subclass uses the Python classmethod */
+    PyObject *owner;    /* the class; others, also subclasses, use ``fallback``. NULL for any */
     PyObject *extra;    /* what the function needs, such as the default of an argument */
     FastFunction function;
     FastGetter getter;
@@ -939,9 +939,13 @@ static PyObject *
 wrapper_vectorcall(PyObject *op, PyObject *const *args, size_t nargsf, PyObject *kwnames)
 {
     Wrapper *self = (Wrapper *)op;
-    PyObject *rv = self->function(self, args, PyVectorcall_NARGS(nargsf), kwnames);
-    if (rv != FALLBACK)
-        return rv;
+    Py_ssize_t nargs = PyVectorcall_NARGS(nargsf);
+    /* ``Vector.reduce(A, op)`` with a Matrix must raise as in Python, and leave no Plan */
+    if (self->owner == NULL || (nargs > 0 && (PyObject *)TYPE_OF(args[0]) == self->owner)) {
+        PyObject *rv = self->function(self, args, nargs, kwnames);
+        if (rv != FALLBACK)
+            return rv;
+    }
     return PyObject_Vectorcall(self->fallback, args, nargsf, kwnames);
 }
 
@@ -968,9 +972,11 @@ property_get(PyObject *op, PyObject *obj, PyObject *type)
     Wrapper *self = (Wrapper *)op;
     if (obj == NULL || obj == Py_None)
         return Py_NewRef(op);
-    PyObject *rv = self->getter(self, obj);
-    if (rv != FALLBACK)
-        return rv;
+    if (self->owner == NULL || (PyObject *)TYPE_OF(obj) == self->owner) {
+        PyObject *rv = self->getter(self, obj);
+        if (rv != FALLBACK)
+            return rv;
+    }
     return call_descr_get(self->fallback, obj, type);
 }
 
@@ -2522,27 +2528,28 @@ update(Wrapper *w, PyObject *const *args, Py_ssize_t nargs, PyObject *kwnames)
     X(computed_attribute)
 
 static PyObject *
-new_wrapper(PyTypeObject *type, PyObject *fallback, int arg, PyObject *extra)
+new_wrapper(PyTypeObject *type, PyObject *fallback, PyObject *owner, int arg, PyObject *extra)
 {
     Wrapper *self = (Wrapper *)PyType_GenericAlloc(type, 0);
     if (self == NULL)
         return NULL;
     self->vectorcall = wrapper_vectorcall;
     self->fallback = Py_NewRef(fallback);
+    self->owner = owner == Py_None ? NULL : Py_XNewRef(owner);
     self->arg = arg;
     self->extra = Py_XNewRef(extra);
     return (PyObject *)self;
 }
 
-/* method(name, python_function, arg=0, extra=None) */
+/* method(name, python_function, owner=None, arg=0, extra=None) */
 static PyObject *
 module_method(PyObject *module, PyObject *args)
 {
     const char *name;
-    PyObject *fallback, *extra = NULL;
+    PyObject *fallback, *owner = NULL, *extra = NULL;
     int arg = 0;
     FastFunction function = NULL;
-    if (!PyArg_ParseTuple(args, "sO|iO:method", &name, &fallback, &arg, &extra))
+    if (!PyArg_ParseTuple(args, "sO|OiO:method", &name, &fallback, &owner, &arg, &extra))
         return NULL;
 #define FIND(func)                                                                                \
     if (strcmp(name, #func) == 0)                                                                 \
@@ -2551,7 +2558,7 @@ module_method(PyObject *module, PyObject *args)
 #undef FIND
     if (function == NULL)
         return PyErr_Format(PyExc_ValueError, "no fast function %s", name);
-    PyObject *rv = new_wrapper(Method_Type, fallback, arg, extra);
+    PyObject *rv = new_wrapper(Method_Type, fallback, owner, arg, extra);
     if (rv != NULL)
         ((Wrapper *)rv)->function = function;
     return rv;
@@ -2569,29 +2576,28 @@ module_classmethod(PyObject *module, PyObject *args)
     PyObject *bound = call_descr_get(fallback, NULL, cls);
     if (bound == NULL)
         return NULL;
-    PyObject *method = PyObject_CallMethod(module, "method", "sOi", name, bound, arg);
+    PyObject *method = PyObject_CallMethod(module, "method", "sOOi", name, bound, Py_None, arg);
     Py_DECREF(bound);
     if (method == NULL)
         return NULL;
-    PyObject *rv = new_wrapper(ClassMethod_Type, fallback, 0, NULL);
+    PyObject *rv = new_wrapper(ClassMethod_Type, fallback, cls, 0, NULL);
     if (rv == NULL) {
         Py_DECREF(method);
         return NULL;
     }
     ((Wrapper *)rv)->bound = method;
-    ((Wrapper *)rv)->owner = Py_NewRef(cls);
     return rv;
 }
 
-/* property(name, python_property, extra=None, arg=0) */
+/* property(name, python_property, owner=None, extra=None, arg=0) */
 static PyObject *
 module_property(PyObject *module, PyObject *args)
 {
     const char *name;
-    PyObject *fallback, *extra = NULL;
+    PyObject *fallback, *owner = NULL, *extra = NULL;
     int arg = 0;
     FastGetter getter = NULL;
-    if (!PyArg_ParseTuple(args, "sO|Oi:property", &name, &fallback, &extra, &arg))
+    if (!PyArg_ParseTuple(args, "sO|OOi:property", &name, &fallback, &owner, &extra, &arg))
         return NULL;
 #define FIND(func)                                                                                \
     if (strcmp(name, #func) == 0)                                                                 \
@@ -2600,7 +2606,7 @@ module_property(PyObject *module, PyObject *args)
 #undef FIND
     if (getter == NULL)
         return PyErr_Format(PyExc_ValueError, "no fast getter %s", name);
-    PyObject *rv = new_wrapper(Property_Type, fallback, arg, extra);
+    PyObject *rv = new_wrapper(Property_Type, fallback, owner, arg, extra);
     if (rv != NULL)
         ((Wrapper *)rv)->getter = getter;
     return rv;

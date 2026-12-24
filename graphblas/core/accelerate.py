@@ -327,14 +327,19 @@ def install():
     _accel.install({**objects, **infix_types}, types, slot_owners)
 
     where = {}  # the class and name of each fast method
+    objects_of = {Vector, Matrix}  # they share functions, which take only objects of ``cls``
 
     def wrap(cls, name, function, arg=0, *extra):
-        method = _accel.method(function, getattr(cls, name), arg, *extra)
+        owner = cls if cls in objects_of and name != "__new__" else None
+        method = _accel.method(function, getattr(cls, name), owner, arg, *extra)
         setattr(cls, name, staticmethod(method) if name == "__new__" else method)
         where[method] = cls, name
 
     def wrap_property(cls, name, function, *extra):
-        setattr(cls, name, _accel.property(function, vars(cls)[name], *extra))
+        owner = cls if cls in objects_of else None
+        prop = _accel.property(function, vars(cls)[name], owner, *extra)
+        setattr(cls, name, prop)
+        where[prop] = cls, name
 
     def wrap_classmethod(cls, name, function, arg=0):
         setattr(cls, name, _accel.classmethod(function, vars(cls)[name], cls, arg))
