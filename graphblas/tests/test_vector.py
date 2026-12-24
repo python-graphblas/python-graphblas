@@ -480,6 +480,21 @@ def test_extract(v):
     assert w2.isequal(w)
 
 
+def test_extract_assign_empty_index(v):
+    """An empty list, range or generator index selects nothing, as an empty integer array does.
+
+    For a list, the shape is numpy's. This catches an empty index that becomes a float64
+    array, which the dtype check rejects.
+    """
+    assert v[[]].new().isequal(Vector(v.dtype, 0))
+    assert v[range(0)].new().isequal(Vector(v.dtype, 0))
+    assert v[(i for i in [])].new().isequal(Vector(v.dtype, 0))
+    w = v.dup()
+    w[[]] = 100
+    w[[]] << Vector(v.dtype, 0)
+    assert w.isequal(v)
+
+
 def test_extract_array(v):
     w = Vector(v.dtype, 3)
     result = Vector.from_coo(np.array([0, 1]), np.array([1, 1]), size=3)
