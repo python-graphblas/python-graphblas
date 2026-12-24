@@ -7773,8 +7773,11 @@ def test_operator_namespace_typo_suggestions():
 # Run in a subprocess: BinaryOp._initialize runs once per process, so by the
 # time any test executes, the import-time behavior under test is long past.
 _LAZY_UDF_PROBE = """
+import sys
+
 import graphblas as gb
 
+gb.init(sys.argv[1])
 gb.binary.plus  # forces BinaryOp._initialize
 
 lazy_udfs = ("floordiv", "rfloordiv", "absfirst", "abssecond", "rpow")
@@ -7804,7 +7807,7 @@ def test_initialize_does_not_build_lazy_udfs():
     repo_root = Path(__file__).resolve().parents[2]
     env = dict(os.environ, PYTHONPATH=str(repo_root))
     result = subprocess.run(
-        [sys.executable, "-c", _LAZY_UDF_PROBE],
+        [sys.executable, "-c", _LAZY_UDF_PROBE, gb.backend],
         capture_output=True,
         text=True,
         check=False,

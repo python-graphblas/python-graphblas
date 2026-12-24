@@ -150,7 +150,8 @@ def init(backend="suitesparse", blocking=False):
 
     Parameters
     ----------
-    backend : str, one of {"suitesparse", "suitesparse-vanilla"}
+    backend : str, one of {"suitesparse", "suitesparse-vanilla", "reference"}
+        "reference" is a small and slow implementation in Python, to compare results with.
     blocking : bool
         Whether to call GrB_init with GrB_BLOCKING or GrB_NONBLOCKING
 
@@ -203,56 +204,16 @@ def _init(backend_arg, blocking, automatic=False):
         jit_c_control = _jit_c_control_config()
     backend = backend_arg
     if backend in {"suitesparse", "suitesparse-vanilla"}:
-        try:
-            from suitesparse_graphblas import ffi, initialize, is_initialized, lib
-        except ImportError:  # pragma: no cover (import)
-            raise ImportError(
-                f"suitesparse_graphblas is required for {backend!r} backend. "
-                "It may be installed with pip or conda:\n\n"
-                "    $ pip install suitesparse-graphblas\n"
-                "    $ conda install -c conda-forge python-suitesparse-graphblas\n\n"
-                "SuiteSparse:GraphBLAS is the primary C implementation and backend of "
-                "python-graphblas and is what we recommend to most users. If you are "
-                "installing python-graphblas with pip, we recommend installing with one "
-                "of the following to automatically include suitespare-graphblas:\n\n"
-                "    $ pip install python-graphblas[suitesparse]\n"
-                "    $ pip install python-graphblas[default]"
-            ) from None
+        ffi, lib, passed_params["blocking"] = _init_suitesparse(backend, blocking)
+    elif backend == "reference":
+        from .core.reference import ffi, lib
 
-        if is_initialized():
-            mode = ffi.new("int32_t*")
-            if lib.GxB_Global_Option_get_INT32(lib.GxB_MODE, mode) != 0:
-                raise RuntimeError("Could not get GraphBLAS mode")  # pragma: no cover (safety)
-            is_blocking = mode[0] == lib.GrB_BLOCKING
-            if blocking is None:
-                passed_params["blocking"] = is_blocking
-            elif is_blocking != blocking:
-                raise RuntimeError(
-                    f"GraphBLAS has already been initialized with `blocking={is_blocking}`"
-                )
-        else:
-            if blocking is None:
-                blocking = False
-                passed_params["blocking"] = blocking
-            initialize(blocking=blocking, memory_manager="numpy")
-        if backend == "suitesparse-vanilla":
-            # Exclude functions that start with GxB
-
-            class Lib:
-                pass
-
-            orig_lib = lib
-            lib = Lib()
-            for key, val in vars(orig_lib).items():
-                # TODO: handle GxB objects
-                if callable(val) and key.startswith("GxB") or "FC32" in key or "FC64" in key:
-                    continue
-                setattr(lib, key, getattr(orig_lib, key))
-            for key in ["GxB_BACKWARDS", "GxB_STRIDE"]:
-                delattr(lib, key)
+        if blocking is None:
+            passed_params["blocking"] = True  # it never defers work, whatever the mode
     else:
         raise ValueError(
-            f'Bad backend name.  Must be "suitesparse" or "suitesparse-vanilla".  Got: {backend}'
+            'Bad backend name.  Must be "suitesparse", "suitesparse-vanilla" or "reference".  '
+            f"Got: {backend}"
         )
     _init_params = passed_params
 
@@ -261,7 +222,7 @@ def _init(backend_arg, blocking, automatic=False):
     core.ffi = ffi
     core.lib = lib
     core.NULL = ffi.NULL
-    if core._has_numba:
+    if core._has_numba and backend != "reference":
         import suitesparse_graphblas as ssgb
 
         from .core.ss import version_bug, version_major, version_minor
@@ -271,6 +232,57 @@ def _init(backend_arg, blocking, automatic=False):
         from .core.ss.jit_config import _set_jit_c_control_at_init
 
         _set_jit_c_control_at_init(jit_c_control)
+
+
+def _init_suitesparse(backend, blocking):
+    """Initialize SuiteSparse:GraphBLAS if needed, and return ``(ffi, lib, blocking)``."""
+    try:
+        from suitesparse_graphblas import ffi, initialize, is_initialized, lib
+    except ImportError:  # pragma: no cover (import)
+        raise ImportError(
+            f"suitesparse_graphblas is required for {backend!r} backend. "
+            "It may be installed with pip or conda:\n\n"
+            "    $ pip install suitesparse-graphblas\n"
+            "    $ conda install -c conda-forge python-suitesparse-graphblas\n\n"
+            "SuiteSparse:GraphBLAS is the primary C implementation and backend of "
+            "python-graphblas and is what we recommend to most users. If you are "
+            "installing python-graphblas with pip, we recommend installing with one "
+            "of the following to automatically include suitespare-graphblas:\n\n"
+            "    $ pip install python-graphblas[suitesparse]\n"
+            "    $ pip install python-graphblas[default]"
+        ) from None
+
+    if is_initialized():
+        mode = ffi.new("int32_t*")
+        if lib.GxB_Global_Option_get_INT32(lib.GxB_MODE, mode) != 0:
+            raise RuntimeError("Could not get GraphBLAS mode")  # pragma: no cover (safety)
+        is_blocking = mode[0] == lib.GrB_BLOCKING
+        if blocking is None:
+            blocking = is_blocking
+        elif is_blocking != blocking:
+            raise RuntimeError(
+                f"GraphBLAS has already been initialized with `blocking={is_blocking}`"
+            )
+    else:
+        if blocking is None:
+            blocking = False
+        initialize(blocking=blocking, memory_manager="numpy")
+    if backend == "suitesparse-vanilla":
+        # Exclude functions that start with GxB
+
+        class Lib:
+            pass
+
+        orig_lib = lib
+        lib = Lib()
+        for key, val in vars(orig_lib).items():
+            # TODO: handle GxB objects
+            if callable(val) and key.startswith("GxB") or "FC32" in key or "FC64" in key:
+                continue
+            setattr(lib, key, getattr(orig_lib, key))
+        for key in ["GxB_BACKWARDS", "GxB_STRIDE"]:
+            delattr(lib, key)
+    return ffi, lib, blocking
 
 
 _TRUE_STRINGS = frozenset({"true", "yes", "on", "1"})

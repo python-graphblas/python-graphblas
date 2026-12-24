@@ -120,6 +120,7 @@ packages = [
   "graphblas.binary",
   "graphblas.core",
   "graphblas.core.operator",
+  "graphblas.core.reference",
   "graphblas.core.ss",
   "graphblas.dtypes",
   "graphblas.indexbinary",
