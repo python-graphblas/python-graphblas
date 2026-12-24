@@ -23,10 +23,10 @@ def test_a_matrix_does_not_keep_the_text_of_an_error():
     # SuiteSparse:GraphBLAS can free the text twice if the Matrix keeps it; see the last test
     A = Matrix(float, 1000, 1000)
     A[5, 7] = 1  # still pending when the calls fail
-    with pytest.raises(DimensionMismatch, match="1000"):
+    with pytest.raises(DimensionMismatch, match="output is 1000-by-1000"):
         A << Matrix(float, 4, 4).apply(gb.unary.abs)
     assert error_text(A) == ""
-    with pytest.raises(DimensionMismatch, match="1000"):
+    with pytest.raises(DimensionMismatch, match="output is 1000-by-1000"):
         A(gb.binary.plus) << Matrix(float, 4, 4).T
     assert error_text(A) == ""
     assert A.isequal(Matrix.from_coo([5], [7], [1.0], nrows=1000, ncols=1000), check_dtype=True)
@@ -40,8 +40,8 @@ def test_each_error_has_its_own_text():
         with pytest.raises(DimensionMismatch) as exc:
             C << Matrix(float, 4, 4).apply(gb.unary.abs)
         texts.append(str(exc.value))
-    assert "1000" in texts[0]
-    assert "2000" in texts[1]
+    assert "output is 1000-by-1000" in texts[0]
+    assert "output is 2000-by-2000" in texts[1]
     assert texts[2] == texts[0]
 
 

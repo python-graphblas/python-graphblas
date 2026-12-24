@@ -87,8 +87,9 @@ def _check_output(C, mask, accum, type_, shape, desc):
         if not desc.structure and not mask.type.is_builtin:
             raise DomainMismatch(f"a mask of type {mask.type} cannot be typecast to boolean")
         _check_shape(mask.shape, C.shape, "the mask")
-    if shape is not None:
-        _check_shape(shape, C.shape, "the result")
+    if shape is not None and shape != C.shape:
+        output, result = (f"{nrows}-by-{ncols}" for nrows, ncols in (C.shape, shape))
+        raise DimensionMismatch(f"output is {output}, but the result is {result}")
 
 
 def _check_indices(indices, size):
