@@ -1197,6 +1197,21 @@ def test_reduce_agg_vector_apply():
     assert w.reduce(agg.L1norm).new() == np.abs(ints).sum()
 
 
+@pytest.mark.skipif("not dtypes._supports_complex")
+def test_reduce_agg_composite_real_result_of_complex():
+    """A composite aggregator with a real result still reduces complex values as complex."""
+    mean_abs = agg.Aggregator(
+        "mean_abs",
+        composite=[agg.count, agg.L1norm],
+        finalize=lambda c, x, opts: binary.truediv(x & c),
+        types=[unary.abs],
+    )
+    v = Vector.from_coo([0, 1], [3 + 4j, 1j])
+    result = v.reduce(mean_abs).new()
+    assert result.dtype == "FP64"
+    assert result == 3
+
+
 def test_reduce_agg_argminmax(v):
     assert v.reduce(agg.argmin).new() == 6
     assert v.reduce(agg.argmax).new() == 4

@@ -290,8 +290,10 @@ class TypedAggregator:
             mask = updater.kwargs.get("mask")
             for cur_agg in agg._composite:
                 # Count in INT64, as `agg.count` does, and compute the other parts in the
-                # result type: typed by the input type, an INT8 count or sum would wrap at 128
-                cur_agg = get_typed_op(cur_agg, self.return_type)
+                # result type: typed by the input type, an INT8 count or sum would wrap at 128.
+                # Complex values keep their type: a real one would drop the imaginary part.
+                dtype = self.type if self.type.np_type.kind == "c" else self.return_type
+                cur_agg = get_typed_op(cur_agg, dtype)
                 arg = expr.construct_output(cur_agg.return_type)
                 results.append(cur_agg._new(arg(mask=mask, **opts), expr, in_composite=True))
             final_expr = agg._finalize(*results, opts)
