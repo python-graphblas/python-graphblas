@@ -1,15 +1,19 @@
 """``ss.freeze`` and ``ss.thaw``, which share the arrays of a Matrix or Vector with NumPy."""
 
 import gc
+import itertools
 import pickle
+import sys
 import threading
+import weakref
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 
 import numpy as np
 import pytest
 
 import graphblas as gb
-from graphblas import Matrix, Vector, binary, semiring
+from graphblas import Matrix, Vector, agg, binary, semiring
 from graphblas.core import _supports_udfs as supports_udfs
 from graphblas.core.ss import readonly
 from graphblas.exceptions import OutputIsReadonly
@@ -207,29 +211,147 @@ def test_freeze_subclass():
     assert A.nvals == 2
 
 
+def _interrupt(func, n):
+    """Call ``func``, and raise KeyboardInterrupt before the n-th bytecode of readonly.py."""
+    bytecodes = itertools.count()
+
+    def trace(frame, event, arg):
+        if frame.f_code.co_filename != readonly.__file__:
+            return None
+        frame.f_trace_opcodes = True
+        if event == "opcode" and next(bytecodes) == n:
+            raise KeyboardInterrupt
+        return trace
+
+    previous = sys.gettrace()
+    sys.settrace(trace)
+    try:
+        func()
+    finally:
+        sys.settrace(previous)
+
+
 @needs_readonly
-@pytest.mark.parametrize("error", [MemoryError, KeyboardInterrupt])
-def test_freeze_fails_halfway(monkeypatch, error):
-    """The Matrix then has what it had, and can change."""
+@pytest.mark.parametrize("name", ["freeze", "thaw"])
+@pytest.mark.parametrize("format", ["csr", "hypercsc"])
+def test_interrupt(name, format):
+    """Ctrl-C can come at any time. The Matrix keeps its content, and can be frozen or change."""
+    original = make_matrix()
+    for n in itertools.count():
+        A = original.dup()
+        control = A.ss.config["sparsity_control"]
+        if name == "thaw":
+            some_values = A.ss.freeze(format)["values"][3:9]  # so thaw copies one array
+        try:
+            _interrupt(A.ss.thaw if name == "thaw" else partial(A.ss.freeze, format), n)
+        except KeyboardInterrupt:
+            pass
+        else:
+            break
+        assert A.isequal(original, check_dtype=True)
+        assert A.ss.config["sparsity_control"] == control
+        info = A.ss.freeze(format)
+        with pytest.raises(ValueError, match="WRITEABLE"):
+            info["values"].flags.writeable = True
+        A.ss.thaw()
+        A[0, 0] = 9
+        assert A.get(0, 0) == 9
+        if name == "thaw":
+            np.testing.assert_array_equal(some_values, info["values"][3:9])
+        del info
+    assert n > 100
+
+
+@needs_readonly
+def test_freeze_without_memory(monkeypatch):
+    """``claim_buffer`` frees an array that it cannot claim, so the Matrix becomes empty."""
+
+    def claim_buffer(*args):
+        raise MemoryError
+
+    A = make_matrix()
+    with monkeypatch.context() as m:
+        m.setattr(readonly, "claim_buffer", claim_buffer)
+        with pytest.raises(MemoryError):
+            A.ss.freeze()
+    assert A.isequal(Matrix(float, 30, 40), check_dtype=True)
+    A[29, 39] = 1
+    assert A.ss.freeze()["values"].tolist() == [1]
+
+
+@needs_readonly
+def test_thaw_without_memory(monkeypatch):
     A = make_matrix()
     original = A.dup()
-    claim_buffer = readonly.claim_buffer
+    in_use = A.ss.freeze()["col_indices"]  # so thaw copies it
 
-    def claim_indices(ffi, data, size, dtype):
-        if dtype == np.float64:
-            raise error
-        return claim_buffer(ffi, data, size, dtype)
+    def copy(*args):
+        raise MemoryError
 
-    monkeypatch.setattr(readonly, "claim_buffer", claim_indices)
-    for _ in range(2):
-        with pytest.raises(error):
-            A.ss.freeze("hypercsr")
-        gc.collect()
-        assert A.isequal(original, check_dtype=True)
-    monkeypatch.undo()
-    A[0, 0] = original[0, 0] = 9
-    info = A.ss.freeze()
-    assert_same_arrays(info, original.ss.export("csr", sort=True))
+    with monkeypatch.context() as m:
+        m.setattr(readonly, "_ownable_copy", copy)
+        with pytest.raises(MemoryError):
+            A.ss.thaw()
+    for array in A.ss.freeze().values():
+        if isinstance(array, np.ndarray):
+            with pytest.raises(ValueError, match="WRITEABLE"):
+                array.flags.writeable = True
+    with pytest.raises(OutputIsReadonly):
+        A[0, 0] = 1
+    A.ss.thaw()
+    A[0, 0] = original[0, 0] = 1
+    assert A.isequal(original, check_dtype=True)
+    np.testing.assert_array_equal(in_use, original.ss.export("csr", sort=True)["col_indices"][1:])
+
+
+@needs_readonly
+@pytest.mark.parametrize("clear", [Matrix.clear, lambda A: A.build([0], [1], [2.0], clear=True)])
+def test_clear_frees_the_arrays(clear):
+    A = make_matrix()
+    array = weakref.ref(A.ss.freeze()["values"].base)
+    assert array() is not None
+    clear(A)
+    gc.collect()  # for PyPy
+    assert array() is None
+
+
+@needs_readonly
+def test_freeze_vector_as_matrix():
+    """The Vector keeps the arrays, which it reads too, when the view of it is gone."""
+    v = Vector.from_coo([1, 4, 6], [1.5, 2.5, 3.5], size=9)
+    original = v.dup()
+    where = v._as_matrix().ss.freeze("csc")["values"].ctypes.data
+    gc.collect()
+    info = v.ss.freeze()
+    assert info["values"].ctypes.data == where
+    assert v.isequal(original, check_dtype=True)
+    del info
+    v._as_matrix().ss.thaw()
+    v[0] = 1
+    assert v.nvals == 4
+
+
+@needs_readonly
+@pytest.mark.parametrize("format", ["sparse", "full"])
+def test_frozen_iso_output(format):
+    """A workaround clears an iso output, which would make it writable."""
+    u = Vector.from_coo([0, 1], [5, 6])
+    A = Matrix.from_coo([0, 1], [0, 1], [3, 5])
+    for expr in [
+        u.ewise_add(u, binary.plus),
+        u.ewise_mult(u, binary.plus),
+        u.ewise_union(u, binary.plus, 0, 0),
+        A.reduce_rowwise(agg.mean),
+    ]:
+        w = Vector.from_coo([0, 1], 1)
+        assert w.ss.is_iso
+        w.ss.freeze(format)
+        with pytest.raises(OutputIsReadonly):
+            w << expr
+        assert w.to_coo()[1].tolist() == [1, 1]
+        w.ss.thaw()
+        w << expr
+        assert w.isequal(expr.new(int))
 
 
 def _outputs():

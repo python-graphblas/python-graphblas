@@ -123,6 +123,13 @@ A frozen Matrix works as before, but ``A[0, 0] = 1`` raises
 :class:`~graphblas.exceptions.OutputIsReadonly`. The arrays are read-only too. They stay valid when the
 Matrix is gone, and threads may share them.
 
+Some functions refuse read-only arrays:
+
+- A Numba function with a signature such as ``"f8(f8[:])"``. Leave out the signature, or write
+  ``numba.types.Array(numba.float64, 1, "C", readonly=True)`` instead of ``f8[:]``, which accepts both
+  kinds of arrays.
+- Methods that change a scipy.sparse array in place, such as ``eliminate_zeros``. Use them on a copy.
+
 Use ``A.ss.thaw()`` to change the Matrix again. It copies the arrays that something else still uses,
 and takes back the others without a copy. ``A.dup()`` is a copy that can change.
 

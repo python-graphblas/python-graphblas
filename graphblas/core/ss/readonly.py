@@ -1,13 +1,16 @@
 """Read-only Matrices and Vectors, which read arrays that NumPy owns."""
 
+import operator
 import sys
 import weakref
 from contextlib import contextmanager
+from functools import partial
+from itertools import chain, repeat
 
 import numpy as np
 from suitesparse_graphblas.utils import claim_buffer, unclaim_buffer
 
-from ...exceptions import OutputIsReadonly, check_status, check_status_carg
+from ...exceptions import OutputIsReadonly, check_status
 from .. import NULL, ffi, lib
 from ..utils import _ownable, _ownable_copy
 
@@ -31,14 +34,22 @@ def _kind(x):
     return "Vector" if x.ndim == 1 else "Matrix"  # also if it is of a subclass
 
 
-def is_readonly(x):
-    """Whether a Matrix or Vector reads arrays that it does not own."""
-    if not HAS_READONLY:
-        return False
+def _get(x, field):
     out = ffi.new("int32_t*")
     get = getattr(lib, f"GrB_{_kind(x)}_get_INT32")
-    check_status(get(x.gb_obj[0], out, lib.GxB_IS_READONLY), x)
-    return bool(out[0])
+    check_status(get(x.gb_obj[0], out, field), x)
+    return out[0]
+
+
+def is_readonly(x):
+    """Whether a Matrix or Vector reads arrays that it does not own."""
+    return HAS_READONLY and bool(_get(x, lib.GxB_IS_READONLY))
+
+
+def forget(x):
+    """Let go of the arrays that ``x`` read, after ``clear`` or ``thaw``."""
+    if _arrays:
+        _arrays.pop(x.gb_obj, None)
 
 
 def check_owns_arrays(x):
@@ -56,57 +67,65 @@ def check_owns_arrays(x):
 
 @contextmanager
 def _container(x):
-    """Take the content of ``x`` into a container. Afterwards ``x`` gets what the container has."""
-    kind = _kind(x)
     container = ffi.new("GxB_Container*")
     check_status(lib.GxB_Container_new(container), x)
-    c = container[0]
     try:
-        check_status(getattr(lib, f"GxB_unload_{kind}_into_Container")(x.gb_obj[0], c, NULL), x)
-        try:
-            yield c
-        finally:
-            info = getattr(lib, f"GxB_load_{kind}_from_Container")(x.gb_obj[0], c, NULL)
-            check_status(info, x)
+        yield container[0]
     finally:
         lib.GxB_Container_free(container)
 
 
-def _load(vector, array, type_, handling):
-    """Let a Vector of a container use ``array``, whose elements are of the given GrB_Type."""
-    data = ffi.cast("void*", array.ctypes.data)
-    _load_data(vector, data, type_, len(array), array.nbytes, handling)
+def _rebuild(x, c, *steps):
+    """Take ``x`` apart into the container ``c``, do ``steps``, and put it together again.
+
+    In between, memory may have no owner or two, and ``x`` is not valid. So nothing may interrupt
+    this, such as the KeyboardInterrupt from Ctrl-C. Python handles signals only between bytecodes,
+    and there are none here: ``next`` makes all the calls, and each step is a ``map`` of a function
+    that is written in C. It returns None, or a GrB_Info, which ends this if it is not 0
+    (GrB_SUCCESS). What takes time or may fail is done before.
+    """
+    kind = _kind(x)
+    args = [x.gb_obj[0]], [c], [NULL]
+    unload = map(getattr(lib, f"GxB_unload_{kind}_into_Container"), *args)
+    load = map(getattr(lib, f"GxB_load_{kind}_from_Container"), *args)
+    check_status(next(filter(None, chain(unload, *steps, load)), lib.GrB_SUCCESS), x)
 
 
-def _load_data(vector, data, *args):
-    info = lib.GxB_Vector_load(vector, ffi.new("void**", data), *args, NULL)
-    check_status_carg(info, "Vector", vector)
+_first = operator.itemgetter(0)  # of a pointer, for what an earlier step has stored there
 
 
-def _unload(vector):
-    """Take the array out of a Vector of a container. Return the arguments of ``_load_data``."""
-    out = [ffi.new(x) for x in ["void**", "GrB_Type*", "uint64_t*", "uint64_t*", "int*"]]
-    check_status_carg(lib.GxB_Vector_unload(vector, *out, NULL), "Vector", vector)
-    return [x[0] for x in out]
+def _load(vectors, types, arrays, handling):
+    """The step that lets Vectors of a container use ``arrays``."""
+    return map(
+        lib.GxB_Vector_load,
+        vectors,
+        [ffi.new("void**", ffi.cast("void*", array.ctypes.data)) for array in arrays],
+        types,
+        [len(array) for array in arrays],
+        [array.nbytes for array in arrays],
+        repeat(handling),
+        repeat(NULL),
+    )
 
 
 def borrow(x, arrays, types, **fields):
     """Let the empty ``x`` read ``arrays`` in place, given by their names in a container."""
     _arrays[x.gb_obj] = arrays
+    fields = {"nrows_nonempty": -1, "ncols_nonempty": -1, **fields}  # -1: not known
     with _container(x) as c:
-        c.nrows_nonempty = c.ncols_nonempty = -1  # not known
-        for name, value in fields.items():
-            setattr(c, name, value)
-        for (name, array), type_ in zip(arrays.items(), types, strict=True):
-            _load(getattr(c, name), array, type_, lib.GxB_IS_READONLY)
+        vectors = [getattr(c, name) for name in arrays]
+        _rebuild(
+            x,
+            c,
+            map(setattr, repeat(c), fields, fields.values()),
+            _load(vectors, types, arrays.values(), lib.GxB_IS_READONLY),
+        )
 
 
 def _change_format(x, format):
-    """Store ``x`` in ``format``, and return the ``sparsity_control`` that it had."""
-    config = x.ss.config
-    control = config["sparsity_control"]
     x.wait()
     if x.ss.format != format:
+        config = x.ss.config
         if x.ndim == 2:
             config["format"] = "by_col" if format.endswith("csc") else "by_row"
             sparsity = "hypersparse" if format.startswith("hyper") else "sparse"
@@ -115,11 +134,9 @@ def _change_format(x, format):
         config["sparsity_control"] = sparsity
         x.wait()
         if (actual := x.ss.format) != format:
-            config["sparsity_control"] = control
             raise ValueError(
                 f"SuiteSparse:GraphBLAS stores this {_kind(x)} as {actual}, not {format}"
             )
-    return control
 
 
 def freeze(x, format):
@@ -137,30 +154,73 @@ def freeze(x, format):
                 f"The {_kind(x)} is frozen as {x.ss.format}, so it cannot become {format}"
             )
         return _view(x, format)
-    control = _change_format(x, format)
-    arrays = _arrays[x.gb_obj] = {}  # before ``x`` reads the first one
-    with _container(x) as c:
-        x.ss.config["sparsity_control"] = control  # while x is empty, so this converts nothing
-        parts = {name: _unload(getattr(c, name)) for name in ["p", "h", "i", "x"]}
-        try:
-            for name, (data, type_, size, _, _) in parts.items():
-                if data != NULL:
-                    dtype = x.dtype.np_type if name == "x" else _index_dtype(name, type_, c.nvals)
-                    arrays[name] = claim_buffer(ffi, data, size, dtype)
-        except BaseException:
-            # Out of memory, or Ctrl-C: ``x`` gets back what it had
-            for array in arrays.values():
-                unclaim_buffer(array)
-            arrays.clear()
-            raise
-        finally:
-            for name, (data, type_, *args) in parts.items():
-                if name in arrays:
-                    arrays[name].flags.writeable = False
-                    _load(getattr(c, name), arrays[name], type_, lib.GxB_IS_READONLY)
-                else:
-                    _load_data(getattr(c, name), data, type_, *args)
+    set_field = getattr(lib, f"GrB_{_kind(x)}_set_INT32")
+    control = _get(x, lib.GxB_SPARSITY_CONTROL)
+    restore_control = partial(set_field, x.gb_obj[0], control, lib.GxB_SPARSITY_CONTROL)
+    try:
+        _change_format(x, format)
+        _give_arrays_to_numpy(x, restore_control)
+    except BaseException:
+        restore_control()
+        raise
     return _view(x, format)
+
+
+def _give_arrays_to_numpy(x, restore_control):
+    owner = x
+    while owner._parent is not None:
+        owner = owner._parent  # ``x`` is a view, such as ``v._as_matrix()``, and may be gone first
+    owner.gb_obj[0]  # see DeletedEntries
+    arrays = _arrays[owner.gb_obj] = {}  # before ``x`` reads the first one
+    with _container(x) as c:
+        vectors = {name: getattr(c, name) for name in ["p", "h", "i", "x"]}
+        types = {name: ffi.new("GrB_Type*") for name in vectors}
+        lengths = {name: ffi.new("GrB_Index*") for name in vectors}
+        _rebuild(
+            x,
+            c,
+            map(lib.GxB_Vector_type, types.values(), vectors.values()),
+            map(lib.GrB_Vector_size, lengths.values(), vectors.values()),
+        )
+        nvals = lengths["i"][0]
+        names = [name for name in vectors if lengths[name][0] > 0]
+        vectors = [vectors[name] for name in names]
+        types = [types[name][0] for name in names]
+        lengths = [lengths[name][0] for name in names]
+        dtypes = [
+            x.dtype.np_type if name == "x" else _index_dtype(name, type_, nvals)
+            for name, type_ in zip(names, types, strict=True)
+        ]
+        sizes = [n * dtype.itemsize for n, dtype in zip(lengths, dtypes, strict=True)]
+        data = [ffi.new("void**") for _ in names]
+        ctypes = ["GrB_Type*", "uint64_t*", "uint64_t*", "int*"]
+        known = [repeat(ffi.new(ctype)) for ctype in ctypes]  # GxB_Vector_unload tells more
+        claimed = map(claim_buffer, repeat(ffi), map(_first, data), lengths, dtypes)
+        readonly = repeat(lib.GxB_IS_READONLY)
+        try:
+            _rebuild(
+                x,
+                c,
+                map(operator.call, [restore_control]),  # while x is empty, so it converts nothing
+                map(lib.GxB_Vector_unload, vectors, data, *known, repeat(NULL)),
+                map(arrays.update, [zip(names, claimed, strict=True)]),
+                map(np.ndarray.setflags, map(arrays.get, names), repeat(False)),
+                map(
+                    lib.GxB_Vector_load,
+                    vectors,
+                    data,
+                    types,
+                    lengths,
+                    sizes,
+                    readonly,
+                    repeat(NULL),
+                ),
+            )
+        except Exception:
+            # There was no memory for an array object of NumPy, of about 100 bytes. The content is
+            # lost, since claim_buffer has freed it. Make ``x`` empty, but valid
+            getattr(lib, f"GrB_{_kind(x)}_resize")(x.gb_obj[0], *x.shape)
+            raise
 
 
 def _index_dtype(name, type_, nvals):
@@ -207,20 +267,31 @@ _ALONE = _count_references({"x": np.empty(0)})["x"]  # for an array that only it
 def thaw(x):
     """See ``Matrix.ss.thaw``."""
     if not is_readonly(x):
+        forget(x)
         return
     arrays = _arrays[x.gb_obj]
-    owned = {}
-    for name, count in _count_references(arrays).items():
-        array = arrays[name]
-        if count == _ALONE != -1 and array.flags.owndata:
-            array.flags.writeable = True
-            owned[name] = _ownable(array, "C")
-        else:
-            owned[name] = _ownable_copy(array, "C")
-    with _container(x) as c:
-        for name, array in owned.items():
-            vector = getattr(c, name)
-            type_ = _unload(vector)[1]
-            _load(vector, array, type_, lib.GrB_DEFAULT)
-            unclaim_buffer(array)
-    del _arrays[x.gb_obj]
+    taken = [
+        name
+        for name, count in _count_references(arrays).items()
+        if count == _ALONE != -1 and arrays[name].flags.owndata
+    ]
+    owned = {name: _ownable_copy(arrays[name], "C") for name in arrays if name not in taken}
+    try:
+        for name in taken:
+            arrays[name].flags.writeable = True
+            owned[name] = _ownable(arrays[name], "C")
+        with _container(x) as c:
+            vectors = [getattr(c, name) for name in owned]
+            types = [ffi.new("GrB_Type*") for _ in owned]
+            _rebuild(
+                x,
+                c,
+                map(lib.GxB_Vector_type, types, vectors),
+                _load(vectors, map(_first, types), owned.values(), lib.GrB_DEFAULT),
+                map(unclaim_buffer, owned.values()),
+            )
+    except BaseException:
+        for name in taken:
+            arrays[name].flags.writeable = False
+        raise
+    forget(x)

@@ -1000,7 +1000,8 @@ class ss:
 
         Returns
         -------
-        dict, with the same keys as from ``export``. The indices are int32 or int64, as stored.
+        dict, with the same keys as from ``export``. The indices are int32 or int64, as stored, but
+        ``indptr`` can be uint32 if there are 2**31 entries or more.
         If the Matrix is iso, ``values`` repeats the one value without using memory for it.
 
         See Also
