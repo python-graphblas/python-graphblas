@@ -41,8 +41,8 @@ Python 3 wheel. What differs in Pyodide:
 
   - NumPy's default integer is int32, so a NumPy array of integers made without a dtype, such
     as ``np.arange(5)``, makes INT32 Matrix and Vector objects, which wrap past 2**31 - 1.
-    Python ints make INT64, as on other platforms, except in ``gb.io.from_networkx``. Give
-    ``dtype=int`` (INT64) where values or results can be larger.
+    Python ints make INT64, as on other platforms. Give ``dtype=int`` (INT64) where values or
+    results can be larger.
   - GraphBLAS runs single-threaded, since Pyodide has no threads.
   - A computation that asks for 4 GiB of memory or more at once crashes Pyodide instead of
     raising ``OutOfMemory``, because of a bug in SuiteSparse:GraphBLAS on 32-bit platforms.
