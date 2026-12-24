@@ -853,3 +853,73 @@ def test_indexbinaryop_needs_suitesparse_9_4(monkeypatch):
     )
     with pytest.raises(RuntimeError, match=match):
         gb.indexbinary.ss.register_new("plus_theta", cdef, "FP64", "FP64", "FP64", "FP64")
+
+
+# Run in a subprocess: a regression reads freed memory or frees it twice, which aborts the
+# process at times. The environment variables make that more likely on macOS and with glibc.
+_SERIALIZE_IN_THREADS_PROBE = """
+import threading
+
+import numpy as np
+
+import graphblas as gb
+from graphblas import Matrix, Vector, dtypes
+
+print("package: " + gb.__file__)
+udt = dtypes.register_anonymous([("x", np.int64), ("y", np.float64)])
+v = Vector(udt, 100)
+v << (1, 2.0)
+A = Matrix(udt, 10, 10)
+A << (1, 2.0)
+for obj in [v, A]:
+    obj.wait()
+    expected = obj.dup().ss.serialize().tobytes()
+    blobs = set()
+
+    def run():
+        for _ in range(1000):
+            blobs.add(obj.ss.serialize().tobytes())
+
+    threads = [threading.Thread(target=run) for _ in range(4)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert blobs == {expected}
+    new = type(obj).ss.deserialize(expected)
+    assert new.dtype == udt
+    assert new.to_coo()[-1].tolist() == obj.to_coo()[-1].tolist()
+print("done")
+"""
+
+
+def test_serialize_one_object_in_threads():
+    _run_probe(_SERIALIZE_IN_THREADS_PROBE, MallocScribble="1", MALLOC_PERTURB_="165")
+
+
+@pytest.mark.parametrize("kind", ["Vector", "Matrix"])
+def test_serialize_names_object_once(monkeypatch, kind):
+    """Another thread may be reading the name while it serializes the same object."""
+    from graphblas.core.ss import _utils
+
+    names = []
+
+    class Lib:
+        def __getattr__(self, name):
+            func = getattr(gb.core.lib, name)
+            if name != f"GrB_{kind}_set_String":
+                return func
+
+            def set_string(obj, value, field):
+                names.append(gb.core.ffi.string(value))
+                return func(obj, value, field)
+
+            return set_string
+
+    monkeypatch.setattr(_utils, "lib", Lib())
+    udt = gb.dtypes.register_anonymous([("x", np.int64), ("y", np.float64)])
+    x = gb.Vector(udt, 3) if kind == "Vector" else gb.Matrix(udt, 3, 3)
+    blob = x.ss.serialize()
+    assert len(names) == 1
+    assert (x.ss.serialize() == blob).all()
+    assert len(names) == 1

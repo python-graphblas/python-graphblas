@@ -1,10 +1,11 @@
 import hashlib
 import itertools
 import re
+import threading
 
 from suitesparse_graphblas.utils import unclaim_buffer
 
-from ...exceptions import _error_code_lookup
+from ...exceptions import _error_code_lookup, check_status_carg
 from .. import _has_numba, ffi, lib
 from ..dtypes import _string_to_dtype
 
@@ -106,6 +107,28 @@ def _jit_c_source(name, funcname, jit_c_definition, types=()):
         return c_name
 
     return c_name, re.sub(rf"\b{re.escape(funcname)}\b", rename, jit_c_definition)
+
+
+_name_lock = threading.Lock()
+
+
+def _set_object_name(obj, name):
+    """Set the ``GrB_NAME`` of a Matrix or Vector to ``name``, a C string, if it is not that yet.
+
+    Setting it frees the old name, which another thread that serializes ``obj`` may be reading.
+    """
+    kind = "Vector" if obj.ndim == 1 else "Matrix"
+    carg = obj._carg
+    size = ffi.new("size_t*")
+    with _name_lock:
+        status = getattr(lib, f"GrB_{kind}_get_SIZE")(carg, size, lib.GrB_NAME)
+        check_status_carg(status, kind, carg)
+        old = ffi.new("char[]", size[0])
+        status = getattr(lib, f"GrB_{kind}_get_String")(carg, old, lib.GrB_NAME)
+        check_status_carg(status, kind, carg)
+        if ffi.string(old) != ffi.string(name):
+            status = getattr(lib, f"GrB_{kind}_set_String")(carg, name, lib.GrB_NAME)
+            check_status_carg(status, kind, carg)
 
 
 # Here rather than in matrix.py, so vector.py can decorate with njit before it imports
