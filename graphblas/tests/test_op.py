@@ -1594,6 +1594,35 @@ def test_lazy_op_first_used_by_threads_at_once():
         assert all(x is got[0] for x in got), namespace
 
 
+@skip_on_emscripten("no threads")
+def test_from_string_while_another_thread_builds_the_op():
+    """A lazily registered op can be looked up by its name while another thread builds it.
+
+    Fails if the lookup finds the name neither in the namespace nor in its delayed table.
+    """
+    import threading
+    import time
+
+    started = threading.Event()
+    built = object()
+
+    def build():
+        started.set()
+        time.sleep(0.05)  # so that the lookup happens during the build
+        return built
+
+    binary._delayed["_race_op"] = (build, {})
+    thread = threading.Thread(target=lambda: binary._race_op)
+    try:
+        thread.start()
+        assert started.wait(timeout=60)
+        assert binary.from_string("_race_op") is built
+    finally:
+        thread.join()
+        binary._delayed.pop("_race_op", None)
+        vars(binary).pop("_race_op", None)
+
+
 def test_lazy_op_whose_build_fails_is_dropped():
     """A lazily registered op whose build raises is gone after its first use.
 

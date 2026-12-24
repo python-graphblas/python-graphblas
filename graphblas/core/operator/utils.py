@@ -14,6 +14,7 @@ from ... import (
     unary,
 )
 from ...dtypes import UINT64, lookup_dtype, unify
+from .. import _lazy_lock
 from ..expr import InfixExprBase
 from ..udt import _monoid_pair_type
 from .base import (
@@ -398,6 +399,10 @@ def _from_string(string, module, mapping, example):
             f'Bad {name} string: {string!r}.  "]" not matched by "[".  Example usage: {example!r}'
         )
     names = module.__dir__()  # hasattr is slow if it fails, because it looks for similar names
+    if base not in names and base not in mapping:
+        with _lazy_lock:  # an op that another thread is building is not listed until that is done
+            if base in vars(module):
+                names.add(base)
     if base in mapping:
         op = mapping[base]
         if isinstance(op, str):
