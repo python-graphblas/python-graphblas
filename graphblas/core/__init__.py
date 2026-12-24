@@ -1,3 +1,4 @@
+import os
 import threading
 
 try:
@@ -15,6 +16,31 @@ else:
 # can get other lazy names (a semiring gets its binary op and monoid), and since the
 # numpy namespaces call _build_delayed while they hold it.
 _lazy_lock = threading.RLock()
+
+# The names being built, each as ``(namespace, delayed, key, item)``. All but the first are
+# built for the one before. Only the thread that has the lock changes this.
+_building = []
+
+
+def _reinit_after_fork():
+    """In a forked child, undo the builds of a thread that the child does not have.
+
+    If another thread was building at the fork, the child gets the lock as held by it, and would
+    wait forever. The names it was building go back to be built in the child.
+    """
+    if _lazy_lock.acquire(blocking=False):
+        # It was free, or the build itself has forked, and then goes on in the child too
+        _lazy_lock.release()
+        return
+    _lazy_lock._at_fork_reinit()
+    for namespace, delayed, key, item in _building:
+        if key not in namespace:
+            delayed[key] = item
+    _building.clear()
+
+
+if hasattr(os, "register_at_fork"):  # pragma: no branch (not on Windows)
+    os.register_at_fork(after_in_child=_reinit_after_fork)
 
 
 def _build_delayed(namespace, delayed, key, build=None):
@@ -37,20 +63,24 @@ def _build_delayed(namespace, delayed, key, build=None):
             return namespace[key]
         if key not in delayed:
             return None
-        # Pop first: registering the name, as most builds do, raises while it is in ``delayed``
-        item = delayed.pop(key)
+        item = delayed[key]
+        _building.append((namespace, delayed, key, item))
         try:
+            # Do this first: registering the name, as most builds do, raises while it is delayed
+            del delayed[key]
             if build is None:
                 func, kwargs = item
                 rv = func(**kwargs)
             else:
                 rv = build(key, item)
+            namespace[key] = rv
         except Exception:
             raise
         except BaseException:
             delayed[key] = item
             raise
-        namespace[key] = rv
+        finally:
+            _building.pop()
         return rv
 
 

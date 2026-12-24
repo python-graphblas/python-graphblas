@@ -1496,6 +1496,94 @@ def test_lazy_op_whose_build_is_interrupted_is_built_again():
         vars(binary).pop("_interrupted_op", None)
 
 
+_FORK_SCRIPT = """
+import os, signal, sys, threading, warnings
+warnings.simplefilter("ignore", DeprecationWarning)  # fork() of a process with threads
+import graphblas as gb
+
+gb.init(sys.argv[1], blocking=False)
+from graphblas import binary, op
+
+parent = os.getpid()
+started, stop = threading.Event(), threading.Event()
+children = []
+
+
+def build_slowly():
+    started.set()
+    if os.getpid() == parent:
+        stop.wait()
+    return "slow"
+
+
+def build_and_fork():
+    pid = os.fork()
+    if pid == 0:
+        signal.alarm(30)
+    children.append(pid)
+    return "forked"
+
+
+def get(name):
+    "Get it from another thread, which must wait if this one still has the lock."
+    out = []
+    thread = threading.Thread(target=lambda: out.append(getattr(op, name, None)))
+    thread.start()
+    thread.join()
+    return out[0]
+
+
+builds = {"_slow": build_slowly, "_forked": build_and_fork, "_other": lambda: "other"}
+for name, build in builds.items():
+    binary._delayed[name] = (build, {})
+    op._delayed[name] = binary
+
+if sys.argv[2] == "other thread":
+    thread = threading.Thread(target=lambda: op._slow)  # this builds binary._slow too
+    thread.start()
+    started.wait()
+    assert "_slow" not in {*op._delayed, *binary._delayed, *vars(op), *vars(binary)}
+    children.append(os.fork())
+    if children[0] == 0:
+        signal.alarm(30)  # end the child if it waits forever
+        ok = (get("_other"), get("_slow"), binary._slow) == ("other", "slow", "slow")
+        os._exit(0 if ok else 3)
+    stop.set()
+    thread.join()
+    assert op._slow == binary._slow == "slow"
+else:
+    ok = (op._forked, binary._forked, get("_other")) == ("forked", "forked", "other")
+    if children[0] == 0:
+        os._exit(0 if ok else 3)
+    assert ok
+_, status = os.waitpid(children[0], 0)
+print("child exit", os.waitstatus_to_exitcode(status))
+"""
+
+
+@pytest.mark.skipif("not hasattr(os, 'fork')")
+@pytest.mark.parametrize("who_builds", ["other thread", "same thread"])
+def test_fork_while_a_lazy_op_is_built(who_builds):
+    """A child forked during the build of a lazily registered op can use that op and others.
+
+    The child does not have the thread that was building. Fails if the child waits forever for
+    that thread's lock, or finds the name neither in the namespace nor in its delayed table. If
+    the build itself forks, it goes on in the child, so there the lock must stay as it is.
+    """
+    repo_root = Path(__file__).resolve().parents[2]
+    result = subprocess.run(
+        [sys.executable, "-c", _FORK_SCRIPT, gb.backend, who_builds],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=120,
+        env=dict(os.environ, PYTHONPATH=str(repo_root)),
+    )
+    report = f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+    assert result.returncode == 0, report
+    assert "child exit 0" in result.stdout, report
+
+
 def test_positional():
     assert not unary.exp.is_positional
     assert not unary.abs[bool].is_positional
