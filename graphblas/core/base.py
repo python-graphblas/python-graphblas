@@ -11,7 +11,7 @@ from ..exceptions import DomainMismatch, NotImplementedException, check_status
 from . import NULL, ffi, lib
 from .descriptor import Descriptor
 from .descriptor import lookup as descriptor_lookup
-from .expr import AmbiguousAssignOrExtract, Updater
+from .expr import _ALL_INDICES, AmbiguousAssignOrExtract, Updater
 from .literals import _literal_store_dtype
 from .mask import (
     ComplementedStructuralMask,
@@ -255,6 +255,38 @@ def call(cfunc_name, args):
     if rec is not None:
         rec.record(cfunc_name, args)
     return rv
+
+
+# The dtype of a Python number, as ``lookup_dtype`` gives it
+_LITERAL_DTYPE_NAMES = {bool: "BOOL", int: "INT64", float: "FP64"}
+
+
+def _assign_literal(output, value, mask, accum, replace, opts):
+    """Compute ``output(mask, accum, replace) << value`` for a Python bool, int or float.
+
+    This makes the same GraphBLAS call as ``output(mask, accum, replace)[...] = value``
+    without resolving the indices and creating a Scalar and an expression, which take
+    most of the time when ``output`` is small. An algorithm such as BFS does this once
+    per iteration.
+    """
+    if mask is not None:
+        mask = _check_mask(mask, output, strict_kind=True)
+    if accum is None and (mask is None or mask.complement and mask.value):
+        # When every element is assigned, SuiteSparse:GraphBLAS 10.5.3 subtracts unfinished
+        # deletions from the new nvals. A complemented value mask may select every element.
+        output.wait()
+    desc = descriptor_lookup(
+        mask_complement=mask is not None and mask.complement,
+        mask_structure=mask is not None and mask.structure,
+        output_replace=replace,
+        **opts,
+    )
+    args = [output, mask, accum, value]
+    for size in output.shape:
+        args += [_ALL_INDICES, size]
+    args.append(desc)
+    kind = "Vector" if output.ndim == 1 else "Matrix"
+    call(f"GrB_{kind}_assign_{_LITERAL_DTYPE_NAMES[type(value)]}", args)
 
 
 def _expect_type_message(
@@ -558,6 +590,14 @@ class BaseType:
         return self._update(expr, opts=opts)
 
     def _update(self, expr, mask=None, accum=None, replace=False, input_mask=None, *, opts):
+        if (
+            type(expr) in _LITERAL_DTYPE_NAMES
+            and not self._is_scalar
+            and input_mask is None
+            and _literal_store_dtype(self.dtype, expr) is None
+        ):
+            _assign_literal(self, expr, mask, accum, replace, opts)
+            return
         if not isinstance(expr, BaseExpression):
             if isinstance(expr, AmbiguousAssignOrExtract):
                 if expr._is_scalar and self._is_scalar:
