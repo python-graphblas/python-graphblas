@@ -63,7 +63,14 @@ def _resolve_serialized_dtype(data_obj, data_nbytes, obj_kind):
             return _string_to_dtype(_DTYPE_OF_C_NAME.get(dtype_name, dtype_name))
         except (ValueError, TypeError, SyntaxError):
             pass
-    return _string_to_dtype(_serialized_name(data_obj, data_nbytes, obj_kind))
+    try:
+        return _string_to_dtype(_serialized_name(data_obj, data_nbytes, obj_kind))
+    except (ValueError, TypeError, SyntaxError) as exc:
+        # serialize stores no name for an anonymous UDT whose dtype string is too long
+        raise ValueError(
+            f"{obj_kind} deserialize cannot tell the dtype of this user-defined type; "
+            "pass it as `dtype=`"
+        ) from exc
 
 
 def _serialized_c_name(data_obj, data_nbytes, obj_kind):

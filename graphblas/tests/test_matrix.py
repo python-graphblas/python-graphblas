@@ -4652,6 +4652,32 @@ def test_ss_pack_hyperhash(A):
         assert C.ss.unpack_hyperhash() is not None  # May or may not be computed
 
 
+@pytest.mark.skipif("not suitesparse")
+def test_ss_import_hypercsr_scalar_value_is_iso():
+    """A 0-d value for ``import_hypercsr`` makes an iso Matrix, as for the other imports."""
+    A = Matrix.ss.import_hypercsr(
+        rows=[0, 2], indptr=[0, 1, 2], col_indices=[1, 0], values=np.array(5.0), nrows=3, ncols=2
+    )
+    assert A.ss.is_iso
+    assert A.isequal(Matrix.from_coo([0, 2], [1, 0], 5.0, nrows=3, ncols=2), check_dtype=True)
+
+
+@pytest.mark.skipif("not suitesparse")
+def test_ss_pack_hyperhash_round_trip():
+    n = 5000  # SuiteSparse makes a hyper_hash only for more than 1024 non-empty rows
+    C = Matrix.from_coo(np.arange(n) * 1000, np.arange(n), np.arange(n), nrows=n * 1000, ncols=n)
+    C.ss.config["sparsity_control"] = "hypersparse"
+    expected = C.dup()
+    Y = C.ss.unpack_hyperhash(compute=True)
+    assert Y.shape == (Y.nrows, Y.ncols)
+    assert Y.nrows == C.nrows
+    assert C.ss.unpack_hyperhash() is None
+    C.ss.pack_hyperhash(Y)
+    assert Y.gb_obj[0] == gb.core.NULL
+    assert C.ss.unpack_hyperhash() is not None
+    assert C.isequal(expected, check_dtype=True)
+
+
 def test_to_dicts_from_dicts(A):
     assert A.isequal(Matrix.from_dicts(A.to_dicts(), int))
     assert A.isequal(Matrix.from_dicts(A.T.to_dicts("columnwise")))
@@ -4918,6 +4944,13 @@ def test_ss_import_sizes_given_as_scalars(autocompute_on):
                 B = import_(**pieces)
                 assert [type(x) for x in B.shape] == [int, int]
                 assert B.isequal(A)
+
+
+@pytest.mark.parametrize("shape", [(3, 0), (0, 3), (0, 0)])
+def test_from_dense_with_a_zero_dimension(shape):
+    A = Matrix.from_dense(np.zeros(shape))
+    assert A.isequal(Matrix(float, *shape), check_dtype=True)
+    assert A.to_dense().shape == shape
 
 
 def test_to_dense_from_dense():
