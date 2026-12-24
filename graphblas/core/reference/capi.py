@@ -16,7 +16,7 @@ import cffi
 import numpy as np
 
 from . import info, operations, types
-from .extensions import add_complex, add_extensions, add_positional
+from .extensions import add_extensions, add_positional
 from .info import DomainMismatch, Error, InvalidObject, InvalidValue, NullPointer
 from .operations import ALL, Descriptor
 from .operators import (
@@ -54,8 +54,6 @@ _opaque_types = "".join(
 )
 ffi.cdef(f"""
     typedef uint64_t GrB_Index;
-    typedef float _Complex GxB_FC32_t;
-    typedef double _Complex GxB_FC64_t;
     typedef enum {{{_info_codes}}} GrB_Info;
     {_opaque_types}
 """)
@@ -64,8 +62,6 @@ _C_TYPES = {
     "BOOL": "_Bool",
     "FP32": "float",
     "FP64": "double",
-    "FC32": "GxB_FC32_t",
-    "FC64": "GxB_FC64_t",
     **{t.name: f"{t.name.lower()}_t" for t in types.INTEGERS},
 }
 _INDEX_MAX = 2**60 - 1
@@ -213,17 +209,12 @@ def _api(signature, **bound):
 
 
 def _typed(signature):
-    """``_api`` for a family of functions: ``{T}`` in the name stands for each type, or UDT.
-
-    The names of those for complex numbers start with GxB, since the C API has no complex type.
-    """
+    """``_api`` for a family of functions: ``{T}`` in the name stands for each type, or UDT."""
 
     def decorator(func):
         for type_ in [*_types.values(), None]:
             t = "UDT" if type_ is None else type_.name
             text = signature.replace("{T}", t)
-            if type_ in types.COMPLEX:
-                text = text.replace("GrB_", "GxB_", 1)
             _api(text, type_=type_)(func)
         return func
 
@@ -231,10 +222,6 @@ def _typed(signature):
 
 
 _types = types.BUILTINS
-try:
-    ffi.typeof("GxB_FC64_t")
-except KeyError:  # pragma: no cover (cffi 1.17 in Pyodide 0.29 has no complex types)
-    _types = {t.name: t for t in types.REALS}
 
 
 def _desc(desc):
@@ -337,7 +324,7 @@ def _type_get_string(type_, out, field):
 
 def _type_name(type_):
     if type_.is_builtin:
-        return f"{'GxB' if type_ in types.COMPLEX else 'GrB'}_{type_}".encode()
+        return f"GrB_{type_}".encode()
     return type_.strings.get(lib["GrB_NAME"], b"")
 
 
@@ -976,11 +963,9 @@ _MASK_FLAGS = {lib["GrB_COMP"], lib["GrB_STRUCTURE"], lib["GrB_COMP_STRUCTURE"]}
 _all_indices = ffi.new("GrB_Index*")  # only its address matters
 lib["GrB_ALL"] = ffi.cast("GrB_Index*", _all_indices)
 for _type in _types.values():
-    lib[f"{'GxB' if _type in types.COMPLEX else 'GrB'}_{_type}"] = _new_handle("Type", _type)
+    lib[f"GrB_{_type}"] = _new_handle("Type", _type)
 _operators = predefined()
 add_extensions(_operators)
-if "FC64" in _types:
-    add_complex(_operators)
 add_positional(_operators)
 for _name, _op in _operators.items():
     _kind = "BinaryOp" if isinstance(_op, BinaryOp) else type(_op).__name__

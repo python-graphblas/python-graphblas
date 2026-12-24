@@ -699,9 +699,8 @@ def test_dtype_to_string_aligned_outer_packed_inner():
 
 
 def test_has_complex():
-    """Complex numbers are an extension: the backend for the standard C API has none."""
-    if gb.backend != "reference":  # it has them if the installed cffi does
-        assert dtypes._supports_complex == suitesparse
+    """Only SuiteSparse has complex."""
+    assert dtypes._supports_complex == suitesparse
 
 
 def test_has_ss_attribute():

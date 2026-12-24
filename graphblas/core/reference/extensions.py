@@ -15,24 +15,18 @@ from .operators import (
     _LOGICAL,
     IGNORES,
     BinaryOp,
-    IndexUnaryOp,
     Monoid,
     PositionalOp,
     Semiring,
     UnaryOp,
     _divide,
-    _first,
-    _identity,
     _identity_true,
     _oneb,
     _second,
 )
 from .types import (
     BOOL,
-    FC32,
-    FC64,
     FLOATS,
-    FP32,
     FP64,
     INT8,
     INT32,
@@ -199,84 +193,6 @@ def add_extensions(ops):
             identity = t.array(0 if name in {"BOR", "BXOR"} else np.iinfo(t.np_type).max)
             add(Monoid, f"GxB_{name}_{t}_MONOID", ops[f"GrB_{name}_{t}"], identity)
     _add_semirings(ops, unsigned)
-
-
-def _parts(func):
-    """Apply a function of real numbers to the real and imaginary parts."""
-
-    def on_parts(x):
-        z = np.empty_like(x)
-        z.real = func(x.real)
-        z.imag = func(x.imag)
-        return z
-
-    return on_parts
-
-
-def _complex_sign(x):
-    size = np.abs(x)
-    return np.where(size == 0, 0, x / np.where(size == 0, 1, size)).astype(x.dtype)
-
-
-def _power_of_complex(x, y):
-    z = np.where(np.isnan(x) | np.isnan(y), complex(np.nan, np.nan), np.power(x, y))
-    return z.astype(x.dtype)
-
-
-_COMPLEX_MATH = {
-    **{name: func for name, func in _MATH.items() if name != "CBRT"},
-    **{name: _parts(_MATH[name]) for name in ("CEIL", "FLOOR", "TRUNC", "ROUND")},
-    "SIGNUM": _complex_sign,
-    "IDENTITY": _identity,
-    "AINV": np.negative,
-    "MINV": np.reciprocal,
-    "ONE": np.ones_like,
-    "CONJ": np.conjugate,
-}
-_COMPLEX_TO_REAL = {"CREAL": np.real, "CIMAG": np.imag, "CARG": np.angle, "ABS": np.abs}
-_COMPLEX_BINARY = {
-    "FIRST": _first,
-    "SECOND": _second,
-    "ANY": _second,
-    "PAIR": _oneb,
-    "ONEB": _oneb,
-    "PLUS": np.add,
-    "MINUS": np.subtract,
-    "RMINUS": lambda x, y: y - x,
-    "TIMES": np.multiply,
-    "DIV": np.divide,
-    "RDIV": lambda x, y: y / x,
-    "POW": _power_of_complex,
-}
-
-
-def add_complex(ops):
-    """Add the operators on complex numbers, which are all extensions of SuiteSparse."""
-    for t, real in ((FC32, FP32), (FC64, FP64)):
-        for name, func in _COMPLEX_MATH.items():
-            ops[f"GxB_{name}_{t}"] = UnaryOp(name, t, t, func)
-        for name, func in _COMPLEX_TO_REAL.items():
-            ops[f"GxB_{name}_{t}"] = UnaryOp(name, real, t, func)
-        for name, func in (("ISINF", np.isinf), ("ISNAN", np.isnan), ("ISFINITE", np.isfinite)):
-            ops[f"GxB_{name}_{t}"] = UnaryOp(name, BOOL, t, func)
-        for name, func in _COMPLEX_BINARY.items():
-            ops[f"GxB_{name}_{t}"] = BinaryOp(name, t, t, t, func, IGNORES.get(func, ""))
-        for name in ("EQ", "NE"):
-            func = _COMPARE[name]
-            ops[f"GxB_{name}_{t}"] = BinaryOp(name, BOOL, t, t, func)
-            ops[f"GxB_IS{name}_{t}"] = BinaryOp(f"IS{name}", t, t, t, _in_type(func, t))
-            ops[f"GxB_VALUE{name}_{t}"] = IndexUnaryOp(
-                f"VALUE{name}", BOOL, t, t, lambda x, i, j, y, func=func: func(x, y)
-            )
-        ops[f"GxB_CMPLX_{real}"] = BinaryOp(
-            "CMPLX", t, real, real, lambda x, y, t=t: (x + 1j * y).astype(t.np_type)
-        )
-        for plus, identity in (("PLUS", 0), ("TIMES", 1), ("ANY", 0)):
-            monoid = Monoid(plus, ops[f"GxB_{plus}_{t}"], t.array(identity))
-            ops[f"GxB_{plus}_{t}_MONOID"] = monoid
-            for times in _COMPLEX_BINARY.keys() - {"ANY", "ONEB", "POW"}:
-                name = f"GxB_{plus}_{times}_{t}"
-                ops[name] = Semiring(name, monoid, ops[f"GxB_{times}_{t}"])
 
 
 def _index(which, plus, type_):

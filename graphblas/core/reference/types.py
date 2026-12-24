@@ -36,14 +36,11 @@ UINT32 = Type("UINT32", np.uint32)
 UINT64 = Type("UINT64", np.uint64)
 FP32 = Type("FP32", np.float32)
 FP64 = Type("FP64", np.float64)
-FC32 = Type("FC32", np.complex64)
-FC64 = Type("FC64", np.complex128)
 
 INTEGERS = (INT8, INT16, INT32, INT64, UINT8, UINT16, UINT32, UINT64)
 FLOATS = (FP32, FP64)
 REALS = (BOOL, *INTEGERS, *FLOATS)
-COMPLEX = (FC32, FC64)
-BUILTINS = {t.name: t for t in (*REALS, *COMPLEX)}
+BUILTINS = {t.name: t for t in REALS}
 
 
 def user_type(size):
@@ -69,8 +66,6 @@ def cast(values, from_type, to_type):
     check_cast(from_type, to_type)
     if to_type is BOOL:
         return values != 0
-    if values.dtype.kind == "c" and to_type.np_type.kind != "c":
-        values = values.real
     if values.dtype.kind == "f" and to_type.np_type.kind in "iu":
         limits = np.iinfo(to_type.np_type)
         low = values <= limits.min
