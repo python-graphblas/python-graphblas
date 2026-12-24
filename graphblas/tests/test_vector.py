@@ -1073,6 +1073,15 @@ def test_reduce_agg_count_exists_outputs(v):
     assert w.reduce(agg.mean).new() == 1
 
 
+@pytest.mark.parametrize(("dtype", "big"), [("FP32", 2.0**65), ("FP64", 2.0**511)])
+def test_sample_variance_of_large_values(dtype, big):
+    """The square of the sum overflows here, and the sum of the squares does not."""
+    v = Vector.from_coo(range(4), [big, 0, big, 0], dtype=dtype)
+    assert v.reduce(agg.stds).new().isclose(big / 3**0.5, rel_tol=1e-6)
+    A = v._as_matrix()
+    assert A.reduce_columnwise(agg.stds).new()[0].new().isclose(big / 3**0.5, rel_tol=1e-6)
+
+
 def test_reduce_agg_logaddexp2_integers():
     """logaddexp2 on integers computes 2**x in floating point, as on floats."""
     v = Vector.from_coo([0, 1], [-1, -1])
