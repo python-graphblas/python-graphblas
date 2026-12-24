@@ -169,7 +169,8 @@ GrB_SUCCESS = _lib.GrB_SUCCESS
 GrB_NO_VALUE = _lib.GrB_NO_VALUE
 
 # SuiteSparse-specific errors
-_error_code_lookup[_lib.GxB_EXHAUSTED] = StopIteration
+if hasattr(_lib, "GxB_EXHAUSTED"):
+    _error_code_lookup[_lib.GxB_EXHAUSTED] = StopIteration
 if hasattr(_lib, "GxB_JIT_ERROR"):  # Added in 9.4
     _error_code_lookup[_lib.GxB_JIT_ERROR] = JitError
 if hasattr(_lib, "GxB_GPU_ERROR"):  # Added in 10.0

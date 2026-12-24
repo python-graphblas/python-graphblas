@@ -23,7 +23,6 @@ from graphblas import Matrix, Vector
 from graphblas.core import _supports_udfs as supports_udfs  # noqa: F401
 from graphblas.core import base, lib
 from graphblas.core.descriptor import call_in_context
-from graphblas.core.ss.jit_config import jit_lock
 from graphblas.core.utils import libget
 
 from .conftest import autocompute, skip_on_emscripten
@@ -274,7 +273,7 @@ def test_second_thread_waits_for_a_slow_read_in_context(sole_thread, monkeypatch
     assert done == [13]
 
 
-@pytest.mark.skipif("not supports_udfs")
+@pytest.mark.skipif("not supports_udfs or not gb.backend.startswith('suitesparse')")
 def test_second_thread_waits_without_the_jit_lock(sole_thread):
     """The read that the second thread waits for may need the lock that pauses the JIT.
 
@@ -286,6 +285,7 @@ def test_second_thread_waits_without_the_jit_lock(sole_thread):
     namespace = {"_sole": base._sole}
     exec(_READ, namespace)  # noqa: S102
     lock = threading.Lock()
+    from graphblas.core.ss.jit_config import jit_lock
 
     def first():
         share(False, threading.get_ident(), threading.get_ident())

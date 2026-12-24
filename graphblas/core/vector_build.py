@@ -13,13 +13,19 @@ get wrong: another place out of order inside a slice makes GraphBLAS sort, and a
 """
 
 import numpy as np
-from suitesparse_graphblas import lib as ss_lib
 
+from .. import backend
 from . import ffi
-from .ss import version_major, version_minor
-from .ss.context import threadlocal
 
-_HAS_BUG = (10, 0) <= (version_major, version_minor) < (10, 6)
+if backend in {"suitesparse", "suitesparse-vanilla"}:
+    from suitesparse_graphblas import lib as ss_lib
+
+    from .ss import version_major, version_minor
+    from .ss.context import threadlocal
+
+    _HAS_BUG = (10, 0) <= (version_major, version_minor) < (10, 6)
+else:  # Other backends do not share this bug
+    _HAS_BUG = False
 
 
 def may_build_wrongly(indices, vector_size):

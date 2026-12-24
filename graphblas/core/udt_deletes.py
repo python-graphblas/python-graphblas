@@ -15,16 +15,21 @@ We make such a call with ``base.call_deleting``. It pauses the JIT, and leaves a
 MAINT 2026-12-22: remove this when we need SuiteSparse:GraphBLAS 10.6 or newer.
 """
 
+from contextlib import nullcontext
 from weakref import ref
 
 from .. import backend
 from ..exceptions import check_status_carg
 from . import lib
-from .ss import version_major, version_minor
-from .ss.jit_config import jit_paused
 
-# The vanilla backend never compiles kernels
-HAS_BUG = backend == "suitesparse" and (version_major, version_minor) < (10, 6)
+if backend == "suitesparse":
+    from .ss import version_major, version_minor
+    from .ss.jit_config import jit_paused
+
+    HAS_BUG = (version_major, version_minor) < (10, 6)
+else:  # Other backends never compile kernels
+    jit_paused = nullcontext
+    HAS_BUG = False
 
 
 class DeletedEntries:
