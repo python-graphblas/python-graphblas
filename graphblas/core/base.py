@@ -2,7 +2,7 @@ from contextvars import ContextVar
 
 from .. import _config_bool, backend
 from .. import replace as replace_singleton
-from ..exceptions import check_status
+from ..exceptions import DomainMismatch, NotImplementedException, check_status
 from . import NULL
 from .descriptor import lookup as descriptor_lookup
 from .expr import AmbiguousAssignOrExtract, Updater
@@ -555,7 +555,19 @@ class BaseType:
         args.extend(expr_args)
         args.append(desc)
         # Make the GraphBLAS call
-        call(cfunc_name, args)
+        try:
+            call(cfunc_name, args)
+        except (DomainMismatch, NotImplementedException) as exc:
+            if cfunc_name != "GrB_Matrix_reduce_BinaryOp" or str(exc):
+                raise
+            # SuiteSparse 10 gives no error text for a BinaryOp it cannot use as a Monoid. It
+            # can use some that have no ``op.monoid`` (such as BOOL iseq), so this is checked
+            # here and not when the expression is built.
+            raise type(exc)(
+                f"{expr.method_name} does not work with {expr.op}: SuiteSparse:GraphBLAS needs a "
+                "Monoid, or a BinaryOp that it can use as one. Use a Monoid, such as "
+                "monoid.plus, or an Aggregator, such as agg.first."
+            ) from None
         if self._is_scalar:
             if expr._scalar_as_vector:
                 if self._is_cscalar or backend != "suitesparse":
