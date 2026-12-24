@@ -134,6 +134,22 @@ def test_one_thread_leaves_deferred_work(sole_thread, finishers):
 
 
 @pytest.mark.skipif("not has_will_wait")
+@pytest.mark.parametrize("nogil", [False, True])
+def test_compiled_function_finishes_deferred_work(sole_thread, nogil):
+    """Even with one thread, since another may start before the compiled function ends."""
+    pytest.importorskip("numba")
+    from graphblas.compiled import njit
+
+    A = deleted_matrix()
+    v = deleted_vector()
+    assert will_wait(A)
+    assert will_wait(v)
+    njit(nogil=nogil)(lambda A, v: None)(A, v)
+    assert not will_wait(A)
+    assert not will_wait(v)
+
+
+@pytest.mark.skipif("not has_will_wait")
 def test_reads_finish_deferred_work_after_a_second_thread(sole_thread):
     """Once another thread has used GraphBLAS, the same reads finish the deferred work first."""
     A = deleted_matrix()
@@ -658,10 +674,10 @@ import numpy as np
 import graphblas as gb
 
 gb.init(sys.argv[1], blocking=False)
-from graphblas import Matrix, binary, semiring
+from graphblas import Matrix, binary, select, semiring
 from graphblas.core import ffi, lib
 
-kind, rounds = sys.argv[2], int(sys.argv[3])
+kind, rounds, compiled_threads = sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
 if gb.backend == "suitesparse":
     gb.ss.config["jit_c_control"] = "off"
 n = 10_000_000 if kind == "hyper_hash" else 3000
@@ -695,6 +711,18 @@ def will_wait(A):
     return bool(val[0])
 
 
+def is_same(A, other):
+    C = binary.ne(other & A).new()
+    return C.nvals == other.nvals and select.valuene(C, False).new().nvals == 0
+
+
+if compiled_threads:
+    from graphblas.compiled import njit
+
+    is_same = njit(nogil=True)(is_same)
+    small = Matrix.from_coo([0], [0], 1.0)
+    assert is_same(small, small)
+
 for seed in range(rounds):
     # The reference is made apart from A, since on SuiteSparse 9 ``A.dup()`` would finish
     # A's deferred work in place and leave the threads nothing to race on
@@ -707,22 +735,24 @@ for seed in range(rounds):
     barrier = threading.Barrier(8)
     results = []
 
-    def read():
+    def read(i):
         barrier.wait()
         for _ in range(3):
-            if kind == "isequal":
+            if i < compiled_threads:
+                results.append(is_same(A, other))
+            elif kind == "isequal":
                 results.append(A.isequal(other))
             elif kind == "hyper_hash":  # only the second operand needs it
                 results.append(other.isequal(A))
             else:
                 results.append(A.reduce_rowwise().new().isequal(expected))
 
-    threads = [threading.Thread(target=read) for _ in range(8)]
+    threads = [threading.Thread(target=read, args=(i,)) for i in range(8)]
     for t in threads:
         t.start()
     for t in threads:
         t.join()
-    bad += results.count(False)
+    bad += 24 - results.count(True)
     bad += not A.isequal(ref)
 print(f"{kind}: {bad} wrong in {rounds} rounds")
 sys.exit(1 if bad else 0)
@@ -730,20 +760,27 @@ sys.exit(1 if bad else 0)
 
 
 @pytest.mark.slow
+@pytest.mark.parametrize("compiled_threads", [0, 4, 8])
 @pytest.mark.parametrize(
     ("kind", "rounds"),
     [("jumbled", 2), ("isequal", 2), ("zombies", 10), ("pending", 3), ("hyper_hash", 3)],
 )
-def test_threads_reading_deferred_work_at_once(kind, rounds):
+def test_threads_reading_deferred_work_at_once(kind, rounds, compiled_threads):
     """Threads that read an object with deferred work at once get right results, no crash.
+
+    Some of the eight threads may run a function compiled by Numba that releases the GIL.
 
     Without the guard each thread finishes the work in place at the same time: the object
     becomes invalid, results are wrong, and with pending tuples the process crashes.
     """
+    if compiled_threads:
+        pytest.importorskip("numba")
+        if not pytest.importorskip("graphblas.core.compiled.types").IS_SUPPORTED:
+            pytest.skip("compiled functions need another SuiteSparse:GraphBLAS")
     package_root = pathlib.Path(gb.__file__).resolve().parents[1]
     pythonpath = os.pathsep.join(filter(None, [str(package_root), os.environ.get("PYTHONPATH")]))
     result = subprocess.run(
-        [sys.executable, "-c", _RACE_SCRIPT, gb.backend, kind, str(rounds)],
+        [sys.executable, "-c", _RACE_SCRIPT, gb.backend, kind, str(rounds), str(compiled_threads)],
         capture_output=True,
         text=True,
         check=False,
