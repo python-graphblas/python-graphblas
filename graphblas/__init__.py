@@ -87,6 +87,7 @@ _SPECIAL_ATTRS = {
     "Vector",
     "agg",
     "binary",
+    "compiled",
     "core",
     "dtypes",
     "exceptions",
