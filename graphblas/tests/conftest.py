@@ -194,6 +194,28 @@ def _reset_name_counters():
 
 
 @pytest.fixture(autouse=True)
+def _jit_c_control(request):
+    """Run tests of UDTs with SuiteSparse's JIT on, and put its control back after each test.
+
+    Building an operator for a UDT turns the JIT on for the rest of the process. The tests
+    named for UDTs start with it on, so what they cover does not depend on which test ran
+    first. Other tests would only compile C kernels that they do not need.
+    """
+    if gb.backend != "suitesparse" or "jit_c_control" not in gb.ss.config:
+        yield
+        return
+    before = gb.ss.config["jit_c_control"]
+    if "udt" in request.node.name or "subarray" in request.node.name:
+        from graphblas.core.ss.jit_config import _enable_jit_for_udt
+
+        # This does nothing where the JIT does not work, or where the user chose a control.
+        _enable_jit_for_udt()
+    yield
+    if gb.ss.config["jit_c_control"] != before:
+        gb.ss.config["jit_c_control"] = before
+
+
+@pytest.fixture(autouse=True)
 def _stop_a_leaked_recorder():
     """Fail a test that leaves a Recorder running, and stop that Recorder.
 
