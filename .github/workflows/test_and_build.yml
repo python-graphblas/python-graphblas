@@ -79,6 +79,11 @@ jobs:
   build_and_test:
     needs: rngs
     runs-on: ${{ matrix.os }}
+    env:
+      # 0 requires the C accelerator, both to build and to import, and 1 leaves it out (see
+      # graphblas/core/accelerate.py). Each OS tests both. Without this, a build without a compiler
+      # would test only the Python version, and pass.
+      PYTHON_GRAPHBLAS_PURE: ${{ matrix.slowtask == 'pytest_bizarro' && '1' || '0' }}
     defaults:
       run:
         shell: bash -l {0}

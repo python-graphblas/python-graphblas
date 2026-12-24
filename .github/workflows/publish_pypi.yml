@@ -29,6 +29,8 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install build twine
       - name: Build wheel and sdist
+        env:
+          PYTHON_GRAPHBLAS_PURE: "1" # without the C accelerator, so the wheel is for any platform
         run: python -m build --sdist --wheel
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

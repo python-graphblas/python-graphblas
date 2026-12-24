@@ -1,4 +1,5 @@
 recursive-include graphblas *.py
+include graphblas/core/_accel.c
 prune docs
 prune scripts
 include setup.py
