@@ -1066,7 +1066,8 @@ class Matrix(BaseType):
             from the maximum column index found in ``columns``.
         dup_op : :class:`~graphblas.core.operator.BinaryOp`, optional
             Function used to combine values if duplicate indices are found.
-            Leaving ``dup_op=None`` will raise an error if duplicates are found.
+            Leaving ``dup_op=None`` will raise an error if duplicates are found,
+            unless ``values`` is a scalar, in which case duplicates are kept once.
         name : str, optional
             Name to give the Matrix.
 
@@ -1096,20 +1097,15 @@ class Matrix(BaseType):
         # Create the new matrix
         C = cls(dtype, nrows, ncols, name=name)
         if values.ndim == 0:
-            if dup_op is not None:
-                raise ValueError(
-                    "dup_op must be None if values is a scalar so that all "
-                    "values can be identical.  Duplicate indices will be ignored."
-                )
-            if backend == "suitesparse":
-                C.ss.build_scalar(rows, columns, values.tolist())
-            else:
-                values = np.broadcast_to(values, (rows.size, *dtype.np_type.shape))
-                C.build(rows, columns, values, dup_op=binary.any)
-        else:
-            # Add the data
-            # This needs to be the original data to get proper error messages
-            C.build(rows, columns, values, dup_op=dup_op)
+            if dup_op is None or dup_op is binary.any:
+                # Duplicates all have this one value, so the result can be iso-valued
+                if backend == "suitesparse":
+                    C.ss.build_scalar(rows, columns, values.tolist())
+                    return C
+                dup_op = binary.any
+            values = np.broadcast_to(values, (rows.size, *dtype.np_type.shape))
+        # This needs to be the original data to get proper error messages
+        C.build(rows, columns, values, dup_op=dup_op)
         return C
 
     @classmethod
@@ -1147,7 +1143,8 @@ class Matrix(BaseType):
             from the maximum column index found in the edgelist.
         dup_op : :class:`~graphblas.core.operator.BinaryOp`, optional
             Function used to combine values if duplicate indices are found.
-            Leaving ``dup_op=None`` will raise an error if duplicates are found.
+            Leaving ``dup_op=None`` will raise an error if duplicates are found,
+            unless ``values`` is a scalar, in which case duplicates are kept once.
         name : str, optional
             Name to give the Matrix.
 

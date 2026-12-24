@@ -167,8 +167,15 @@ def test_from_coo_scalar():
         assert u.ss.is_iso
         assert u.ss.iso_value == 7
     assert u.reduce(monoid.any).new() == 7
-    with pytest.raises(ValueError, match="dup_op must be None"):
-        Vector.from_coo([0, 1, 1, 3], 7, dup_op=binary.plus)
+    # Given a dup_op, duplicates are combined as with one value per index
+    u2 = Vector.from_coo([0, 1, 1, 3], 7, dup_op=binary.any)
+    assert u2.isequal(u, check_dtype=True)
+    if suitesparse:
+        assert u2.ss.is_iso
+    for dup_op in [binary.plus, "min", monoid.times]:
+        u2 = Vector.from_coo([0, 1, 1, 3], 7, dup_op=dup_op)
+        expected = Vector.from_coo([0, 1, 1, 3], [7, 7, 7, 7], dup_op=dup_op)
+        assert u2.isequal(expected, check_dtype=True)
     u[0] = 0
     if suitesparse:
         with pytest.raises(ValueError, match="not iso"):
