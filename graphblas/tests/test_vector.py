@@ -2668,6 +2668,13 @@ def test_ss_compactify(do_iso):
                 compare(v, w, size=i, asindex=asindex, sort=sort)
                 if not do_iso:
                     compare(v, w, size=i, asindex=asindex, isequal=True, sort=sort)
+    # A size above the number of entries adds none
+    for how, asindex in itertools.product(
+        ["first", "last", "smallest", "largest", "random"], [False, True]
+    ):
+        w = v.ss.compactify(how, 6, asindex=asindex)
+        assert w.size == 6
+        assert_array_equal(w.to_coo()[0], new_indices)
     with pytest.raises(ValueError, match="`how` argument must be one of"):
         v.ss.compactify("bad_how")
 
