@@ -413,8 +413,8 @@ class AmbiguousAssignOrExtract(object if _accel is None else _accel.Index):
         return self.parent.dtype
 
 
-class Updater:
-    __slots__ = "parent", "kwargs", "opts", "__weakref__"
+class Updater(object if _accel is None else _accel.Updater):
+    __slots__ = ("parent", "kwargs", "opts", "__weakref__") if _accel is None else ()
 
     def __init__(self, parent, *, opts, **kwargs):
         self.parent = parent

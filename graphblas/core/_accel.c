@@ -66,9 +66,9 @@ call_descr_get(PyObject *descr, PyObject *obj, PyObject *type)
     return ((descrgetfunc)PyType_GetSlot(TYPE_OF(descr), Py_tp_descr_get))(descr, obj, type);
 }
 
-/* accelerate.py compares these with GraphBLAS */
+/* accelerate.py compares these with GraphBLAS. Errors from -1 to LAST_API_ERROR change nothing. */
 typedef int Info;
-enum { SUCCESS = 0, NO_VALUE = 1 };
+enum { SUCCESS = 0, NO_VALUE = 1, LAST_API_ERROR = -99 };
 
 /* ------------------------------------------------------------------------------------------- */
 /* State. There is one GraphBLAS per process, so one state                                      */
@@ -78,7 +78,10 @@ enum { SUCCESS = 0, NO_VALUE = 1 };
 #define VALUE_FUNCTIONS(X, TYPE, type)                                                            \
     X(GrB_Scalar_setElement_##TYPE, (void *, type))                                               \
     X(GrB_Vector_setElement_##TYPE, (void *, type, uint64_t))                                     \
-    X(GrB_Matrix_setElement_##TYPE, (void *, type, uint64_t, uint64_t))
+    X(GrB_Matrix_setElement_##TYPE, (void *, type, uint64_t, uint64_t))                           \
+    X(GrB_Vector_assign_##TYPE, (void *, void *, void *, type, void *, uint64_t, void *))         \
+    X(GrB_Matrix_assign_##TYPE,                                                                   \
+      (void *, void *, void *, type, void *, uint64_t, void *, uint64_t, void *))
 #define FUNCTIONS(X)                                                                              \
     X(GrB_Scalar_new, (void **, void *))                                                          \
     X(GrB_Vector_new, (void **, void *, uint64_t))                                                \
@@ -92,6 +95,13 @@ enum { SUCCESS = 0, NO_VALUE = 1 };
     X(GrB_Matrix_extractElement_Scalar, (void *, void *, uint64_t, uint64_t))                     \
     X(GrB_Vector_dup, (void **, void *))                                                          \
     X(GrB_Matrix_dup, (void **, void *))                                                          \
+    X(GrB_Vector_wait, (void *, int))                                                             \
+    X(GrB_Matrix_wait, (void *, int))                                                             \
+    X(GrB_Vector_assign, (void *, void *, void *, void *, void *, uint64_t, void *))              \
+    X(GrB_Matrix_assign,                                                                          \
+      (void *, void *, void *, void *, void *, uint64_t, void *, uint64_t, void *))               \
+    X(GxB_Vector_iso, (bool *, void *))                                                           \
+    X(GxB_Matrix_iso, (bool *, void *))                                                           \
     X(GxB_Vector_Option_get_INT32, (void *, int, int32_t *))                                      \
     X(GxB_Matrix_Option_get_INT32, (void *, int, int32_t *))                                      \
     VALUE_FUNCTIONS(X, BOOL, bool)                                                                \
@@ -139,7 +149,7 @@ static struct {
 enum { K_UNKNOWN, K_SCALAR, K_VECTOR, K_MATRIX, K_TRANSPOSED };
 
 static PyTypeObject *Handle_Type, *Index_Type, *Method_Type, *ClassMethod_Type, *Property_Type;
-static PyTypeObject *Plan_Type;
+static PyTypeObject *Plan_Type, *Updater_Type;
 
 /* From ``setup`` in accelerate.py */
 static PyTypeObject *cdata_base;
@@ -155,7 +165,9 @@ static char *(*cffi_to_c_pointer)(PyObject *, PyObject *);
     X(PyTypeObject, np_integer) X(PyObject, make_resolver) X(PyObject, config)                    \
     X(PyObject, sole) X(PyObject, finish_pending)                                                 \
     X(PyTypeObject, VectorExpression) X(PyTypeObject, MatrixExpression)                           \
-    X(PyTypeObject, ScalarExpression) X(PyObject, make_plan)
+    X(PyTypeObject, ScalarExpression) X(PyObject, make_plan)                                      \
+    X(PyTypeObject, Updater) X(PyObject, make_accum) X(PyObject, check_status)                    \
+    X(PyObject, replace_)
 #define DECLARE(type, name) static type *name;
 OBJECTS(DECLARE)
 #undef DECLARE
@@ -164,13 +176,17 @@ static int GxB_SPARSITY_STATUS, GxB_FORMAT;
 static PyTypeObject *ss_types[2]; /* of a Vector and a Matrix; None on the vanilla backend */
 static PyTypeObject *infix_types[3][2]; /* [method][is_matrix] */
 static void *descriptors[32]; /* see ``descriptor_index`` */
+static PyTypeObject *mask_types[2][2]; /* [is_complement][is_structure] */
+static void *GrB_ALL;
+static int GrB_MATERIALIZE, assign_checks;
 
 /* The strings ``str_*`` */
 #define STRINGS(X)                                                                                \
     X(ndim) X(gb_obj) X(name) X(is_cscalar) X(_name_counter) X(_prev_recorder)                    \
     X(dtype) X(size) X(nrows) X(ncols)                                                            \
     X(config) X(autocompute) X(resolved_indexes) X(_value)                                        \
-    X(mxv) X(vxm) X(new)
+    X(mxv) X(vxm) X(new)                                                                          \
+    X(mask) X(accum) X(replace) X(input_mask)
 #define DECLARE(name) static PyObject *str_##name;
 STRINGS(DECLARE)
 #undef DECLARE
@@ -183,7 +199,8 @@ STRINGS(DECLARE)
     X(vexpr, _size) X(mexpr, _nrows) X(mexpr, _ncols)                                             \
     X(sexpr, _is_cscalar) X(sexpr, _scalar_as_vector)                                             \
     X(infix, left) X(infix, right) X(infix, _expr) X(vinfix, _size) X(minfix, _nrows)             \
-    X(minfix, _ncols) X(vmatmul, method_name)
+    X(minfix, _ncols) X(vmatmul, method_name)                                                     \
+    X(mask, parent)
 #define DECLARE(owner, name) static Py_ssize_t owner##_##name;
 SLOTS(DECLARE)
 #undef DECLARE
@@ -1509,7 +1526,7 @@ ss_format(Wrapper *w, PyObject *ss)
 
 enum {
     M_EWISE_ADD, M_EWISE_MULT, M_MATMUL, /* these index infix_types */
-    M_APPLY, M_REDUCE_ROWWISE, M_REDUCE_COLUMNWISE, M_REDUCE
+    M_APPLY, M_REDUCE_ROWWISE, M_REDUCE_COLUMNWISE, M_REDUCE, M_ACCUM
 };
 
 /* What to look at before an update, since it needs a workaround in some cases. The rules are in
@@ -1621,6 +1638,22 @@ plan_new(PyTypeObject *type, PyObject *args, PyObject *kwargs)
 error:
     Py_DECREF(self);
     return NULL;
+}
+
+/* The typed operator of an accumulator, as ``accum_plan(op, handle)`` */
+static PyObject *
+module_accum_plan(PyObject *module, PyObject *args)
+{
+    PyObject *op;
+    unsigned long long handle;
+    if (!PyArg_ParseTuple(args, "OK:accum_plan", &op, &handle))
+        return NULL;
+    Plan *self = (Plan *)PyType_GenericAlloc(Plan_Type, 0);
+    if (self == NULL)
+        return NULL;
+    self->op = Py_NewRef(op);
+    self->op_handle = (void *)(uintptr_t)handle;
+    return (PyObject *)self;
 }
 
 static PyType_Slot plan_slots[] = {
@@ -2036,12 +2069,453 @@ computed_attribute(Wrapper *w, PyObject *expr)
 }
 
 /* ------------------------------------------------------------------------------------------- */
+/* Updates: ``C(mask, accum, replace) << expr``                                                 */
+
+/* The base class of expr.Updater. ``kwargs`` and ``opts`` are made when they are used. */
+typedef struct {
+    PyObject_HEAD
+    PyObject *parent;
+    PyObject *mask;   /* NULL: none */
+    Plan *accum;      /* its typed operator; NULL: none */
+    PyObject *kwargs;
+    PyObject *opts;
+    PyObject *weakrefs;
+    char replace;
+    char is_plain;    /* whether the fields above say it all, without kwargs */
+} UpdaterObject;
+
+static int
+updater_traverse(PyObject *op, visitproc visit, void *arg)
+{
+    UpdaterObject *self = (UpdaterObject *)op;
+    Py_VISIT(TYPE_OF(op));
+    Py_VISIT(self->parent);
+    Py_VISIT(self->mask);
+    Py_VISIT(self->accum);
+    Py_VISIT(self->kwargs);
+    Py_VISIT(self->opts);
+    return 0;
+}
+
+static int
+updater_clear(PyObject *op)
+{
+    UpdaterObject *self = (UpdaterObject *)op;
+    self->is_plain = 0;
+    Py_CLEAR(self->parent);
+    Py_CLEAR(self->mask);
+    Py_CLEAR(self->accum);
+    Py_CLEAR(self->kwargs);
+    Py_CLEAR(self->opts);
+    return 0;
+}
+
+static void
+updater_dealloc(PyObject *op)
+{
+    PyTypeObject *type = TYPE_OF(op);
+    PyObject_GC_UnTrack(op);
+    if (((UpdaterObject *)op)->weakrefs != NULL)
+        PyObject_ClearWeakRefs(op);
+    updater_clear(op);
+    PyObject_GC_Del(op);
+    Py_DECREF(type);
+}
+
+static PyObject *
+updater_get_kwargs(PyObject *op, void *closure)
+{
+    UpdaterObject *self = (UpdaterObject *)op;
+    if (self->kwargs == NULL) {
+        if (!self->is_plain)
+            return missing("kwargs");
+        PyObject *rv = PyDict_New();
+        if (rv == NULL || PyDict_SetItem(rv, str_mask, self->mask ? self->mask : Py_None) < 0
+            || PyDict_SetItem(rv, str_accum, self->accum ? self->accum->op : Py_None) < 0
+            || PyDict_SetItem(rv, str_replace, self->replace ? Py_True : Py_False) < 0
+            || PyDict_SetItem(rv, str_input_mask, Py_None) < 0) {
+            Py_XDECREF(rv);
+            return NULL;
+        }
+        self->kwargs = rv;
+        self->is_plain = 0; /* it may be changed now */
+    }
+    return Py_NewRef(self->kwargs);
+}
+
+static int
+updater_set_kwargs(PyObject *op, PyObject *val, void *closure)
+{
+    UpdaterObject *self = (UpdaterObject *)op;
+    self->is_plain = 0;
+    REPLACE(self->kwargs, Py_XNewRef(val));
+    return 0;
+}
+
+static PyObject *
+updater_get_opts(PyObject *op, void *closure)
+{
+    UpdaterObject *self = (UpdaterObject *)op;
+    if (self->opts == NULL && (self->is_plain || self->kwargs != NULL))
+        self->opts = PyDict_New();
+    if (self->opts == NULL)
+        return PyErr_Occurred() ? NULL : missing("opts");
+    return Py_NewRef(self->opts);
+}
+
+static int
+updater_set_opts(PyObject *op, PyObject *val, void *closure)
+{
+    REPLACE(((UpdaterObject *)op)->opts, Py_XNewRef(val));
+    return 0;
+}
+
+static PyMemberDef updater_members[] = {
+    {"parent", Py_T_OBJECT_EX, offsetof(UpdaterObject, parent), 0, NULL},
+    {"__weaklistoffset__", Py_T_PYSSIZET, offsetof(UpdaterObject, weakrefs), Py_READONLY, NULL},
+    {NULL}};
+static PyGetSetDef updater_getset[] = {
+    {"kwargs", updater_get_kwargs, updater_set_kwargs, NULL, NULL},
+    {"opts", updater_get_opts, updater_set_opts, NULL, NULL},
+    {NULL}};
+static PyType_Slot updater_slots[] = {
+    {Py_tp_doc, "What ``C(mask, accum, replace)`` returns."},
+    {Py_tp_dealloc, updater_dealloc},
+    {Py_tp_traverse, updater_traverse},
+    {Py_tp_clear, updater_clear},
+    {Py_tp_members, updater_members},
+    {Py_tp_getset, updater_getset},
+    {0, NULL}};
+static PyType_Spec updater_spec = {
+    .name = "graphblas.core._accel.Updater",
+    .basicsize = sizeof(UpdaterObject),
+    .flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE | Py_TPFLAGS_HAVE_GC,
+    .slots = updater_slots};
+
+/* Get what a mask reads, and how. Return 0 if it is not one of the four Mask classes. */
+static inline int
+get_mask(PyObject *mask, PyObject **parent, int *complement, int *structure)
+{
+    PyTypeObject *type = TYPE_OF(mask);
+    for (int i = 0; i < 4; i++)
+        if (type == mask_types[i >> 1][i & 1]) {
+            *complement = i >> 1;
+            *structure = i & 1;
+            *parent = SLOT(mask, mask_parent);
+            return *parent != NULL;
+        }
+    return 0;
+}
+
+/* ``C(mask, accum, replace, *, mask=None, accum=None, replace=False)`` for a Vector or Matrix, as
+ * ``__call__`` */
+static PyObject *
+make_updater(Wrapper *w, PyObject *const *args, Py_ssize_t nargs, PyObject *kwnames)
+{
+    PyObject *mask = NULL, *accum = NULL, *parent;
+    int replace = 0, complement, structure;
+    if (nargs < 1 || nargs > 4 || (TYPE_OF(args[0]) != Vector && TYPE_OF(args[0]) != Matrix))
+        return FALLBACK;
+    int code = type_code(((Handle *)args[0])->dtype);
+    if (code < 0)
+        return FALLBACK;
+    for (Py_ssize_t i = 1; i < nargs; i++) {
+        if (args[i] == replace_)
+            replace = 1;
+        else if (get_mask(args[i], &parent, &complement, &structure)) {
+            if (mask != NULL)
+                return FALLBACK;
+            mask = args[i];
+        }
+        else if (accum != NULL)
+            return FALLBACK;
+        else
+            accum = args[i];
+    }
+    Py_ssize_t nkw = kwnames == NULL ? 0 : PyTuple_Size(kwnames);
+    for (Py_ssize_t k = 0; k < nkw; k++) {
+        PyObject *key = PyTuple_GetItem(kwnames, k), *val = args[nargs + k];
+        if (key == str_mask) {
+            if (val == Py_None)
+                continue;
+            if (mask != NULL || !get_mask(val, &parent, &complement, &structure))
+                return FALLBACK;
+            mask = val;
+        }
+        else if (key == str_accum) {
+            if (val == Py_None)
+                continue;
+            if (accum != NULL)
+                return FALLBACK;
+            accum = val;
+        }
+        else if (key == str_replace && (val == Py_True || val == Py_False))
+            replace |= val == Py_True;
+        else
+            return FALLBACK;
+    }
+    if (replace && mask == NULL)
+        return FALLBACK;
+    Plan *plan = NULL;
+    if (accum != NULL) {
+        uint32_t key = 1u | M_ACCUM << 1 | (uint32_t)code << 10;
+        plan = find_plan(accum, key);
+        if (plan == NULL) {
+            PyObject *rv = PyObject_Vectorcall(w->fallback, args, nargs, kwnames);
+            if (rv != NULL
+                && keep_plan(accum, key,
+                             PyObject_CallFunctionObjArgs(make_accum, accum, rv, NULL)) < 0)
+                Py_CLEAR(rv);
+            return rv;
+        }
+        if (plan->op_handle == NULL)
+            return FALLBACK;
+    }
+    UpdaterObject *self = (UpdaterObject *)PyType_GenericAlloc(Updater, 0);
+    if (self == NULL)
+        return NULL;
+    self->parent = Py_NewRef(args[0]);
+    self->mask = Py_XNewRef(mask);
+    self->accum = (Plan *)Py_XNewRef((PyObject *)plan);
+    self->replace = (char)replace;
+    self->is_plain = 1;
+    return (PyObject *)self;
+}
+
+/* What an update passes besides the expression */
+typedef struct {
+    PyObject *output, *mask, *mask_parent;
+    void *out, *mask_handle, *accum;
+    int is_matrix, code, replace, complement, structure;
+    uint64_t n, m; /* the shape; m is 1 for a Vector */
+} Update;
+
+/* Whether the ``checks`` of a plan find nothing that needs a workaround. Called without the GIL. */
+static bool
+is_safe(const Update *u, int checks, void *x, void *y, int same_input, int x_matrix, int y_matrix)
+{
+    uint64_t nvals = 0, y_nvals = 0;
+    bool is_iso = false;
+    if (checks & LEAVE_TO_PYTHON)
+        return false;
+    if (checks & CHECK_ISO_OUTPUT) {
+        Info info =
+            u->is_matrix ? GxB_Matrix_iso(&is_iso, u->out) : GxB_Vector_iso(&is_iso, u->out);
+        if (info != SUCCESS || is_iso)
+            return false;
+    }
+    if ((checks & CHECK_FULL_MASK) && !u->complement) {
+        Info info = u->is_matrix ? GrB_Matrix_nvals(&nvals, u->mask_handle)
+                                 : GrB_Vector_nvals(&nvals, u->mask_handle);
+        /* as doubles, since the number of elements may not fit in 64 bits */
+        if (info != SUCCESS || (double)nvals >= (double)u->n * (double)u->m)
+            return false;
+    }
+    if ((checks & CHECK_REPLACED_INPUT) && u->replace
+        && (same_input || u->mask_parent == u->output))
+        return false;
+    if ((checks & CHECK_LARGE_PRODUCT) && !u->complement && (u->n > 257 || u->m > 257)) {
+        Info info = x_matrix ? GrB_Matrix_nvals(&nvals, x) : GrB_Vector_nvals(&nvals, x);
+        if (info == SUCCESS && y != NULL)
+            info = y_matrix ? GrB_Matrix_nvals(&y_nvals, y) : GrB_Vector_nvals(&y_nvals, y);
+        if (info != SUCCESS || nvals > 256 || y_nvals > 256)
+            return false;
+    }
+    return true;
+}
+
+/* After an update in place failed. GraphBLAS returns an API error before it changes anything, so
+ * Python may make the call again, and raise. */
+static PyObject *
+update_failed(Info info, PyObject *output)
+{
+    if (info >= LAST_API_ERROR && info < 0)
+        return FALLBACK;
+    PyObject *args = PyList_New(1);
+    if (args == NULL)
+        return NULL;
+    PyList_SetItem(args, 0, Py_NewRef(output));
+    PyObject *rv = PyObject_CallFunction(check_status, "iO", info, args);
+    Py_DECREF(args);
+    return rv; /* it raises, but for a warning */
+}
+
+/* ``output(mask, accum, replace) << expr`` for an expression with a plan */
+static PyObject *
+update_with_expression(const Update *u, PyObject *expr)
+{
+    Plan *plan = expression_plan(expr);
+    if (plan == NULL || SLOT(expr, expr__value) == NULL)
+        return FALLBACK;
+    PyObject *operands = SLOT(expr, expr_args), *objs[3] = {NULL, NULL, u->mask_parent};
+    void *x = operand_handle(plan, operands, 0, &objs[0]), *y = NULL;
+    if (x == NULL)
+        return FALLBACK;
+    if (plan->nargs == 2 && (y = operand_handle(plan, operands, 1, &objs[1])) == NULL)
+        return FALLBACK;
+    if (!has_room(u->output) || !has_room(objs[0]))
+        return FALLBACK;
+    int checks = plan->checks[u->mask != NULL][u->accum != NULL];
+    int same_input = objs[0] == u->output || objs[1] == u->output;
+    int x_matrix = TYPE_OF(objs[0]) == Matrix;
+    int y_matrix = objs[1] != NULL && TYPE_OF(objs[1]) == Matrix;
+    void *descriptor =
+        descriptors[descriptor_index(u->replace, u->complement, u->structure, plan->transposes)];
+    Info info = SUCCESS;
+    Py_INCREF(operands); /* it holds the operands while other threads run */
+    int is_unlocked = begin_read(objs, 3);
+    if (is_unlocked < 0) {
+        Py_DECREF(operands);
+        return NULL;
+    }
+    bool safe;
+    Py_BEGIN_ALLOW_THREADS
+    safe = is_safe(u, checks, x, y, same_input, x_matrix, y_matrix);
+    if (safe && plan->is_mxm) {
+        uint64_t x_nvals = 0, y_nvals = 0;
+        safe = GrB_Matrix_nvals(&x_nvals, x) == SUCCESS && x_nvals > 0
+               && GrB_Matrix_nvals(&y_nvals, y) == SUCCESS && y_nvals > 0;
+    }
+    if (safe && (checks & WAIT_FOR_INPUTS))
+        info = x_matrix ? GrB_Matrix_wait(x, GrB_MATERIALIZE) : GrB_Vector_wait(x, GrB_MATERIALIZE);
+    if (safe && info == SUCCESS)
+        info = plan->nargs == 1
+                   ? ((Unary)plan->function)(u->out, u->mask_handle, u->accum, plan->op_handle, x,
+                                             descriptor)
+                   : ((Binary)plan->function)(u->out, u->mask_handle, u->accum, plan->op_handle, x,
+                                              y, descriptor);
+    Py_END_ALLOW_THREADS
+    end_read(is_unlocked);
+    Py_DECREF(operands);
+    if (!safe)
+        return FALLBACK;
+    return info == SUCCESS ? Py_NewRef(Py_None) : update_failed(info, u->output);
+}
+
+/* ``output(mask, accum, replace) << x`` for an object of the same class and shape */
+static PyObject *
+update_with_object(const Update *u, PyObject *obj)
+{
+    Operand x;
+    PyObject *objs[2] = {obj, u->mask_parent};
+    Info info = SUCCESS;
+    bool safe;
+    Handle *output = (Handle *)u->output;
+    if (!get_operand(obj, &x) || !same_size(x.nrows, output->a)
+        || (u->is_matrix && !same_size(x.ncols, output->b)))
+        return FALLBACK;
+    void *handle = get_handle(x.obj);
+    void *descriptor = descriptors[descriptor_index(u->replace, u->complement, u->structure, 0)];
+    if (handle == NULL)
+        return FALLBACK;
+    int is_unlocked = begin_read(objs, 2);
+    if (is_unlocked < 0)
+        return NULL;
+    Py_BEGIN_ALLOW_THREADS
+    safe = is_safe(u, u->mask != NULL && u->accum != NULL ? assign_checks : 0, handle, NULL, 0,
+                   u->is_matrix, 0);
+    if (safe)
+        info = u->is_matrix ? GrB_Matrix_assign(u->out, u->mask_handle, u->accum, handle, GrB_ALL,
+                                                u->n, GrB_ALL, u->m, descriptor)
+                            : GrB_Vector_assign(u->out, u->mask_handle, u->accum, handle, GrB_ALL,
+                                                u->n, descriptor);
+    Py_END_ALLOW_THREADS
+    end_read(is_unlocked);
+    if (!safe)
+        return FALLBACK;
+    return info == SUCCESS ? Py_NewRef(Py_None) : update_failed(info, u->output);
+}
+
+/* ``output(mask, accum, replace) << number``; see ``base._assign_literal`` */
+static PyObject *
+update_with_number(const Update *u, int value_code, const Store *val)
+{
+    /* the output is waited for, so it counts as read */
+    int waits = u->accum == NULL && (u->mask == NULL || (u->complement && !u->structure));
+    PyObject *objs[2] = {waits ? u->output : NULL, u->mask_parent};
+    void *descriptor = descriptors[descriptor_index(u->replace, u->complement, u->structure, 0)];
+    Info info = SUCCESS;
+    int is_unlocked = begin_read(objs, 2);
+    if (is_unlocked < 0)
+        return NULL;
+#define ASSIGN(TYPE, x)                                                                           \
+    (u->is_matrix ? GrB_Matrix_assign_##TYPE(u->out, u->mask_handle, u->accum, x, GrB_ALL, u->n,  \
+                                             GrB_ALL, u->m, descriptor)                           \
+                  : GrB_Vector_assign_##TYPE(u->out, u->mask_handle, u->accum, x, GrB_ALL, u->n,  \
+                                             descriptor))
+    Py_BEGIN_ALLOW_THREADS
+    if (waits)
+        info = u->is_matrix ? GrB_Matrix_wait(u->out, GrB_MATERIALIZE)
+                            : GrB_Vector_wait(u->out, GrB_MATERIALIZE);
+    if (info == SUCCESS)
+        info = value_code == T_FP64    ? ASSIGN(FP64, val->f64)
+               : value_code == T_INT64 ? ASSIGN(INT64, val->i64)
+                                       : ASSIGN(BOOL, val->b);
+    Py_END_ALLOW_THREADS
+#undef ASSIGN
+    end_read(is_unlocked);
+    return info == SUCCESS ? Py_NewRef(Py_None) : update_failed(info, u->output);
+}
+
+/* ``C << expr``, ``C.update(expr)``, and with ``arg`` 1, the same for the Updater ``C(...)`` */
+static PyObject *
+update(Wrapper *w, PyObject *const *args, Py_ssize_t nargs, PyObject *kwnames)
+{
+    Update u = {0};
+    Store x;
+    if (kwnames != NULL || nargs != 2)
+        return FALLBACK;
+    u.output = args[0];
+    if (w->arg) {
+        UpdaterObject *self = (UpdaterObject *)args[0];
+        if (TYPE_OF(self) != Updater || !self->is_plain || self->parent == NULL
+            || (self->opts != NULL && PyDict_Size(self->opts) != 0))
+            return FALLBACK;
+        u.output = self->parent;
+        u.mask = self->mask;
+        u.accum = self->accum == NULL ? NULL : self->accum->op_handle;
+        u.replace = self->replace;
+    }
+    PyTypeObject *type = TYPE_OF(u.output);
+    if ((type != Vector && type != Matrix) || recording())
+        return FALLBACK;
+    Handle *output = (Handle *)u.output;
+    u.is_matrix = type == Matrix;
+    u.code = type_code(output->dtype);
+    u.m = 1;
+    if (u.code < 0 || (u.out = get_handle(output)) == NULL || !get_size(output->a, &u.n)
+        || (u.is_matrix && !get_size(output->b, &u.m)))
+        return FALLBACK;
+    if (u.mask != NULL) {
+        if (!get_mask(u.mask, &u.mask_parent, &u.complement, &u.structure)
+            || TYPE_OF(u.mask_parent) != type)
+            return FALLBACK;
+        /* GraphBLAS accepts some masks of the wrong size; ``_without_full_mask`` does not */
+        Handle *mask = (Handle *)u.mask_parent;
+        if (type_code(mask->dtype) < 0 || !same_size(mask->a, output->a)
+            || (u.is_matrix && !same_size(mask->b, output->b))
+            || (u.mask_handle = get_handle(mask)) == NULL)
+            return FALLBACK;
+    }
+    PyObject *expr = args[1];
+    if (TYPE_OF(expr) == (u.is_matrix ? MatrixExpression : VectorExpression))
+        return update_with_expression(&u, expr);
+    if (TYPE_OF(expr) == type)
+        return update_with_object(&u, expr);
+    int value_code = exact_value(expr, &x);
+    if (value_code >= 0 && is_storable(u.code, value_code, &x))
+        return update_with_number(&u, value_code, &x);
+    return FALLBACK;
+}
+
+/* ------------------------------------------------------------------------------------------- */
 /* Module                                                                                       */
 
 #define FAST_FUNCTIONS(X)                                                                         \
     X(scalar_from_value) X(new_object)                                                            \
     X(get_element) X(get_item) X(set_item) X(index_new) X(dup_object)                             \
-    X(unary_method) X(call_op) X(infix) X(expression_new) X(scalar_expression_new)
+    X(unary_method) X(call_op) X(infix) X(expression_new) X(scalar_expression_new)                \
+    X(make_updater) X(update)
 #define FAST_GETTERS(X)                                                                           \
     X(scalar_value) X(scalar_nvals)                                                               \
     X(index_value) X(get_nvals) X(ss_format)                                                      \
@@ -2240,14 +2714,22 @@ module_install(PyObject *module, PyObject *args)
     PyObject *numbers = PyDict_GetItemString(objects, "numbers"); /* borrowed */
     if (numbers == NULL)
         return PyErr_Format(PyExc_KeyError, "numbers");
-    if (!PyArg_ParseTuple(numbers, "ii", &GxB_SPARSITY_STATUS, &GxB_FORMAT))
+    unsigned long long all;
+    if (!PyArg_ParseTuple(numbers, "iiKii", &GxB_SPARSITY_STATUS, &GxB_FORMAT, &all,
+                          &GrB_MATERIALIZE, &assign_checks))
         return NULL;
+    GrB_ALL = (void *)(uintptr_t)all;
     if (get_item_as(objects, "VectorEwiseAddExpr", (PyObject **)&infix_types[0][0]) < 0
         || get_item_as(objects, "MatrixEwiseAddExpr", (PyObject **)&infix_types[0][1]) < 0
         || get_item_as(objects, "VectorEwiseMultExpr", (PyObject **)&infix_types[1][0]) < 0
         || get_item_as(objects, "MatrixEwiseMultExpr", (PyObject **)&infix_types[1][1]) < 0
         || get_item_as(objects, "VectorMatMulExpr", (PyObject **)&infix_types[2][0]) < 0
         || get_item_as(objects, "MatrixMatMulExpr", (PyObject **)&infix_types[2][1]) < 0)
+        return NULL;
+    if (get_item_as(objects, "StructuralMask", (PyObject **)&mask_types[0][1]) < 0
+        || get_item_as(objects, "ValueMask", (PyObject **)&mask_types[0][0]) < 0
+        || get_item_as(objects, "ComplementedStructuralMask", (PyObject **)&mask_types[1][1]) < 0
+        || get_item_as(objects, "ComplementedValueMask", (PyObject **)&mask_types[1][0]) < 0)
         return NULL;
     PyObject *addresses = PyDict_GetItemString(objects, "descriptors"); /* borrowed */
     if (addresses == NULL || !PyList_CheckExact(addresses) || PyList_Size(addresses) != 32)
@@ -2311,6 +2793,7 @@ static PyMethodDef module_methods[] = {
     {"method", module_method, METH_VARARGS, "Put a fast function in front of a method."},
     {"classmethod", module_classmethod, METH_VARARGS,
      "Put a fast function in front of a classmethod."},
+    {"accum_plan", module_accum_plan, METH_VARARGS, "The Plan of an accumulator."},
     {"property", module_property, METH_VARARGS, "Put a fast function in front of a property."},
     {"forget_plans", forget_plans, METH_NOARGS, "Forget what was learned about operators."},
     {"note_recorder", module_note_recorder, METH_NOARGS, "From now on, look for a Recorder."},
@@ -2347,7 +2830,8 @@ module_exec(PyObject *module)
         || add_type(module, &method_spec, &Method_Type) < 0
         || add_type(module, &classmethod_spec, &ClassMethod_Type) < 0
         || add_type(module, &property_spec, &Property_Type) < 0
-        || add_type(module, &plan_spec, &Plan_Type) < 0)
+        || add_type(module, &plan_spec, &Plan_Type) < 0
+        || add_type(module, &updater_spec, &Updater_Type) < 0)
         return -1;
     PyObject *names = PyList_New(0), *signatures = PyDict_New();
     if (names == NULL || signatures == NULL
@@ -2374,7 +2858,7 @@ module_exec(PyObject *module)
 #define CONSTANT(name)                                                                            \
     if (PyModule_AddIntConstant(module, #name, name) < 0)                                         \
         return -1;
-    CONSTANT(SUCCESS) CONSTANT(NO_VALUE)
+    CONSTANT(SUCCESS) CONSTANT(NO_VALUE) CONSTANT(LAST_API_ERROR)
     CONSTANT(M_APPLY) CONSTANT(M_REDUCE) CONSTANT(M_REDUCE_ROWWISE) CONSTANT(M_REDUCE_COLUMNWISE)
     CONSTANT(CHECK_ISO_OUTPUT) CONSTANT(CHECK_FULL_MASK) CONSTANT(CHECK_REPLACED_INPUT)
     CONSTANT(CHECK_LARGE_PRODUCT) CONSTANT(WAIT_FOR_INPUTS) CONSTANT(LEAVE_TO_PYTHON)

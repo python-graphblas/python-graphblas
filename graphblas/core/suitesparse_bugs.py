@@ -168,6 +168,13 @@ def quick_checks(expr, flags):
     return plain, accum, mask, both
 
 
+def quick_assign_checks(flags):
+    """Return what the accelerator must check before ``C(mask, accum) << A``."""
+    if not _IS_BEFORE_10_6:
+        return 0
+    return flags.CHECK_FULL_MASK | (flags.LEAVE_TO_PYTHON if _IS_BEFORE_10_1 else 0)
+
+
 def prepare_to_remove(x, *indices):
     """Look for an element of ``x``, so that ``GrB_*_removeElement`` is safe to call for it.
 

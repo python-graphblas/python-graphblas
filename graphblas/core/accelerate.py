@@ -3,9 +3,9 @@
 The Python code is the specification, and works alone. If the extension module ``_accel`` was
 built, it changes two things:
 
-- ``BaseType`` and ``AmbiguousAssignOrExtract`` get a base class in C. It has their attributes, and
-  makes the costly ones (the cffi pointer ``gb_obj``, the name, ``resolved_indexes``) when they are
-  first used.
+- ``BaseType``, ``AmbiguousAssignOrExtract`` and ``Updater`` get a base class in C. It has their
+  attributes, and makes the costly ones (the cffi pointer ``gb_obj``, the name,
+  ``resolved_indexes``, ``kwargs``) when they are first used.
 - ``install`` puts a C function in front of some methods. It handles the common case, and calls the
   Python method for everything else.
 
@@ -61,7 +61,12 @@ def _find_functions(accel):
     """
     from suitesparse_graphblas import lib  # both backends use its functions
 
-    if lib.GrB_SUCCESS != accel.SUCCESS or lib.GrB_NO_VALUE != accel.NO_VALUE:
+    if (
+        lib.GrB_SUCCESS != accel.SUCCESS
+        or lib.GrB_NO_VALUE != accel.NO_VALUE
+        # The first is the last API error, and the second the first execution error
+        or not lib.GrB_PANIC < accel.LAST_API_ERROR <= lib.GrB_NOT_IMPLEMENTED
+    ):
         raise ImportError("the return codes of GraphBLAS are not those that it was written for")
     types = {name: name for name in accel.TYPE_NAMES}
     if not hasattr(lib, "GxB_FC64") and not hasattr(lib, "GrB_FC64"):
@@ -132,9 +137,9 @@ def _load():
 _accel = _load()
 
 
-def _plan_maker():
-    """Return the function that says what the accelerator may remember about an operator."""
-    # The accelerator calls it at any time, also when Python exits and cannot import any more
+def _plan_makers():
+    """Return the functions that say what the accelerator may remember about an operator."""
+    # The accelerator calls them at any time, also when Python exits and cannot import any more
     from .matrix import MatrixExpression
     from .operator import OpBase, TypedOpBase
     from .scalar import ScalarExpression
@@ -175,7 +180,14 @@ def _plan_maker():
         function = _accel.functions[expr.cfunc_name]
         return _accel.Plan(expr, len(operands), function, _address(expr.op._carg), checks)
 
-    return make_plan
+    def make_accum(accum, updater):
+        """Return the typed operator that ``C(accum)`` chose for its ``updater``, or None."""
+        if not may_remember(accum):
+            return None
+        typed = updater.kwargs["accum"]
+        return _accel.accum_plan(typed, _address(typed._carg))
+
+    return make_plan, make_accum
 
 
 def _resolver_maker():
@@ -219,12 +231,13 @@ def install():
     import numpy as np
 
     from .. import backend, config, dtypes
-    from . import base, expr, infix, operator, recorder, suitesparse_bugs
+    from . import base, expr, infix, lib, mask, operator, recorder, suitesparse_bugs
     from .descriptor import _desc_map
     from .matrix import Matrix, MatrixExpression, TransposedMatrix
     from .scalar import Scalar, ScalarExpression, ScalarIndexExpr
     from .vector import Vector, VectorExpression
 
+    make_plan, make_accum = _plan_makers()
     is_cscalar = Scalar.from_value.__func__.__kwdefaults__["is_cscalar"]
     objects = {
         "Scalar": Scalar,
@@ -233,9 +246,11 @@ def install():
         "TransposedMatrix": TransposedMatrix,
         "ScalarIndexExpr": ScalarIndexExpr,
         "ScalarExpression": ScalarExpression,
+        "Updater": expr.Updater,
         "VectorExpression": VectorExpression,
         "MatrixExpression": MatrixExpression,
         "np_integer": np.integer,
+        "replace_": base.replace_singleton,
         "index_dtype": dtypes._INDEX,
         "finish_pending": base._finish_pending,
         "base_vars": vars(base),
@@ -243,11 +258,16 @@ def install():
         "sole": base._sole,
         "config": config,
         "is_cscalar": is_cscalar,
-        "make_plan": _plan_maker(),
+        "make_plan": make_plan,
+        "make_accum": make_accum,
         "make_resolver": _resolver_maker(),
+        "check_status": base.check_status,
         "numbers": (
             int(suitesparse_bugs.ss_lib.GxB_SPARSITY_STATUS),
             int(suitesparse_bugs.ss_lib.GxB_FORMAT),
+            _address(lib.GrB_ALL),
+            int(lib.GrB_MATERIALIZE),
+            suitesparse_bugs.quick_assign_checks(_accel),
         ),
         # In the order of ``descriptor_index``
         "descriptors": [
@@ -256,6 +276,15 @@ def install():
                 _desc_map[tuple(bool(i >> bit & 1) for bit in range(5))] for i in range(32)
             )
         ],
+        **{
+            name: getattr(mask, name)
+            for name in (
+                "StructuralMask",
+                "ValueMask",
+                "ComplementedStructuralMask",
+                "ComplementedValueMask",
+            )
+        },
     }
     infix_types = {
         f"{kind}{name}Expr": getattr(infix, f"{kind}{name}Expr")
@@ -285,6 +314,7 @@ def install():
         "vexpr": VectorExpression,
         "mexpr": MatrixExpression,
         "sexpr": ScalarExpression,
+        "mask": mask.Mask,
         "vss": ss[0],
         "mss": ss[1],
         "infix": infix.InfixExprBase,
@@ -322,11 +352,16 @@ def install():
         wrap(cls, "__setitem__", "set_item")
         wrap(cls, "__new__", "new_object", n_indices - 1)
         wrap(cls, "dup", "dup_object")
+        wrap(cls, "__call__", "make_updater")
+        wrap(cls, "__lshift__", "update")
+        wrap(cls, "update", "update")
         wrap(cls, "apply", "unary_method", _accel.M_APPLY)
         for i, name in enumerate(("__or__", "__and__", "__matmul__")):
             wrap(cls, name, "infix", i)
         if ss[0] is not None:
             wrap_property(ss[n_indices - 1], "format", "ss_format", {}, n_indices - 1)
+    wrap(expr.Updater, "__lshift__", "update", 1)
+    wrap(expr.Updater, "update", "update", 1)
     for cls, name, arg in [
         (Vector, "reduce", _accel.M_REDUCE),
         (Matrix, "reduce_scalar", _accel.M_REDUCE),
@@ -374,5 +409,6 @@ def install():
     copyreg.pickle(_accel.Method, lambda method: (getattr, where[method]))
     copyreg.pickle(_accel.Plan, lambda plan: (type(None), ()))
     expr.AmbiguousAssignOrExtract.__reduce__ = _reducer("parent", "resolved_indexes", "_value")
+    expr.Updater.__reduce__ = _reducer("parent", "kwargs", "opts")
     if recorder._recorder.get(base._prev_recorder) is not None:
         _accel.note_recorder()
