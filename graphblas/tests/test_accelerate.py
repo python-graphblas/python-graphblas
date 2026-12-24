@@ -596,12 +596,13 @@ def test_udts_are_left_to_python(case, expected):
 
 @pytest.mark.usefixtures("_no_recorder")
 @pytest.mark.parametrize("cls", [Vector, Matrix])
-@pytest.mark.parametrize("version", ["this", "old", "new"])
+@pytest.mark.parametrize("version", ["this", "old", "9.4", "new"])
 def test_workarounds(cls, version, monkeypatch):
     """The accelerator calls Python if ``avoid_bugs`` changes an update."""
     if version != "this":  # the workarounds of other versions do no harm
         for name in ("_IS_BEFORE_10_1", "_IS_BEFORE_10_6"):
-            monkeypatch.setattr(suitesparse_bugs, name, version == "old")
+            monkeypatch.setattr(suitesparse_bugs, name, version != "new")
+        monkeypatch.setattr(suitesparse_bugs, "_HAS_WRONG_MASK_KERNEL", version == "9.4")
     _accel.forget_plans()
     calls = []
     python_update = Updater.__lshift__.__wrapped__
@@ -652,7 +653,13 @@ def test_workarounds(cls, version, monkeypatch):
     # It is of no use if it leaves everything to Python
     _accel.forget_plans()
     for operation, has_mask in itertools.product(operations, [False, True]):
-        assert (operation, has_mask, False) in fast
+        is_left_to_python = (
+            suitesparse_bugs._HAS_WRONG_MASK_KERNEL
+            and cls is Matrix
+            and has_mask
+            and operation not in {"object", "number"}
+        )
+        assert ((operation, has_mask, False) in fast) != is_left_to_python
 
 
 @pytest.mark.usefixtures("_no_recorder")

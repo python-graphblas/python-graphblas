@@ -51,8 +51,9 @@ from ..select import valuene
 from . import ffi
 from .descriptor import lookup as descriptor_lookup
 from .expr import _ALL_INDICES
-from .ss import version_major, version_minor
+from .ss import version_bug, version_major, version_minor
 
+_HAS_WRONG_MASK_KERNEL = (9, 4) <= (version_major, version_minor, version_bug) < (10, 3, 1)
 _IS_BEFORE_10_1 = (version_major, version_minor) < (10, 1)
 _IS_BEFORE_10_4 = (version_major, version_minor) < (10, 4)
 _IS_BEFORE_10_6 = (version_major, version_minor) < (10, 6)
@@ -142,6 +143,10 @@ def quick_checks(expr, flags):
     plain = accum = mask = both = 0
     if method in {"reduce", "reduce_scalar"}:
         return plain, accum, mask, both
+    if _HAS_WRONG_MASK_KERNEL and expr.ndim == 2:
+        # A masked update may lose entries if the JIT is on. The workaround is in #753
+        mask |= flags.LEAVE_TO_PYTHON
+        both |= flags.LEAVE_TO_PYTHON
     if _IS_BEFORE_10_6:
         both |= flags.CHECK_FULL_MASK
         if _IS_BEFORE_10_1:
