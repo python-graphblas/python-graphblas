@@ -285,6 +285,45 @@ def test_combine_vectors_over_empty_dimension():
     assert w.isequal(Vector.from_coo([0], [7], dtype="UINT8", size=4))
 
 
+def test_wrong_shapes_raise():
+    """No workaround accepts a mask or an operand of the wrong shape, or changes the output then."""
+    v = Vector.from_dense([1.0, 2, 3])
+    A = Matrix.from_dense(np.arange(9.0).reshape(3, 3))
+    m = Vector.from_dense([True, True])
+    M = Matrix.from_dense([[True, True], [True, True], [True, True]])
+    for x, masks, exprs in [
+        (v, [m.S, m.V], [v, v.apply(unary.ainv), v.ewise_mult(v), A.mxv(v), A.reduce_rowwise()]),
+        (A, [M.S, M.V], [A, A.apply(unary.ainv), A.ewise_mult(A), A.mxm(A), A.T]),
+    ]:
+        for args in [(mask, *accum) for mask in masks for accum in [(), (binary.plus,)]]:
+            for expr in exprs:
+                y = x.dup()
+                with pytest.raises(DimensionMismatch):
+                    y(*args) << expr
+                assert y.isequal(x)
+            y = x.dup()
+            with pytest.raises(DimensionMismatch):
+                y(*args)[...] << 1
+            with pytest.raises(DimensionMismatch):
+                y[...](*args) << x
+            with pytest.raises(DimensionMismatch):
+                y[...](*args) << 1
+            assert y.isequal(x)
+    for mask, index in itertools.product([m.S, m.V], [(0, slice(None)), (slice(None), 0)]):
+        C = A.dup()
+        with pytest.raises(DimensionMismatch):
+            C(mask, binary.plus)[index] << v
+        with pytest.raises(DimensionMismatch):
+            C[index](mask, binary.plus) << v
+        assert C.isequal(A)
+    empty = Matrix(float, 2, 3)
+    for x, y in [(A, empty), (empty, empty), (empty.T, A)]:
+        with pytest.raises(DimensionMismatch):
+            x.mxm(y).new()
+    with pytest.raises(DimensionMismatch):
+        Matrix(float, 3, 0).mxv(v).new()
+
+
 def test_apply_does_not_change_its_input():
     """``C(M.S) << A.apply(op)`` leaves A alone when its indices are unsorted.
 

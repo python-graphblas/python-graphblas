@@ -72,7 +72,7 @@ def avoid_bugs(output, expr, mask, accum, replace, opts):
         return None, None, None
     if _IS_BEFORE_10_6:
         if mask is not None and accum is not None:
-            mask = _without_full_mask(mask)
+            mask = _without_full_mask(output, expr, mask)
             if _IS_BEFORE_10_1 and _may_accum_full(output, expr, mask, replace):
                 _accum_in_two_steps(output, expr, mask, accum, opts)
                 return None, None, None
@@ -192,14 +192,18 @@ def _clear_iso_output(output, expr, opts):
         output.clear()
 
 
-def _without_full_mask(mask):
+def _without_full_mask(output, expr, mask):
     """Return a mask equivalent to ``mask`` that is not full, or None if no mask is needed.
 
     ``C(M, accum) << A`` reads through a null pointer when M stores a value at every position
     and A is sparse. A structural M then selects every position, which is no mask, and a value M
     selects the same positions as the structure of its true values.
+
+    A mask of the wrong shape is kept, so that GraphBLAS raises.
     """
     if mask.complement or not _is_full(mask.parent):
+        return mask
+    if mask.parent.shape != _get_mask_shape(output, expr):
         return mask
     if mask.value:
         if mask.parent.dtype._is_udt:
@@ -208,6 +212,22 @@ def _without_full_mask(mask):
         if not _is_full(mask.parent):
             return mask
     return None
+
+
+def _get_mask_shape(output, expr):
+    """Return the shape that a mask must have, or None for a scalar assigned as ``C[I, J](M) << 1``.
+
+    This is not known here for the scalar, but then ``_without_full_mask`` is not needed.
+    """
+    if expr.method_name == "__setitem__":
+        name = expr.cfunc_name
+        if "subassign" in name:  # the mask is for C[I, J], which has the shape of the value
+            return getattr(expr.args[0], "shape", None)
+        if name == "GrB_Row_assign":
+            return output.shape[1:]
+        if name == "GrB_Col_assign":
+            return output.shape[:1]
+    return output.shape
 
 
 def _is_full(x):
@@ -246,10 +266,16 @@ def _is_empty_result(method, args):
     If a hypersparse Matrix is multiplied with one that has no entries, the product can still list
     the rows or columns of the first. A later sum over it, such as ``reduce_rowwise`` or ``mxv``,
     then gives a 0 for each of them.
+
+    If the shapes of the operands do not fit, GraphBLAS must raise.
     """
     if method in {"kronecker", "mxm"}:
-        return any(x._nvals == 0 for x in args)
-    return _IS_BEFORE_10_6 and method in _SUMS and 0 in args[0].shape
+        is_empty = any(x._nvals == 0 for x in args)
+    else:
+        is_empty = _IS_BEFORE_10_6 and method in _SUMS and 0 in args[0].shape
+    if not is_empty or method == "kronecker" or method in _REDUCTIONS:
+        return is_empty
+    return args[0].shape[-1] == args[1].shape[0]
 
 
 def _sort_indices(args):
