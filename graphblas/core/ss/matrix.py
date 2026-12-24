@@ -25,6 +25,7 @@ from .. import NULL, ffi, lib
 from ..base import _finish_pending, _sole, call
 from ..descriptor import call_in_context
 from ..operator import get_typed_op
+from ..udt import _element_value
 from ..utils import (
     _CArray,
     _distinct_buffers,
@@ -69,6 +70,19 @@ def _pad_one_vector(indptr, hyperlist, nvec, nvectors):
         if hyperlist.size == 0:
             hyperlist = _ownable_copy(np.zeros(1, np.uint64), "C")
     return indptr, hyperlist
+
+
+def _iterator_value_getter(dtype):
+    """Return the function that reads the value of the entry an iterator is on."""
+    if not dtype._is_udt:
+        return getattr(lib, f"GxB_Iterator_get_{dtype.name}")
+    buf = ffi_new("char[]", dtype.np_type.itemsize)
+
+    def get_udt(it):
+        lib.GxB_Iterator_get_UDT(it, buf)
+        return _element_value(dtype, buf)
+
+    return get_udt
 
 
 def _claim_values_2d(cdata, cdata_size, nrows, ncols, dtype, is_c_order):
@@ -204,7 +218,11 @@ def head(matrix, n=10, dtype=None, *, sort=False):
     else:
         dtype = lookup_dtype(dtype)
     rows, cols, vals = zip(*itertools.islice(matrix.ss.iteritems(), n), strict=True)
-    return np.array(rows, np.uint64), np.array(cols, np.uint64), np.array(vals, dtype.np_type)
+    # Filled from a list, since np.array reads a tuple of records as one record, and
+    # adds an array UDT's shape to the shape of each value.
+    values = np.empty(len(vals), dtype.np_type)
+    values[...] = list(vals)
+    return np.array(rows, np.uint64), np.array(cols, np.uint64), values
 
 
 def _check_orderable(dtype):
@@ -718,7 +736,7 @@ class ss:
             return
         it = it_ptr[0]
         info = success = lib.GrB_SUCCESS
-        val_func = getattr(lib, f"GxB_Iterator_get_{self._parent.dtype.name}")
+        val_func = _iterator_value_getter(self._parent.dtype)
         next_func = lib.GxB_Matrix_Iterator_next
         try:
             while info == success:
@@ -753,7 +771,7 @@ class ss:
         it = it_ptr[0]
         info = success = lib.GrB_SUCCESS
         key_func = lib.GxB_Matrix_Iterator_getIndex
-        val_func = getattr(lib, f"GxB_Iterator_get_{self._parent.dtype.name}")
+        val_func = _iterator_value_getter(self._parent.dtype)
         next_func = lib.GxB_Matrix_Iterator_next
         row_ptr = ffi_new("GrB_Index*")
         col_ptr = ffi_new("GrB_Index*")

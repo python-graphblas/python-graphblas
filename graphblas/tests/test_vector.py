@@ -3313,6 +3313,25 @@ def test_ss_iteration(v):
     assert next(v.ss.iteritems()) is not None
 
 
+@pytest.mark.skipif("not suitesparse")
+@pytest.mark.parametrize("np_type", [[("x", np.int16), ("y", np.float32)], (np.uint32, (2,))])
+def test_ss_iteration_udt(np_type):
+    udt = dtypes.register_anonymous(np.dtype(np_type))
+    values = np.array([(1, 2), (3, 4), (5, 6)], dtype=udt.np_type)
+    x = Vector.from_coo([1, 4, 7], values, dtype=udt)
+    *indices, expected = x.to_coo()
+    assert [val.tolist() for val in x.ss.itervalues()] == expected.tolist()
+    *keys, vals = zip(*x.ss.iteritems(), strict=True)
+    assert [val.tolist() for val in vals] == expected.tolist()
+    # head reads fewer than all of the values with the iterator
+    *head_indices, head_values = x.ss.head(2, sort=True)
+    assert head_values.dtype == expected.dtype
+    assert_array_equal(head_values, expected[:2])
+    for key, head_index, index in zip(keys, head_indices, indices, strict=True):
+        assert_array_equal(key, index)
+        assert_array_equal(head_index, index[:2])
+
+
 def test_broadcasting(A, v):
     # Vector on left
     expected = A.dup()
