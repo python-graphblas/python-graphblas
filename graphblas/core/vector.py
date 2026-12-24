@@ -32,6 +32,7 @@ from .scalar import (
     _scalar_index,
     _union_default,
 )
+from .suitesparse_bugs import prepare_to_remove
 from .udt import (
     _cast_for_store,
     _element_shapes_differ,
@@ -2017,10 +2018,10 @@ class Vector(BaseType):
             # After the conversion: an autocomputed element of another UDT type
             # arrives here as a Scalar too.
             value = _cast_for_store(value, self.dtype)
+        if value._is_empty:
+            self._delete_element(resolved_indexes)
+            return
         if value._is_cscalar:
-            if value._empty:
-                call("GrB_Vector_removeElement", [self, idx.index])
-                return
             if value.dtype._is_udt:
                 dtype_name = "UDT"
                 value = _Pointer(value)
@@ -2175,6 +2176,7 @@ class Vector(BaseType):
 
     def _delete_element(self, resolved_indexes):
         idx = resolved_indexes.indices[0]
+        prepare_to_remove(self, idx.index.value)
         call("GrB_Vector_removeElement", [self, idx.index])
 
     @classmethod
