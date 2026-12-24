@@ -49,6 +49,7 @@ from .utils import (
     values_to_numpy_buffer,
     wrapdoc,
 )
+from .vector_build import as_column, may_build_wrongly
 
 if backend == "suitesparse":
     from .ss.vector import ss
@@ -637,6 +638,9 @@ class Vector(BaseType):
         if size is not None:
             self.resize(size)
         if n == 0:
+            return
+        if may_build_wrongly(indices):
+            as_column(self).build(indices, np.zeros(n, np.uint64), values, dup_op=dup_op)
             return
 
         dup_op_given = dup_op is not None

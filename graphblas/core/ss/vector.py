@@ -22,6 +22,7 @@ from ..utils import (
     values_to_numpy_buffer,
     wrapdoc,
 )
+from ..vector_build import as_column, may_build_wrongly
 from ._utils import _pack_securely, _resolve_serialized_dtype, _unclaim_taken, njit
 from .config import BaseConfig
 from .descriptor import get_descriptor
@@ -286,6 +287,10 @@ class ss:
 
         """
         indices = ints_to_numpy_buffer(indices, np.uint64, name="indices")
+        if may_build_wrongly(indices):
+            zeros = np.zeros(indices.size, np.uint64)
+            as_column(self._parent).ss.build_scalar(indices, zeros, value)
+            return
         scalar = _as_scalar(value, self._parent.dtype, is_cscalar=False)  # pragma: is_grbscalar
         call(
             "GxB_Vector_build_Scalar",
