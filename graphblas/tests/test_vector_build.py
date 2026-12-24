@@ -5,7 +5,8 @@ import pytest
 from numpy.testing import assert_array_equal
 
 import graphblas as gb
-from graphblas import backend, binary
+from graphblas import backend, binary, semiring
+from graphblas.exceptions import IndexOutOfBound, OutputNotEmpty
 
 from graphblas import Vector  # isort:skip (for dask-graphblas)
 
@@ -32,6 +33,23 @@ def test_from_coo_of_two_pieces():
         assert_array_equal(v.to_dense(fill_value=0), expected)
         with pytest.raises(ValueError, match="Duplicate indices found"):
             Vector.from_coo(repeated, expected)
+
+
+def test_errors_of_large_builds():
+    """What a long Vector accepts, and the errors it raises, are those of a short one."""
+    for n in [10, 200_000]:
+        indices = np.roll(np.arange(n), n // 2)
+        v = Vector.from_coo(indices.reshape(2, -1), np.arange(n))
+        assert v[n // 2].new() == 0
+        for scalar in [False, True]:
+            values = 1 if scalar else np.arange(n)
+            with pytest.raises(IndexOutOfBound):
+                Vector.from_coo(indices, values, size=n - 1)
+        with pytest.raises(TypeError, match=r"in Vector\.build\("):
+            Vector.from_coo(indices, np.arange(n), dup_op=semiring.plus_times)
+        with pytest.raises(OutputNotEmpty):
+            v.build(indices, np.arange(n))
+        assert v.nvals == n
 
 
 @pytest.mark.skipif("not suitesparse")

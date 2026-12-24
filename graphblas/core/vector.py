@@ -639,9 +639,6 @@ class Vector(BaseType):
             self.resize(size)
         if n == 0:
             return
-        if may_build_wrongly(indices):
-            as_column(self).build(indices, np.zeros(n, np.uint64), values, dup_op=dup_op)
-            return
 
         dup_op_given = dup_op is not None
         if not dup_op_given:
@@ -657,13 +654,15 @@ class Vector(BaseType):
             else:
                 self._expect_op(dup_op, "BinaryOp", within="build", argname="dup_op")
 
-        indices = _CArray(indices)
-        values = _CArray(values, self.dtype)
+        if may_build_wrongly(indices, self._size):
+            kind = "Matrix"
+            args = [as_column(self), _CArray(indices), _CArray(np.zeros(n, np.uint64))]
+        else:
+            kind = "Vector"
+            args = [self, _CArray(indices)]
+        args += [_CArray(values, self.dtype), _as_scalar(n, _INDEX, is_cscalar=True), dup_op]
         dtype_name = "UDT" if self.dtype._is_udt else self.dtype.name
-        call(
-            f"GrB_Vector_build_{dtype_name}",
-            [self, indices, values, _as_scalar(n, _INDEX, is_cscalar=True), dup_op],
-        )
+        call(f"GrB_{kind}_build_{dtype_name}", args)
 
         # Check for duplicates when dup_op was not provided
         if not dup_op_given and self._nvals < n:

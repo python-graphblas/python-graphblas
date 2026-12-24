@@ -22,8 +22,11 @@ from .ss.context import threadlocal
 _HAS_BUG = (10, 0) <= (version_major, version_minor) < (10, 6)
 
 
-def may_build_wrongly(indices):
-    """Whether the bug may affect the build of a Vector from this array of indices."""
+def may_build_wrongly(indices, vector_size):
+    """Whether the bug may affect the build of a Vector from this array of indices.
+
+    It does not if an index is out of range. GraphBLAS then raises, and should do so for a Vector.
+    """
     if not _HAS_BUG:
         return False
     # Count the slices as GraphBLAS does. Usually there is only one, so ask for ``chunk`` first
@@ -38,15 +41,17 @@ def may_build_wrongly(indices):
     ss_lib.GxB_Context_get_INT32(context, ss_lib.GxB_CONTEXT_NTHREADS, nthreads)
     n_slices = min(n_slices, nthreads[0])
     starts = (np.arange(1, n_slices) * float(size) / n_slices).astype(np.int64)
-    return bool((indices[starts] <= indices[starts - 1]).any())
+    indices = indices.ravel()
+    return bool((indices[starts] <= indices[starts - 1]).any() and indices.max() < vector_size)
 
 
 def as_column(vector):
     """Return a Matrix that is the same GraphBLAS object as ``vector``."""
     from .matrix import Matrix
 
+    handle = ffi.cast("GrB_Matrix", vector.gb_obj[0])
     return Matrix._from_obj(
-        ffi.cast("GrB_Matrix*", vector.gb_obj),
+        ffi.new("GrB_Matrix*", handle),
         vector.dtype,
         vector._size,
         1,

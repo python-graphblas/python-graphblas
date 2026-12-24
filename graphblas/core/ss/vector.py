@@ -286,7 +286,7 @@ class ss:
 
         """
         indices = ints_to_numpy_buffer(indices, np.uint64, name="indices")
-        if vector_build.may_build_wrongly(indices):
+        if vector_build.may_build_wrongly(indices, self._parent._size):
             zeros = np.zeros(indices.size, np.uint64)
             vector_build.as_column(self._parent).ss.build_scalar(indices, zeros, value)
             return
