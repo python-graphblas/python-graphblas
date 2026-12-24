@@ -1,4 +1,5 @@
 import inspect
+import operator
 import re
 from functools import lru_cache, reduce
 from operator import mul
@@ -261,6 +262,17 @@ class TypedUserBinaryOp(TypedOpBase):
     __call__ = TypedBuiltinBinaryOp.__call__
 
 
+class _TypedMixedSignBinaryOp(TypedUserBinaryOp):
+    """A comparison of INT64 with UINT64 (``_mixed_sign_dtype``)."""
+
+    __slots__ = "_cfunc"
+
+    @property
+    def commutes_to(self):
+        # The commuted op has the two types in the other order
+        return self.parent.commutes_to[self._type2, self.type]
+
+
 class ParameterizedBinaryOp(ParameterizedUdf):
     __slots__ = "func", "__signature__", "_monoid", "_cached_call", "_commutes_to", "_is_udt"
 
@@ -437,11 +449,116 @@ def _pair_dtype(op, dtype, dtype2):
     return op[INT64]
 
 
+# The comparisons ``_mixed_sign_dtype`` computes exactly for INT64 with UINT64:
+# {name: (comparison, C operator, return type)}. An "is" comparison returns the type
+# the two operands unify to, as it does for other types.
+_MIXED_SIGN_COMPARISONS = {}
+for _name, _c_op in [
+    ("eq", "=="),
+    ("ne", "!="),
+    ("lt", "<"),
+    ("le", "<="),
+    ("gt", ">"),
+    ("ge", ">="),
+]:
+    _MIXED_SIGN_COMPARISONS[_name] = (getattr(operator, _name), _c_op, BOOL)
+    _MIXED_SIGN_COMPARISONS[f"is{_name}"] = (getattr(operator, _name), _c_op, FP64)
+del _name, _c_op
+_mixed_sign_ops = {}  # {(op, dtype, dtype2): typed BinaryOp or Semiring}
+
+
+def _is_mixed_sign(dtype, dtype2):
+    """Whether ``dtype`` and ``dtype2`` are INT64 and UINT64, which comparisons type exactly.
+
+    Without Numba they unify to FP64, as other pairs do. ``dtype`` and ``dtype2`` are
+    DataTypes; ``is`` keeps this cheap, since every two-type lookup of a comparison asks.
+    """
+    return _has_numba and (
+        dtype is INT64 and dtype2 is UINT64 or dtype is UINT64 and dtype2 is INT64
+    )
+
+
+def _mixed_sign_dtype(op, dtype, dtype2):
+    """Compare INT64 with UINT64 exactly; return None for any other pair of types.
+
+    The two unify to FP64, as numpy's ``result_type`` does, but FP64 rounds values
+    above 2**53, where ``2**63 - 1 == 2**63`` would be True. numpy compares the pair
+    exactly, and so does the op returned here: a negative INT64 is less than every
+    UINT64, and other values compare as UINT64. ``op`` is a comparison BinaryOp, or a
+    Semiring with one as its multiply. Without Numba the pair compares in FP64.
+    """
+    if not _is_mixed_sign(dtype, dtype2):
+        return None
+    key = (op, dtype, dtype2)
+    if (rv := _mixed_sign_ops.get(key)) is None:
+        if isinstance(op, BinaryOp):
+            rv = _make_mixed_sign_comparison(op, dtype, dtype2)
+        else:
+            # A Semiring, such as ``lor_eq``, whose ``_custom_dtype`` is its BinaryOp's
+            rv = op._new_typed(_mixed_sign_dtype(op.binaryop, dtype, dtype2), dtype, dtype2)
+        # setdefault keeps the first op made when threads get here at once
+        rv = _mixed_sign_ops.setdefault(key, rv)
+    return rv
+
+
+def _make_mixed_sign_comparison(op, dtype, dtype2):
+    compare, c_op, ret_type = _MIXED_SIGN_COMPARISONS[op.name]
+    uint64 = numba.uint64
+    if dtype == INT64:
+        if_negative = compare(-1, 0)
+        c_expr = f"(*x) < 0 ? {int(if_negative)} : (uint64_t) (*x) {c_op} (*y)"
+
+        def wrapper(z_ptr, x_ptr, y_ptr):  # pragma: no cover (numba)
+            x = x_ptr[0]
+            z_ptr[0] = if_negative if x < 0 else compare(uint64(x), y_ptr[0])
+
+    else:
+        if_negative = compare(0, -1)
+        c_expr = f"(*y) < 0 ? {int(if_negative)} : (*x) {c_op} (uint64_t) (*y)"
+
+        def wrapper(z_ptr, x_ptr, y_ptr):  # pragma: no cover (numba)
+            y = y_ptr[0]
+            z_ptr[0] = if_negative if y < 0 else compare(x_ptr[0], uint64(y))
+
+    nt = numba.types
+    # A BOOL is written as one byte (see ``_make_udt_comparison``)
+    z_type = (INT8 if ret_type == BOOL else ret_type).numba_type
+    sig = nt.void(
+        nt.CPointer(z_type), nt.CPointer(dtype.numba_type), nt.CPointer(dtype2.numba_type)
+    )
+    cfunc = numba.cfunc(sig, nopython=True)(wrapper)
+    gb_obj = ffi_new("GrB_BinaryOp*")
+    check_status_carg(
+        lib.GrB_BinaryOp_new(gb_obj, cfunc.cffi, ret_type._carg, dtype._carg, dtype2._carg),
+        "BinaryOp",
+        gb_obj[0],
+    )
+    rv = _TypedMixedSignBinaryOp(op, op.name, dtype, ret_type, gb_obj[0], dtype2=dtype2)
+    rv._cfunc = cfunc
+    if _has_jit_set:
+        # With the JIT "on", SuiteSparse compiles a kernel from this, which runs several
+        # times faster than one that calls the cfunc for each element. The JIT control is
+        # left as it is: these are built-in types, which need no JIT.
+        z_c_type = "_Bool" if ret_type == BOOL else "double"
+        c_name = f"gb_{op.name}_{dtype.name}_{dtype2.name}".lower()
+        c_defn = (
+            f"void {c_name} ({z_c_type} *z, const {dtype.c_type} *x, "
+            f"const {dtype2.c_type} *y) {{ (*z) = ({z_c_type}) ({c_expr}) ; }}"
+        )
+        # The name, at most 20 characters, is far under SuiteSparse's limit, so it is taken
+        if _set_jit_c_strings(  # pragma: no branch (safety)
+            rv.gb_obj, c_name, c_defn, lib.GrB_BinaryOp_set_String, enable_jit=False
+        ):
+            rv._jit_c_info = (c_name, c_defn)
+    return rv
+
+
 if _has_numba:
     from .udt_codegen import (
         _compile_codegen,
         _has_jit_set,
         _maybe_warn_jit_skipped,
+        _set_jit_c_strings,
         compile_udt_binary_wrapper,
         set_jit_c_mixed_on_op,
         set_jit_c_on_op,
@@ -1098,6 +1215,8 @@ class BinaryOp(OpBase):
         binary.first._custom_dtype = _udt_dtype
         binary.second._custom_dtype = _udt_dtype
         binary.pair._custom_dtype = _pair_dtype
+        for name in _MIXED_SIGN_COMPARISONS:
+            getattr(binary, name)._custom_dtype = _mixed_sign_dtype
         # eq and ne compare a UDT leaf by leaf (``_make_udt_comparison``), so NaN is
         # unequal to itself, where a comparison of the bytes would find it equal
         binary.eq._udt_types = {}
