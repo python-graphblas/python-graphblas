@@ -744,6 +744,30 @@ def test_accum_product_that_ignores_a_udt():
         assert_array_equal(C.to_dense(), expected)
 
 
+def test_full_product_that_ignores_a_large_udt():
+    """The values of a UDT are not copied to where a smaller type fits. This can crash."""
+    dtype = dtypes.register_anonymous(np.dtype([("x", np.uint8, (4000,))]))
+    value = np.ones((), dtype.np_type)
+    U = Matrix(dtype, 2, 3)
+    U[...] = value
+    u = Vector(dtype, 3)
+    u[...] = value
+    A = Matrix.from_scalar(1, 2, 3)
+    v = Vector.from_scalar(1, 3)
+    plus_pair = semiring.plus_pair
+    assert_array_equal(U.reduce_rowwise(agg.count).new().to_dense(), [3, 3])
+    assert_array_equal(U.reduce_columnwise(agg.count).new().to_dense(), [2, 2, 2])
+    for expr in [U.mxv(v, plus_pair), A.mxv(u, plus_pair), U.mxv(u, plus_pair)]:
+        assert_array_equal(expr.new().to_dense(), [3, 3])
+    for expr in [U.mxm(A.T, plus_pair), A.mxm(U.T, plus_pair), U.mxm(U.T, plus_pair)]:
+        assert_array_equal(expr.new().to_dense(), [[3, 3], [3, 3]])
+    assert u.vxm(A.T, plus_pair).new().to_dense().tolist() == [3, 3]
+    assert u.inner(v, plus_pair).new() == 3
+    assert_array_equal(U.mxv(v, semiring.plus_second["INT64"]).new().to_dense(), [3, 3])
+    with pytest.raises(DomainMismatch):
+        U.mxv(v, semiring.plus_first["INT64"]).new()
+
+
 def test_accum_reduction_with_other_type():
     """A reduction to another type is right if it is accumulated into an output with every entry."""
     x = np.array([[1, 2], [0, 3], [4, 0]])

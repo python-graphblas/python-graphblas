@@ -29,6 +29,8 @@ _avoid_dot_product     ``semiring.ss.min_firsti`` and others that return an     
                        index are wrong if few rows of an operand have entries
 _cast_inputs           ``w(plus) << A @ v`` is wrong if A and v have            10.0.0
                        different types and w has every entry
+_replace_ignored_udts  ``A.reduce_rowwise(agg.count)`` crashes if A has every   not yet
+                       element, all with the same value of a large UDT
 _avoid_hash_method     ``w(m.S) << v @ A`` never returns if m is bitmap and a   not yet
                        row of A has more than 256 entries
 _fills_output          ``del w[0]; w[:] = 1`` leaves out an entry              not yet
@@ -80,6 +82,8 @@ def avoid_bugs(output, expr, mask, accum, replace, opts):
         elif mask is accum is None and method in _EWISE and not output._is_scalar:
             _clear_iso_output(output, expr, opts)
     if method in _SUMS:
+        if any(x.dtype._is_udt for x in args) and method not in _REDUCTIONS:
+            args = _replace_ignored_udts(output, expr)
         if _IS_BEFORE_10_1 and expr.op.is_positional:
             _sort_indices(args)
         elif _IS_BEFORE_10_1 and mask is None and accum is not None:
@@ -315,6 +319,32 @@ def _sort_indices(args):
     for arg in args:
         if getattr(arg, "ndim", 0) > 0:  # a C scalar of a UDT has no ndim
             arg.wait()
+
+
+def _replace_ignored_udts(output, expr):
+    """Return the inputs of a product without UDTs that its operator ignores, as ``plus_pair`` does.
+
+    If both inputs have every entry and are iso-valued, SuiteSparse:GraphBLAS multiplies only once.
+    It first casts both values to the types of the operator, and copies all bytes of a UDT into the
+    space for one built-in value. This crashes, or gives wrong results, also in version 10.5.3.
+    """
+    args, op = expr.args, expr.op
+    dtypes = (op.type, op.type if op._type2 is None else op._type2)
+    is_ignored = [
+        x.dtype._is_udt and x.dtype != dtype for x, dtype in zip(args, dtypes, strict=True)
+    ]
+    if not any(is_ignored) or not all(map(_is_full, args)):
+        return args
+    _check_types(output, expr)  # raises if the operator does not ignore it
+    return [_get_ones(x) if ignored else x for x, ignored in zip(args, is_ignored, strict=True)]
+
+
+def _get_ones(x):
+    """Return a full object with the shape of ``x``, whose values are all True."""
+    parent = _get_matrix(x)
+    ones = type(parent)(bool, *parent.shape)
+    ones[...] = True
+    return ones if parent is x else ones.T
 
 
 def _cast_inputs(output, op, args):
