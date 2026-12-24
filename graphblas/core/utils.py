@@ -244,7 +244,8 @@ def _from_dense_without_nans(cls, values, dtype, name, opts):
     NaN is not equal to itself, so the NaNs cannot be found by comparing with it. In numbers,
     they are found before the cast to ``dtype``, which may turn a NaN into another value.
     """
-    values = np.array(values)
+    given = values
+    values = np.array(given)
     if values.dtype.kind not in "biufc":  # such as strings or objects
         values, _ = values_to_numpy_buffer(values, dtype)
     if values.ndim > cls.ndim:
@@ -252,10 +253,12 @@ def _from_dense_without_nans(cls, values, dtype, name, opts):
     if values.dtype.kind not in "biufcmM":  # such as text or records
         raise TypeError(f"missing_value may not be NaN for values of dtype {values.dtype}")
     is_nan = np.isnan(values)
+    if not is_nan.any():
+        # Not ``values``: NumPy may give Python ints another dtype than we do
+        return cls.from_dense(given, dtype=dtype, name=name, **opts)
     values[is_nan] = 0
     rv = cls.from_dense(values, dtype=dtype, name=name, **opts)
-    if is_nan.any():
-        rv(cls.from_dense(~is_nan).V, replace=True, **opts) << rv
+    rv(cls.from_dense(~is_nan).V, replace=True, **opts) << rv
     return rv
 
 
