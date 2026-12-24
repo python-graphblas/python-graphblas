@@ -22,7 +22,14 @@ from ..utils import (
     values_to_numpy_buffer,
     wrapdoc,
 )
-from ._utils import _pack_securely, _resolve_serialized_dtype, _unclaim_taken, njit
+from ._utils import (
+    _pack_securely,
+    _resolve_serialized_dtype,
+    _retype,
+    _serialized_udt,
+    _unclaim_taken,
+    njit,
+)
 from .config import BaseConfig
 from .descriptor import get_descriptor
 
@@ -1810,17 +1817,23 @@ class ss:
             dtype = _resolve_serialized_dtype(data_obj, data.nbytes, "Vector")
         else:
             dtype = lookup_dtype(dtype)
+        type_carg = dtype._carg
+        if dtype._is_udt:
+            gb_type = _serialized_udt(dtype, data_obj, data.nbytes, "Vector")
+            type_carg = gb_type[0]
         desc = get_descriptor(**opts)
         gb_obj = ffi_new("GrB_Vector*")
         check_status_carg(
             lib.GxB_Vector_deserialize(
-                gb_obj, dtype._carg, data_obj, data.nbytes, NULL if desc is None else desc._carg
+                gb_obj, type_carg, data_obj, data.nbytes, NULL if desc is None else desc._carg
             ),
             "Vector",
             gb_obj[0],
         )
         rv = gb.Vector._from_obj(gb_obj, dtype, -1, name=name)
         rv._size = rv.size
+        if type_carg != dtype._carg:
+            rv = _retype(rv, name)
         return rv
 
 
