@@ -415,11 +415,15 @@ class MatrixConfig(BaseConfig):
 
 
 class ss:
-    __slots__ = "_parent", "config"
+    __slots__ = "_parent"
 
     def __init__(self, parent):
         self._parent = parent
-        self.config = MatrixConfig(parent)
+
+    @property
+    def config(self):
+        """The options of this Matrix: see :class:`MatrixConfig`."""
+        return MatrixConfig(self._parent)
 
     @property
     def nbytes(self):

@@ -5,7 +5,7 @@ import numpy as np
 
 from .. import _config_bool, backend, binary, core, monoid
 from ..dtypes import _INDEX, FP64, INT64, UINT64, _index_dtypes, lookup_dtype, unify
-from ..exceptions import EmptyObject, check_status
+from ..exceptions import EmptyObject, GrB_NO_VALUE, check_status
 from . import _has_numba, _supports_udfs, automethods, ffi, lib, utils
 from .base import (
     BaseExpression,
@@ -132,7 +132,7 @@ class Scalar(BaseType):
         if getattr(self, "_is_cscalar", True):
             return  # cffi frees it
         gb_obj = getattr(self, "gb_obj", None)
-        if gb_obj is not None and lib is not None and "GB_Scalar_opaque" in str(gb_obj):
+        if gb_obj is not None and lib is not None:
             # it's difficult/dangerous to record the call, b/c `self.name` may not exist
             check_status(lib.GrB_Scalar_free(gb_obj), self)
 
@@ -403,18 +403,35 @@ class Scalar(BaseType):
             >>> s.value
             16
         """
-        if self._is_empty:
-            return
-        is_udt = self.dtype._is_udt
+        dtype = self.dtype
+        is_udt = dtype._is_udt
         if self._is_cscalar:
+            if self._empty:
+                return
             scalar = self
+        elif not _is_recording():
+            # GraphBLAS says itself whether there is a value, so one call is enough
+            if is_udt:
+                out = ffi_new(dtype.c_type)
+                err_code = lib.GrB_Scalar_extractElement_UDT(out, self.gb_obj[0])
+            else:
+                out = ffi_new(f"{dtype.c_type}*")
+                extract = utils.libget(f"GrB_Scalar_extractElement_{dtype.name}")
+                err_code = extract(out, self.gb_obj[0])
+            if err_code:
+                if err_code == GrB_NO_VALUE:
+                    return
+                check_status(err_code, self)
+            return _element_value(dtype, out) if is_udt else out[0]
+        elif self._is_empty:
+            return
         else:
-            scalar = Scalar(self.dtype, is_cscalar=True, name="s_temp")
-            dtype_name = "UDT" if is_udt else self.dtype.name
+            scalar = Scalar(dtype, is_cscalar=True, name="s_temp")
+            dtype_name = "UDT" if is_udt else dtype.name
             out = _Pointer(scalar, exc_arg=self)
             call(f"GrB_Scalar_extractElement_{dtype_name}", [out, self])
         if is_udt:
-            return _element_value(self.dtype, scalar.gb_obj)
+            return _element_value(dtype, scalar.gb_obj)
         return scalar.gb_obj[0]
 
     @value.setter
@@ -444,8 +461,8 @@ class Scalar(BaseType):
 
         Can only be 0 or 1.
         """
-        if self._is_cscalar:
-            return 0 if self._empty else 1
+        if self._is_cscalar or not _is_recording():
+            return self._nvals
         scalar = _scalar_index("s_nvals")
         call("GrB_Scalar_nvals", [_Pointer(scalar, exc_arg=self), self])
         return scalar.gb_obj[0]
@@ -568,7 +585,8 @@ class Scalar(BaseType):
         Python scalar
 
         """
-        return default if self._is_empty else self.value
+        value = self.value
+        return default if value is None else value
 
     @classmethod
     def from_value(cls, value, dtype=None, *, is_cscalar=False, name=None):

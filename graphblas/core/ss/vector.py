@@ -114,11 +114,15 @@ class VectorConfig(BaseConfig):
 
 
 class ss:
-    __slots__ = "_parent", "config"
+    __slots__ = "_parent"
 
     def __init__(self, parent):
         self._parent = parent
-        self.config = VectorConfig(parent)
+
+    @property
+    def config(self):
+        """The options of this Vector: see :class:`VectorConfig`."""
+        return VectorConfig(self._parent)
 
     @property
     def nbytes(self):

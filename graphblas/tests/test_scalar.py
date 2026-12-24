@@ -1108,3 +1108,34 @@ def test_scalar_operators_literal_on_the_left_udt():
     )
     s = Scalar.from_value((3.0, 4.0), rec)
     assert add_a[dtypes.INT64, rec](2 & s).new().value == 5.0
+
+
+def test_value_reads_the_same_with_and_without_a_recorder():
+    # Without a Recorder, ``value`` asks GraphBLAS once instead of asking ``nvals`` first
+    udt = dtypes.lookup_dtype(np.dtype([("x", np.int64), ("y", np.float32)], align=True))
+    array_udt = dtypes.lookup_dtype(np.dtype((np.int16, (3,))))
+    values = [
+        (True, bool),
+        (-3, "INT8"),
+        (2**64 - 1, "UINT64"),
+        (0.5, "FP32"),
+        (2.5, float),
+        ((1, 2.5), udt),
+        ([1, 2, 3], array_udt),
+    ]
+    if dtypes._supports_complex:
+        values += [(1 + 2j, "FC32"), (1 - 2j, "FC64")]
+    for (value, dtype), is_cscalar in itertools.product(values, [False, True]):
+        s = Scalar.from_value(value, dtype, is_cscalar=is_cscalar)
+        empty = Scalar(dtype, is_cscalar=is_cscalar)
+        results = [(s.value, s.get(7), s.nvals, s.is_empty)]
+        assert (empty.value, empty.get(7), empty.nvals, empty.is_empty) == (None, 7, 0, True)
+        with gb.Recorder():
+            results.append((s.value, s.get(7), s.nvals, s.is_empty))
+            assert (empty.value, empty.get(7), empty.nvals, empty.is_empty) == (None, 7, 0, True)
+        for got, got_by_get, nvals, is_empty in results:
+            assert type(got) is type(results[0][0])
+            assert np.array_equal(got, results[0][0])
+            assert np.array_equal(got, got_by_get)
+            assert (nvals, is_empty) == (1, False)
+        assert s.isequal(value)
