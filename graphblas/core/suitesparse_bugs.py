@@ -68,6 +68,7 @@ def avoid_bugs(output, expr, mask, accum, replace, opts):
     args = expr.args
     method = expr.method_name
     if _is_empty_result(method, args):
+        _check_types(output, expr)
         output._update(expr.construct_output(), mask, accum, replace, opts=opts)
         return None, None, None
     if _IS_BEFORE_10_6:
@@ -174,8 +175,8 @@ def _clear_iso_output(output, expr, opts):
     first result. A cleared C gets new arrays.
 
     An output that is also an input must keep its values, and needs no clearing, since
-    GraphBLAS does not do this for an iso input. The output keeps its values too if the call
-    will raise: for a wrong shape, an empty default of an eWiseUnion, or an invalid option.
+    GraphBLAS does not do this for an iso input. The output keeps its values too if the call will
+    raise: for a wrong shape or type, an empty default of an eWiseUnion, or an invalid option.
     """
     # The vanilla backend needs this too, but its ``lib`` leaves out GxB functions
     get_iso = ss_lib.GxB_Vector_iso if output.ndim == 1 else ss_lib.GxB_Matrix_iso
@@ -189,7 +190,30 @@ def _clear_iso_output(output, expr, opts):
     ):
         if opts:
             descriptor_lookup(**opts)  # raises for an invalid option
+        _check_types(output, expr)
         output.clear()
+
+
+def _check_types(output, expr):
+    """Let GraphBLAS raise if the types of the operands do not fit the operator of ``expr``.
+
+    Call this before a workaround that skips the GraphBLAS call or changes the output before it.
+    Built-in types cast to each other, so only a UDT may not fit. Whether it does depends on the
+    operator, which may ignore an operand. So ask GraphBLAS, with objects that have no entries.
+    """
+    dtypes = [x.dtype for x in expr.args] + [expr.op.type, expr.op._type2]
+    if not any(dtype is not None and dtype._is_udt for dtype in dtypes):
+        return
+    from .base import call
+
+    output, *args = (
+        x if x.ndim == 0 else type(x)(x.dtype, *x.shape)
+        for x in map(_get_matrix, [output, *expr.args])
+    )
+    if output.ndim == 0:  # the result of an inner product
+        output = type(output)(output.dtype)._as_vector()
+    desc = descriptor_lookup(transpose_first=expr.at, transpose_second=expr.bt)
+    call(expr.cfunc_name, [output, None, None, expr.op, *args, desc])
 
 
 def _without_full_mask(output, expr, mask):

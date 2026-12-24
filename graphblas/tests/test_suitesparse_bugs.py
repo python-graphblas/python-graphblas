@@ -324,6 +324,50 @@ def test_wrong_shapes_raise():
         Matrix(float, 3, 0).mxv(v).new()
 
 
+def test_wrong_types_raise():
+    """No workaround accepts an operator that does not fit its operands, or changes the output."""
+    dtype = dtypes.register_anonymous(np.dtype([("x", np.int32), ("y", np.float64)]))
+    A = Matrix.from_dense(np.arange(9).reshape(3, 3))
+    U = Matrix(dtype, 3, 3)
+    v = Vector(int, 0)
+    plus = binary.plus["INT64"]
+    plus_times = semiring.plus_times["INT64"]
+    for expr in [
+        U.mxm(A, plus_times),
+        U.T.mxm(A, plus_times),
+        A.mxm(U, plus_times),
+        U.kronecker(A, plus),
+        Matrix(dtype, 3, 0).mxv(v, plus_times),
+        v.vxm(Matrix(dtype, 0, 3), plus_times),
+        Matrix(dtype, 3, 0).reduce_rowwise(monoid.plus["INT64"]),
+        Vector(dtype, 0).inner(v, plus_times),
+    ]:
+        with pytest.raises(DomainMismatch):
+            expr.new()
+    # These ignore the operand that does not fit
+    assert U.mxm(A, semiring.plus_pair["INT64"]).new().nvals == 0
+    assert A.mxm(U, semiring.plus_first["INT64"]).new().nvals == 0
+    assert Vector(dtype, 0).inner(v, semiring.plus_second["INT64"]).new().is_empty
+
+    u = Vector.from_scalar((1, 2.0), 3, dtype)
+    U[...] = (1, 2.0)
+    for x, y in [(Vector.from_dense([1, 2, 3]), u), (A, U), (A, U.T)]:
+        exprs = [x.ewise_mult(y, plus)]
+        if suitesparse:
+            exprs.append(x.ewise_union(x, plus, Scalar.from_value((1, 2.0), dtype), 0))
+        for expr in exprs:
+            z = type(x)(int, *x.shape)
+            z[...] = 5  # iso-valued
+            expected = z.dup()
+            with pytest.raises(DomainMismatch):
+                z << expr
+            assert z.isequal(expected)
+    x = Vector.from_coo([0, 2], [1, 3], size=3)
+    z = Vector.from_scalar(5, 3)
+    z << x.ewise_mult(u, binary.first["INT64"])  # ignores the UDT
+    assert z.isequal(x)
+
+
 def test_apply_does_not_change_its_input():
     """``C(M.S) << A.apply(op)`` leaves A alone when its indices are unsorted.
 
