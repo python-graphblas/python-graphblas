@@ -294,6 +294,26 @@ def _monoid_pair_type(binaryop_name, dtype, dtype2):
     return _udt_op_types(op_name, dtype, dtype2)[0]
 
 
+def _unary_op_type(op_name, dtype):
+    """Return the result type of ``unary.{op_name}`` on UDT ``dtype``, leaf by leaf.
+
+    Of the ops that lift, only ``abs`` changes a leaf's type: that of a complex number
+    is real, as ``unary.abs`` of FC64 is FP64.
+    """
+    if op_name != "abs":
+        return dtype
+    np_type = dtype.np_type
+    leaves = [np_type]
+    if np_type.names is not None:
+        leaves = [leaf for *_, leaf in _iter_record_leaves(np_type)]
+    if all(leaf.base.kind != "c" for leaf in leaves):
+        return dtype
+    real_leaves = [np.dtype((np.empty(0, leaf.base).real.dtype, leaf.shape)) for leaf in leaves]
+    if np_type.names is None:
+        return lookup_dtype(real_leaves[0])
+    return lookup_dtype(_promoted_record([np_type], iter(real_leaves)))
+
+
 def _promoted_record(records, result_leaves):
     """Build a record laid out like ``records`` with ``result_leaves`` for its leaves.
 
@@ -765,8 +785,7 @@ def _element_bytes(dtype, value):
     np_type = dtype.np_type
     if np_type.subdtype is None:
         arr = np.zeros(1, dtype=np_type)
-        if isinstance(value, dict) and np_type.names is not None:
-            value = _dict_to_record(np_type, value)
+        value = _as_record_parts(np_type, value)
     else:
         arr = np.zeros(np_type.subdtype[1], dtype=np_type.subdtype[0])
     value = _nats_in_leaf_units(_view_if_same_layout(value, arr.dtype), arr.dtype)
@@ -798,16 +817,24 @@ def _element_value(dtype, data):
     return rv.view(base).reshape(shape)
 
 
-def _dict_to_record(np_type, d):
-    """Converts e.g. ``{"x": 1, "y": 2.3}`` to ``(1, 2.3)``."""
-    rv = []
-    for name, (dtype, _) in np_type.fields.items():
-        val = d[name]
-        if dtype.names is not None and isinstance(val, dict):
-            rv.append(_dict_to_record(dtype, val))
-        else:
-            rv.append(val)
-    return tuple(rv)
+def _as_record_parts(np_type, value):
+    """Return ``value`` for an element of ``np_type`` with each record in it as a tuple.
+
+    numpy takes only a tuple for a record, so ``{"x": 1, "y": 2.3}`` and ``[1, 2.3]``
+    become ``(1, 2.3)``. The value of an array field stays as it is.
+    """
+    if np_type.names is None:
+        return value
+    if isinstance(value, dict):
+        value = [value[name] for name in np_type.names]
+    if not isinstance(value, (list, tuple)):
+        return value
+    if len(value) != len(np_type.names):
+        return tuple(value)  # numpy raises an error that gives its length
+    return tuple(
+        _as_record_parts(np_type.fields[name][0], part)
+        for name, part in zip(np_type.names, value, strict=True)
+    )
 
 
 def _leaf_arrays(arr):

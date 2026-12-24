@@ -42,6 +42,7 @@ def _resolve_expr(expr, callname, opname, modname="select", ns=None):
     ``modname`` is ``select`` or ``indexunary``, and ``ns`` holds that namespace's ops.
     """
     from ..core.base import BaseExpression
+    from ..core.utils import _Pointer
 
     if ns is None:
         ns = globals()
@@ -51,6 +52,8 @@ def _resolve_expr(expr, callname, opname, modname="select", ns=None):
         )
     tensor = expr.args[0]
     thunk = expr.args[1]
+    if isinstance(thunk, _Pointer):  # A UDT Scalar
+        thunk = thunk.val
     if expr._is_scalar:
         # Handle ScalarExpressions that change their arguments to Vector. The thunk is
         # still a Scalar in ``s.apply(binary.lt, right=5)``.
@@ -120,18 +123,25 @@ def _match_expr(parent, expr):
 
     The argument must match the parent, so this _won't_ be rewritten: ``A.select(B < 5)``
     """
+    from ..core.utils import _Pointer
+
     args = expr.args
     op = expr.op
     if (
         expr.method_name == "apply"
         and len(args) == 2
         and op.parent in _binary_to_select
-        and args[1]._is_scalar
         and args[0] is parent
-        and op.type in _binary_to_select[op.parent]
     ):
-        selectop = _binary_to_select[op.parent][op.type]
-        return selectop(parent, args[1])
+        thunk = args[1]
+        if op.type._is_udt and op.parent.name in {"eq", "ne"}:
+            # ``select`` keeps what ``==`` or ``!=`` finds on a UDT, whose Scalar may
+            # be behind a pointer.
+            thunk = thunk.val if isinstance(thunk, _Pointer) else thunk
+            return _binary_to_select[op.parent](parent, thunk)
+        if thunk._is_scalar and op.type in _binary_to_select[op.parent]:
+            selectop = _binary_to_select[op.parent][op.type]
+            return selectop(parent, thunk)
 
 
 def value(expr):
