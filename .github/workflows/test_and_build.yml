@@ -323,7 +323,7 @@ jobs:
           elif [[ $SOURCETYPE == "upstream" ]]; then
               python -m pip install --no-deps git+https://github.com/GraphBLAS/python-suitesparse-graphblas.git@main#egg=suitesparse-graphblas
           fi
-          python -m pip install --no-deps -e .
+          python -m pip install -v --no-deps -e .  # -v shows the warnings of the C compiler
       - name: python-suitesparse-graphblas tests
         run: |
           # Don't use our conftest.py ; allow `test_print_jit_config` to fail if it doesn't exist
