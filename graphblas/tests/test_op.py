@@ -1704,6 +1704,7 @@ print("child exit", os.waitstatus_to_exitcode(status))
 """
 
 
+@skip_on_emscripten("no threads")
 @pytest.mark.skipif("not hasattr(os, 'fork')")
 @pytest.mark.parametrize("who_builds", ["other thread", "same thread"])
 def test_fork_while_a_lazy_op_is_built(who_builds):
