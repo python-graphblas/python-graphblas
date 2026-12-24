@@ -1,5 +1,6 @@
 import contextlib
 import os
+import shutil
 import subprocess
 import sys
 import sysconfig
@@ -42,7 +43,10 @@ if backend != "suitesparse":
 
 
 def _jit_works_here():
-    """Whether this environment can compile JIT kernels at all, whatever the session's control.
+    """Whether UDT work can compile JIT kernels here, whatever the session's control.
+
+    It never does where SuiteSparse compiles through cmake (built with MSVC, on
+    Windows), since each kernel takes about 10 s there.
 
     ``_enable_jit_for_udt`` probes the compiler, but answers no without probing
     under ``'off'``, ``'pause'``, ``'load'`` or a ``'run'`` the user set, so ask
@@ -50,7 +54,7 @@ def _jit_works_here():
     process. This runs once, at import, before the autouse ``_setup_jit``
     fixture changes the config.
     """
-    if backend != "suitesparse":
+    if backend != "suitesparse" or gb.ss.config["jit_use_cmake"]:
         return False
     with _jit_mode("on"):
         return _enable_jit_for_udt()
@@ -67,7 +71,9 @@ def _setup_jit():
     """
     prev = gb.ss.config["jit_c_control"]
 
-    result = gb.ss.fix_jit_config()
+    # Through cmake each kernel takes about 10 s, so there these tests compile only if
+    # 'on' was set before they started.
+    result = False if gb.ss.config["jit_use_cmake"] else gb.ss.fix_jit_config()
     # On False, do not try sysconfig: if the conda compiler cannot build GraphBLAS
     # JIT kernels, Python's sysconfig compiler will not either.
     if result is None:
@@ -107,6 +113,21 @@ def _jit_mode(mode):
 
 
 _JIT_WORKS_AT_IMPORT = _jit_works_here()
+
+
+def _jit_through_cmake_here():
+    """Whether a configured ``'on'`` must compile through cmake here.
+
+    If a test then finds ``'run'``, cmake could not build the probe. Is Visual
+    Studio's C compiler installed?
+    """
+    if not gb.ss.config["jit_use_cmake"] or shutil.which("cmake") is None:
+        return False
+    with _jit_mode("on"):
+        return gb.ss.config["jit_c_control"] == "on"  # 'run' if built without the JIT
+
+
+_JIT_THROUGH_CMAKE = _jit_through_cmake_here()
 
 
 def _run_in_fresh_process(script, jit_c_control=None, **extra_env):
@@ -188,7 +209,7 @@ def test_ss_import_leaves_jit_c_control_alone(jit_c_control):
     if jit_c_control != "on":
         expected = getattr(gb.core.lib, f"GxB_JIT_{(jit_c_control or 'run').upper()}")
         assert lines["before"] == str(expected), report
-    elif _JIT_WORKS_AT_IMPORT:
+    elif _JIT_WORKS_AT_IMPORT or _JIT_THROUGH_CMAKE:
         assert lines["before"] == str(gb.core.lib.GxB_JIT_ON), report
     else:
         # python-suitesparse-graphblas wheels (built without the JIT), or no working C compiler
@@ -311,11 +332,13 @@ def test_set_jit_c_control_at_init(monkeypatch):
             _set_jit_c_control_at_init("on")
             assert cfg["jit_c_control"] == "run"
             assert jit_config._jit_enabled_for_udt is False
-        # No compiler on disk and nothing to repair it from: no probe at all.
+        # No compiler on disk and nothing to repair it from (nor cmake, where
+        # SuiteSparse compiles with it): no probe at all.
         cfg["jit_c_compiler_name"] = "/nonexistent/path/to/cc"
         probes = []
         monkeypatch.setattr(jit_config, "_repair_jit_compiler", lambda cfg: None)
         monkeypatch.setattr(jit_config, "_probe_jit", probes.append)
+        monkeypatch.setattr(shutil, "which", lambda cmd: None)
         _set_jit_c_control_at_init("on")
         assert cfg["jit_c_control"] == "run"
         assert jit_config._jit_enabled_for_udt is False
@@ -323,6 +346,86 @@ def test_set_jit_c_control_at_init(monkeypatch):
     finally:
         cfg["jit_c_compiler_name"] = prev_cc
         cfg["jit_c_control"] = prev_control
+
+
+def test_set_jit_c_control_at_init_looks_for_cmake(monkeypatch):
+    """Where SuiteSparse compiles through cmake, a configured ``'on'`` needs cmake, not a compiler.
+
+    This sets ``jit_use_cmake``, so it runs on any build that lets it be set.
+    """
+    from graphblas.core.ss import jit_config
+    from graphblas.core.ss.jit_config import _set_jit_c_control_at_init
+
+    cfg = gb.ss.config
+    prev = {key: cfg[key] for key in ["jit_c_control", "jit_c_compiler_name", "jit_use_cmake"]}
+    for name in ["_jit_enabled_for_udt", "_configured_jit_c_control", "_user_set_run"]:
+        monkeypatch.setattr(jit_config, name, getattr(jit_config, name))
+    probes = []
+
+    def probe(cfg):
+        probes.append(cfg)
+        return True
+
+    monkeypatch.setattr(jit_config, "_repair_jit_compiler", lambda cfg: None)
+    monkeypatch.setattr(jit_config, "_cache_is_writable", lambda cfg: True)
+    monkeypatch.setattr(jit_config, "_probe_jit", probe)
+    try:
+        cfg["jit_c_control"] = "on"
+        has_jit = cfg["jit_c_control"] == "on"  # a library built without it keeps 'run'
+        cfg["jit_c_compiler_name"] = "/nonexistent/path/to/cc"
+        for use_cmake, cmake, works in [
+            (False, "/path/to/cmake", False),
+            (True, None, False),
+            (True, "/path/to/cmake", has_jit),
+        ]:
+            cfg["jit_use_cmake"] = use_cmake
+            if cfg["jit_use_cmake"] is not use_cmake:
+                continue  # MSVC builds always use cmake, and MinGW builds never do
+            monkeypatch.setattr(shutil, "which", {"cmake": cmake}.get)
+            _set_jit_c_control_at_init("on")
+            assert len(probes) == works
+            assert cfg["jit_c_control"] == ("on" if works else "run")
+            assert jit_config._jit_enabled_for_udt is works
+    finally:
+        for key, val in prev.items():
+            cfg[key] = val
+
+
+@pytest.mark.skipif("not shutil.which('cmake')")
+def test_set_jit_c_control_at_init_compiles_through_cmake(monkeypatch):
+    """A configured ``'on'`` compiles the probe through cmake where SuiteSparse uses cmake.
+
+    It must work on Windows. Elsewhere, cmake may be installed without a compiler.
+    """
+    from graphblas.core.ss import jit_config
+    from graphblas.core.ss.jit_config import _set_jit_c_control_at_init
+
+    cfg = gb.ss.config
+    prev = {key: cfg[key] for key in ["jit_c_control", "jit_use_cmake"]}
+    for name in ["_jit_enabled_for_udt", "_configured_jit_c_control", "_user_set_run"]:
+        monkeypatch.setattr(jit_config, name, getattr(jit_config, name))
+    try:
+        cfg["jit_use_cmake"] = True
+        if not cfg["jit_use_cmake"]:
+            pytest.skip("SuiteSparse built with MinGW never compiles through cmake")
+        _set_jit_c_control_at_init("on")
+        assert cfg["jit_c_control"] == ("on" if jit_config._jit_enabled_for_udt else "run")
+        if _JIT_THROUGH_CMAKE:
+            assert cfg["jit_c_control"] == "on"
+    finally:
+        for key, val in prev.items():
+            cfg[key] = val
+
+
+def test_probe_is_named_after_the_cmake_settings():
+    """A probe compiled directly must not answer for one through cmake, or the reverse."""
+    from graphblas.core.ss.jit_config import _TOOLCHAIN_KEYS, _CConfig, _probe_name
+
+    cfg = {key: gb.ss.config[key] for key in _TOOLCHAIN_KEYS}
+    names = {_probe_name({**cfg, "jit_use_cmake": use_cmake}) for use_cmake in [False, True]}
+    assert len(names) == 2
+    # Init reads the settings through the C API, before ``gb.ss`` can be imported
+    assert _probe_name(_CConfig()) == _probe_name(gb.ss.config)
 
 
 # Run in a subprocess: this is about the very first call in a process, and by
@@ -434,6 +537,7 @@ def test_ss_register_new_says_why_the_jit_cannot_build_it(monkeypatch):
     type_name = f"why_t_{suffix}"
     tdef = f"typedef struct {{ int64_t why_a ; }} {type_name} ;"
     prev = gb.ss.config["jit_c_control"]
+    prev_cmake = gb.ss.config["jit_use_cmake"]
     try:
         for control, match in [
             ("off", "jit_c_control is 'off', so SuiteSparse will not compile it"),
@@ -452,9 +556,16 @@ def test_ss_register_new_says_why_the_jit_cannot_build_it(monkeypatch):
         gb.ss.config["jit_c_control"] = None
         with pytest.raises(NullPointer, match="jit_c_control is still 'run'"):
             unary.ss.register_new(op_name, cdef, "FP64", "FP64")
+        # So does one where SuiteSparse compiles through cmake, which can compile.
+        gb.ss.config["jit_use_cmake"] = True
+        if gb.ss.config["jit_use_cmake"]:  # not on SuiteSparse built with MinGW
+            monkeypatch.setattr(jit_config, "_jit_enabled_for_udt", True)
+            with pytest.raises(NullPointer, match="compiles through cmake here"):
+                unary.ss.register_new(op_name, cdef, "FP64", "FP64")
+        gb.ss.config["jit_use_cmake"] = prev_cmake
         # A probe that fails in this very call leaves 'load' before the op is created.
         gb.ss.config["jit_c_control"] = "on"
-        if gb.ss.config["jit_c_control"] == "on":
+        if gb.ss.config["jit_c_control"] == "on" and not gb.ss.config["jit_use_cmake"]:
 
             def failed_probe(cfg):
                 cfg["jit_c_control"] = "load"
@@ -467,6 +578,7 @@ def test_ss_register_new_says_why_the_jit_cannot_build_it(monkeypatch):
             with pytest.raises(NullPointer, match="the C compiler does not work here"):
                 unary.ss.register_new(op_name, cdef, "FP64", "FP64")
     finally:
+        gb.ss.config["jit_use_cmake"] = prev_cmake
         gb.ss.config["jit_c_control"] = prev
 
 
@@ -616,6 +728,8 @@ def test_ss_register_new_says_the_compile_failed():
 
 def test_auto_fix_jit_at_import_left_compiler_usable():
     """The import-time repair leaves a compiler the UDT path can actually use."""
+    if gb.ss.config["jit_use_cmake"]:
+        pytest.skip("SuiteSparse compiles through cmake here, whichever compiler is configured")
     if not gb.ss.jit_compiler_is_usable():
         skip_without_jit("sandboxed env without a usable compiler; auto-fix had nothing to repair")
     if not _JIT_WORKS_AT_IMPORT:
@@ -661,6 +775,29 @@ def test_enable_jit_for_udt_re_raises_a_lowered_control(monkeypatch):
     fake["jit_c_control"] = "run"
     assert _enable_jit_for_udt() is False
     assert fake["jit_c_control"] == "run"
+
+
+def test_enable_jit_for_udt_leaves_run_alone_where_suitesparse_uses_cmake(monkeypatch):
+    """Only an ``'on'`` the user set compiles through cmake, even where the compiler exists."""
+    from graphblas.core.ss import jit_config
+
+    fake = {}
+    monkeypatch.setattr(jit_config, "_ss_config", lambda: fake)
+    monkeypatch.setattr(jit_config, "_user_set_run", False)
+    monkeypatch.setattr(jit_config, "jit_compiler_is_usable", lambda: True)
+    monkeypatch.setattr(jit_config, "_cache_is_writable", lambda cfg: True)
+    monkeypatch.setattr(jit_config, "_probe_jit", lambda cfg: True)
+    # Before a probe, and after one for an 'on' that has gone back to 'run' since
+    for enabled in [None, True]:
+        for use_cmake, control, expected in [
+            (True, "run", "run"),
+            (True, "on", "on"),
+            (False, "run", "on"),
+        ]:
+            monkeypatch.setattr(jit_config, "_jit_enabled_for_udt", enabled)
+            fake.update(jit_use_cmake=use_cmake, jit_c_control=control)
+            assert _enable_jit_for_udt() is (expected == "on")
+            assert fake["jit_c_control"] == expected
 
 
 def test_enable_jit_for_udt_does_not_cache_an_opt_out(monkeypatch):
