@@ -40,6 +40,13 @@ def test_import_special_attrs():
             gb.ss
 
 
+@pytest.mark.skipif("gb.core._has_numba")
+def test_compiled_without_numba():
+    """The module can be imported, so that ``dir(gb)`` has no name that fails."""
+    with pytest.raises(ImportError, match="needs Numba"):
+        gb.compiled.njit(lambda v: v.nvals)
+
+
 def test_bad_init():
     # same params is okay
     params = dict(gb._init_params)

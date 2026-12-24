@@ -1,4 +1,5 @@
 import dataclasses
+import sys
 from ast import literal_eval
 
 import numpy as np
@@ -17,6 +18,20 @@ if _has_numba:
 _supports_complex = hasattr(lib, "GrB_FC64") or hasattr(lib, "GxB_FC64")
 
 
+USE_OUR_NJIT = (
+    "Use `graphblas.compiled.njit` instead of `numba.njit`, or of another decorator such as "
+    "`register_jitable`, to compile a function that uses a Matrix or a Vector"
+)
+
+
+class _NoNumbaType:
+    """What ``_numba_type_`` is until ``graphblas.compiled`` is imported: Numba reads ``_code``."""
+
+    @property
+    def _code(self):
+        raise TypeError(USE_OUR_NJIT)
+
+
 class DataType:
     __slots__ = (
         "name",
@@ -29,6 +44,10 @@ class DataType:
         # registration, or ``None``. SuiteSparse takes each only once, so a
         # later rename of the UDT (``register_anonymous``) does not change them.
         "_jit_c_info",
+        # The Numba types of a Matrix and a Vector of this dtype, for ``_numba_type_``. They are
+        # set by core/compiled/types.py
+        "_numba_matrix",
+        "_numba_vector",
         "__weakref__",
     )
 
@@ -43,6 +62,12 @@ class DataType:
 
     def __repr__(self):
         return self.name
+
+    def __getattr__(self, name):
+        # Python calls this only for a name that is not set
+        if name in {"_numba_matrix", "_numba_vector"} and "graphblas.compiled" not in sys.modules:
+            return _NoNumbaType()
+        raise AttributeError(f"{type(self).__name__!r} object has no attribute {name!r}")
 
     def __eq__(self, other):
         try:

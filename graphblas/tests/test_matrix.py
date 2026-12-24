@@ -3753,7 +3753,15 @@ def test_expr_is_like_matrix(A):
         "setdiag",
         "update",
     }
-    ignore = {"__sizeof__", "_ewise_add", "_ewise_mult", "_ewise_union", "_mxm", "_mxv"}
+    ignore = {
+        "__sizeof__",
+        "_numba_type_",
+        "_ewise_add",
+        "_ewise_mult",
+        "_ewise_union",
+        "_mxm",
+        "_mxv",
+    }
     assert attrs - expr_attrs - ignore == expected, (
         "If you see this message, you probably added a method to Matrix.  You may need to "
         "add an entry to `matrix` or `matrix_vector` set in `graphblas.core.automethods` "
@@ -3818,7 +3826,15 @@ def test_index_expr_is_like_matrix(A):
         "resize",
         "setdiag",
     }
-    ignore = {"__sizeof__", "_ewise_add", "_ewise_mult", "_ewise_union", "_mxm", "_mxv"}
+    ignore = {
+        "__sizeof__",
+        "_numba_type_",
+        "_ewise_add",
+        "_ewise_mult",
+        "_ewise_union",
+        "_mxm",
+        "_mxv",
+    }
     assert attrs - expr_attrs - ignore == expected, (
         "If you see this message, you probably added a method to Matrix.  You may need to "
         "add an entry to `matrix` or `matrix_vector` set in `graphblas.core.automethods` "
