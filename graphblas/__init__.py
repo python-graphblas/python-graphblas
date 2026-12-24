@@ -159,6 +159,26 @@ def init(backend="suitesparse", blocking=False):
     _init(backend, blocking)
 
 
+def _put_numba_omp_last(package_dir, version):
+    """Keep numba off its "omp" threading layer where that layer can only abort or not load.
+
+    The macOS wheels of suitesparse-graphblas bundle libomp, and before 10.5.3 nothing else
+    can share it. When numba's "omp" layer finds another libomp, such as the one beside a
+    conda Python, the second OpenMP runtime aborts the process ("OMP: Error #15") at the
+    first parallel numba function: ours (``ss.compactify``, ``ss.scan`` and
+    ``ss.export("coor")``) or the user's. So numba tries "omp" last, after "workqueue", which
+    always loads. A layer that the user names (``NUMBA_THREADING_LAYER``) is still used.
+
+    MAINT: remove this once suitesparse-graphblas 10.5.3 is the oldest version supported.
+    """
+    from pathlib import Path
+
+    if version < (10, 5, 3) and Path(package_dir, ".dylibs", "libomp.dylib").exists():
+        from numba import config
+
+        config.THREADING_LAYER_PRIORITY = sorted(config.THREADING_LAYER_PRIORITY, key="omp".__eq__)
+
+
 def _init(backend_arg, blocking, automatic=False):
     global _init_params, backend
 
@@ -242,6 +262,12 @@ def _init(backend_arg, blocking, automatic=False):
     core.ffi = ffi
     core.lib = lib
     core.NULL = ffi.NULL
+    if core._has_numba:
+        import suitesparse_graphblas as ssgb
+
+        from .core.ss import version_bug, version_major, version_minor
+
+        _put_numba_omp_last(ssgb.__path__[0], (version_major, version_minor, version_bug))
     if backend == "suitesparse":
         from .core.ss.jit_config import _set_jit_c_control_at_init
 
