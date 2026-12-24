@@ -36,36 +36,42 @@ def __getattr__(key):
     raise _module_attr_error(__name__, key, __dir__())
 
 
-def _resolve_expr(expr, callname, opname):
+def _resolve_expr(expr, callname, opname, modname="select", ns=None):
+    """Return the call that the comparison ``expr`` describes, such as ``valuegt(A, 0)``.
+
+    ``modname`` is ``select`` or ``indexunary``, and ``ns`` holds that namespace's ops.
+    """
     from ..core.base import BaseExpression
 
-    if not isinstance(expr, BaseExpression):
+    if ns is None:
+        ns = globals()
+    if not isinstance(expr, BaseExpression) or len(expr.args) != 2:
         raise TypeError(
-            f"Expected ScalarExpression, VectorExpression, or MatrixExpression; "
-            f"found {type(expr)}\nTypical usage: select.{callname}(x <= 5)"
+            f"Expected a comparison, as in {modname}.{callname}(x <= 5); found {type(expr)}"
         )
     tensor = expr.args[0]
     thunk = expr.args[1]
     if expr._is_scalar:
-        # Handle ScalarExpressions that change their arguments to Vector
+        # Handle ScalarExpressions that change their arguments to Vector. The thunk is
+        # still a Scalar in ``s.apply(binary.lt, right=5)``.
         if tensor._parent is not None:  # e.g., suitesparse
             tensor = tensor._parent
-            thunk = thunk._parent
+            thunk = thunk if thunk._is_scalar else thunk._parent
         else:  # e.g., suitesparse-vanilla
             tensor = tensor[0].new()
-            thunk = thunk[0].new()
+            thunk = thunk if thunk._is_scalar else thunk[0].new()
     name = expr.op.name
     if opname != "value":
-        if name in {"lt", "ge"} and f"{opname}{name}" in globals():
+        if name in {"lt", "ge"} and f"{opname}{name}" in ns:
             # A user registered this op (``rowlt``, say): pass the caller's number unchanged
             if expr._right_literal is not None:
                 thunk = expr._right_literal
         else:
             thunk, name = _index_bound(expr._right_literal, thunk, name)
     method = f"{opname}{name}"
-    if method not in globals():  # pragma: no cover (sanity)
-        raise ValueError(f"Unknown or unregistered select method: {method}")
-    return globals()[method](tensor, thunk)
+    if method not in ns:
+        raise ValueError(f"Unknown or unregistered {modname} method: {method}")
+    return ns[method](tensor, thunk)
 
 
 def _index_bound(literal, thunk, name):

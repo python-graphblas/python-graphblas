@@ -863,6 +863,10 @@ def test_select(s):
     assert select.valuene(5, s).new().is_empty
     with pytest.raises(TypeError):
         select.value(s | s)
+    # The thunk of an apply stays a Scalar
+    assert select.value(s.apply(binary.lt, right=10)).new() == s
+    assert gb.indexunary.value(s < 10).new().value is True
+    assert gb.indexunary.row(s >= 1).new().value is False
 
 
 @pytest.mark.skipif("not suitesparse")

@@ -1367,6 +1367,24 @@ def test_from_string():
     with pytest.raises(ValueError, match="Unknown agg string"):
         agg.from_string("bad_agg")
 
+    assert select.from_string("tril") is select.tril
+    assert select.from_string(">=") is select.valuege
+    assert indexunary.from_string("rowindex[int]") is indexunary.rowindex[int]
+    assert indexunary.from_string(">=") is indexunary.valuege
+    with pytest.raises(ValueError, match="Unknown indexunary string: .* 'rowindex'"):
+        indexunary.from_string("bad_indexunary")
+    # A namespace also has functions and modules, which are not operators
+    for ns, name in [(indexunary, "value"), (op, "register_new"), (binary, "numpy")]:
+        with pytest.raises(ValueError, match="Unknown .* string"):
+            ns.from_string(name)
+
+
+def test_from_string_does_not_look_for_similar_names(monkeypatch):
+    calls = []
+    monkeypatch.setattr("difflib.get_close_matches", lambda *args, **_: calls.append(args) or [])
+    assert op.from_string("count") is agg.count
+    assert not calls
+
 
 @pytest.mark.skipif("not supports_udfs")
 @pytest.mark.slow
