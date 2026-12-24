@@ -14,6 +14,10 @@ operator with some dtypes for the first time, the Python method builds the expre
 ``make_plan`` tells the accelerator what it chose. The rules about workarounds are in
 ``suitesparse_bugs.quick_checks``.
 
+To trace calls, use a ``Recorder``: then Python does everything. If you replace a function or method
+that others call, C does not notice: ``base.call``, ``Vector._update``, or ``Vector.ewise_add`` for
+``v | w``.
+
 The C code declares the GraphBLAS functions that it calls. ``_find_functions`` compares that with
 what cffi knows, and if anything differs, the accelerator stays off with a warning.
 
@@ -22,6 +26,7 @@ accelerator, and ``0`` that it is an error not to have it. By default, it is use
 """
 
 import copyreg
+import inspect
 import os
 import warnings
 import zlib
@@ -242,8 +247,6 @@ def install():
     """Put the fast functions in front of the methods, when all classes are defined."""
     if _accel is None:
         return
-    import inspect
-
     import numpy as np
 
     from .. import backend, config, dtypes
@@ -441,6 +444,7 @@ def install():
     # Pickle and copy, as Python does without the accelerator. A plan is not needed to use an
     # expression, and it has addresses.
     copyreg.pickle(_accel.Method, lambda method: (getattr, where[method]))
+    copyreg.pickle(_accel.Property, lambda prop: (inspect.getattr_static, where[prop]))
     copyreg.pickle(_accel.Plan, lambda plan: (type(None), ()))
     expr.AmbiguousAssignOrExtract.__reduce__ = _reducer("parent", "resolved_indexes", "_value")
     expr.Updater.__reduce__ = _reducer("parent", "kwargs", "opts")

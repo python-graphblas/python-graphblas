@@ -1223,6 +1223,8 @@ def test_pickle_and_copy_like_python(v, A):
             assert pickle.loads(pickle.dumps(method, protocol)) == method
         assert copy.copy(method) == copy.deepcopy(method) == method
     assert pickle.loads(pickle.dumps(v.dup))().isequal(v)
+    for prop in [Vector.nvals, Matrix.nvals, Scalar.value]:
+        assert copy.copy(prop) is copy.deepcopy(prop) is prop
 
     makes = [lambda: v.apply(unary.ainv), lambda: binary.plus(A & A), v.reduce]
     makes += [lambda: v[1], lambda: v[2], lambda: A[1, 3]]
