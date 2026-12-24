@@ -231,6 +231,10 @@ def _typed(signature):
 
 
 _types = types.BUILTINS
+try:
+    ffi.typeof("GxB_FC64_t")
+except KeyError:  # pragma: no cover (cffi 1.17 in Pyodide 0.29 has no complex types)
+    _types = {t.name: t for t in types.REALS}
 
 
 def _desc(desc):
@@ -975,7 +979,8 @@ for _type in _types.values():
     lib[f"{'GxB' if _type in types.COMPLEX else 'GrB'}_{_type}"] = _new_handle("Type", _type)
 _operators = predefined()
 add_extensions(_operators)
-add_complex(_operators)
+if "FC64" in _types:
+    add_complex(_operators)
 add_positional(_operators)
 for _name, _op in _operators.items():
     _kind = "BinaryOp" if isinstance(_op, BinaryOp) else type(_op).__name__
