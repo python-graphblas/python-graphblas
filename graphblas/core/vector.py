@@ -41,6 +41,8 @@ from .udt import (
 )
 from .utils import (
     _CArray,
+    _from_dense_without_nans,
+    _is_nan,
     _Pointer,
     check_element_shape,
     class_property,
@@ -985,7 +987,7 @@ class Vector(BaseType):
             List of values.
         missing_value : scalar, optional
             A scalar value to consider "missing"; elements of this value will be dropped.
-            If None, then the resulting Vector will be dense.
+            NaN drops the NaNs. If None, then the resulting Vector will be dense.
         dtype : DataType, optional
             Data type of the Vector. If not provided, the values will be inspected
             to choose an appropriate dtype.
@@ -1005,6 +1007,8 @@ class Vector(BaseType):
         Vector
 
         """
+        if missing_value is not None and _is_nan(missing_value):
+            return _from_dense_without_nans(cls, values, dtype, name, opts)
         values, dtype = values_to_numpy_buffer(values, dtype, subarray_after=1)
         if values.ndim == 0:
             raise TypeError(
