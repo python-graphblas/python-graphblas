@@ -1,4 +1,5 @@
 import functools
+import gc
 import re
 import sys
 import types
@@ -322,8 +323,14 @@ def test_from_networkx_without_scipy(monkeypatch):
 def test_from_networkx_rejects_weights_a_matrix_cannot_hold(weights, got):
     G = nx.DiGraph()
     G.add_weighted_edges_from([(0, 1, weights[0]), (1, 2, weights[1])])
-    with pytest.raises(ValueError, match=re.escape(f"attribute 'weight' gives {got}")):
+    with pytest.raises(ValueError, match=re.escape(f"attribute 'weight' gives {got}")) as info:
         gb.io.from_networkx(G)
+    # Let the garbage collector clear the error with the variables of from_networkx. This
+    # crashed Pyodide when one of them was an operator.methodcaller.
+    cycle = [info.value]
+    cycle.append(cycle)
+    del cycle, info
+    gc.collect()
 
 
 @pytest.mark.skipif("not nx")

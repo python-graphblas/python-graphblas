@@ -1,5 +1,4 @@
 from itertools import chain, compress, repeat
-from operator import methodcaller
 
 import numpy as np
 
@@ -90,14 +89,17 @@ def _read_adjacency(G, nodelist, dtype, weight):
     """Return the row, column and weight of each entry, read from the dicts of ``G._adj``.
 
     An undirected graph has each edge in the dicts of both its ends, and a self-loop
-    once. ``map`` and ``chain`` run no Python code for each entry.
+    once.
     """
+    # ``map(methodcaller("values"), ...)`` is not faster, and if an error keeps a methodcaller
+    # alive, the garbage collector crashes Pyodide with Python before 3.14.8
+    # (https://github.com/python/cpython/issues/156762)
     n = len(nodelist)
-    get_values = methodcaller("values")
     nbrs = list(map(G._adj.__getitem__, nodelist))
-    rows = np.repeat(np.arange(n), np.fromiter(map(len, nbrs), np.int64, n))
+    # np.repeat raises TypeError for int64 counts on 32-bit platforms such as WebAssembly
+    rows = np.repeat(np.arange(n), np.fromiter(map(len, nbrs), np.intp, n))
     cols = _neighbor_ids(G, nodelist, nbrs, rows.size)
-    data = chain.from_iterable(map(get_values, nbrs))
+    data = chain.from_iterable(nbr.values() for nbr in nbrs)
     if n < len(G):
         keep = cols >= 0
         rows, cols = rows[keep], cols[keep]
@@ -105,13 +107,13 @@ def _read_adjacency(G, nodelist, dtype, weight):
     if G.is_multigraph():
         # Each item of data is a dict of the parallel edges by key
         data = list(data)
-        nparallel = np.fromiter(map(len, data), np.int64, len(data))
+        nparallel = np.fromiter(map(len, data), np.intp, len(data))
         rows, cols = np.repeat(rows, nparallel), np.repeat(cols, nparallel)
-        data = chain.from_iterable(map(get_values, data))
+        data = chain.from_iterable(edges.values() for edges in data)
     if weight is None:
         weights = np.ones(rows.size, np.int64)
     else:
-        weights = list(map(methodcaller("get", weight, 1), data))
+        weights = [attrs.get(weight, 1) for attrs in data]
     return rows, cols, _to_values(weights, dtype, weight)
 
 
