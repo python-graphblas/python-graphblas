@@ -659,6 +659,15 @@ def _containers(w):
     return len(vectors)
 
 
+def _comprehensions(w):
+    numbers = [2 * i for i in range(3)]
+    vectors = [binary.plus(w, i).new() for i in numbers if i > 0]
+    w(binary.plus) << vectors[-1]
+    squares = {i: i * i for i in range(3)}
+    i = sum([x.nvals for x in vectors])
+    return i + len(numbers) + squares[2]
+
+
 def _default_argument(w):
     def fill(x=w):
         one = lambda: 1  # noqa: E731
@@ -669,7 +678,15 @@ def _default_argument(w):
 
 
 @pytest.mark.parametrize(
-    "func", [_local_functions, _local_array, _object_mode, _containers, _default_argument]
+    "func",
+    [
+        _local_functions,
+        _local_array,
+        _object_mode,
+        _containers,
+        _comprehensions,
+        _default_argument,
+    ],
 )
 def test_updates_in_other_code(func):
     """Numba removes dead code from these parts of a function by themselves."""

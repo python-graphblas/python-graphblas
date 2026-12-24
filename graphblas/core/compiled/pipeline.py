@@ -94,6 +94,18 @@ class Compiler(compiler.Compiler):
         types.check_support()
         super().__init__(typingctx, targetctx, library, args, return_type, flags, *more)
 
+    def _compile_bytecode(self):
+        """Skip the hidden ``try`` of ``[f(i) for i in x]``. Numba skips most of these, but not all.
+
+        Python 3.12 and later compile this into the function. The handler only restores ``i`` and
+        raises the error again, so it does nothing in a compiled function. It begins with SWAP, and
+        the handlers of ``try`` and ``with`` do not. A local function does not come here.
+        """
+        code = self.state.bc
+        entries = getattr(code, "exception_entries", ())  # Python 3.10 has none
+        code.exception_entries = tuple(x for x in entries if code[x.target].opname != "SWAP")
+        return super()._compile_bytecode()
+
     def define_pipelines(self):
         (pipeline,) = pipelines = super().define_pipelines()
         # This comes before WithLifting, which compiles each block ``with numba.objmode()``
@@ -198,7 +210,8 @@ def keep_updates(func_ir, block):
         if isinstance(value, ir.Global) and value.value is eh.mark_try_block:
             raise UnsupportedError(
                 "Functions that use GraphBLAS cannot have `try`. Catch the error in "
-                "Python, around the call of the compiled function",
+                "Python, around the call of the compiled function. If this is a comprehension in "
+                "a local function, use a loop with `append`",
                 stmt.loc,
             )
         if isinstance(value, ir.Expr) and value.op == "binop" and value.fn is operator.lshift:

@@ -140,7 +140,9 @@ What Is Different
   never freed. The same is true of the arrays in a function compiled by Numba. So check for what
   can go wrong before the call, and do not use exceptions for what happens often.
 - A function cannot catch an error with ``try``, since that can crash in Numba. Catch it in Python,
-  around the call of the compiled function. It cannot be a generator for the same reason.
+  around the call of the compiled function. It cannot be a generator for the same reason. Python
+  3.12 and later compile a comprehension with a hidden ``try``, and the error can also name that
+  one, but only in a local function. Use a loop with ``append`` there.
 - A compiled function cannot be sent to another process, as ``multiprocessing`` does with the function
   it is given. Give it a Python function that calls the compiled one.
 - ``graphblas.Recorder`` does not see the calls that a compiled function makes. It records which
