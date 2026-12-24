@@ -108,7 +108,7 @@ class IndexUnaryOp(OpBase):
         ],
     }
     _positional = {"tril", "triu", "diag", "offdiag", "colle", "colgt", "rowle", "rowgt",
-                   "rowindex", "colindex"}  # fmt: skip
+                   "rowindex", "colindex", "diagindex"}  # fmt: skip
 
     @classmethod
     def _build(cls, name, func, *, is_udt=False, anonymous=False):
@@ -369,7 +369,7 @@ class IndexUnaryOp(OpBase):
                 op.types[UINT64] = output_type
                 op._typed_ops[UINT64] = typed_op
                 op.coercions[UINT64] = BOOL
-        for name in ["rowindex", "colindex"]:
+        for name in ["rowindex", "colindex", "diagindex"]:
             op = getattr(indexunary, name)
             typed_op = op._typed_ops[INT64]
             output_type = op.types[INT64]
