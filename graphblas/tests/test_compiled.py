@@ -861,13 +861,16 @@ def _fill_field(x):
     return one()
 
 
-def test_struct():
+@pytest.mark.parametrize("name", [None, "Holder"])
+def test_struct(name):
     """Numba does not say what a struct has when it gives one to a function."""
     from numba.experimental import structref
 
     @structref.register
     class HolderType(numba.types.StructRef):
-        pass
+        def __init__(self, fields):
+            super().__init__(fields)
+            self.name = name or self.name
 
     holder = HolderType([("w", numba.typeof(Vector(int, 3)))])
     fill = numba.extending.register_jitable(_fill_field)

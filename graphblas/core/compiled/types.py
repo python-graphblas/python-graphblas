@@ -202,9 +202,14 @@ def check_njit():
 
 
 def has_object(ty):
-    """Whether a value of this type is or has an object. The key of a type names all its parts."""
+    """Whether a value of this type is or has an object. The key of a type names all its parts.
+
+    Only a StructRef can have a name of its own instead, so look at its fields.
+    """
     key = f"{ty.key} {ty}"
-    return "graphblas.Matrix[" in key or "graphblas.Vector[" in key
+    if "graphblas.Matrix[" in key or "graphblas.Vector[" in key:
+        return True
+    return isinstance(ty, types.StructRef) and any(map(has_object, ty.field_dict.values()))
 
 
 def hides_objects(ty, data_model_manager):

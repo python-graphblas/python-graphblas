@@ -68,10 +68,18 @@ SuiteSparse:GraphBLAS 10.1 or later. Otherwise, a call of the function raises an
 Functions that use a Matrix or a Vector need this ``njit``, not the one of Numba, which would remove
 ``w << expression`` as code without effect. The same is true of ``register_jitable``, ``overload``
 and other decorators of Numba. All of them raise an error for a function that is given a Matrix or a
-Vector, also in a tuple or a list, or that makes one. There are two exceptions, where Numba looks at
-no types and can drop an update without an error, as it does for any Python object: a Matrix or a
-Vector that is a global variable in a function of ``numba.njit``, and functions with
-``forceobj=True``. Do not use these.
+Vector, also in a tuple or a list, or that makes one.
+
+**They raise no error for an object that the function gets in another way**, and can then drop an
+update, as Numba does for any Python object. This is so if the Matrix or the Vector is:
+
+- a variable of the function around it, which is an easy mistake
+- a global variable, also if it is in a list, a tuple or a module
+- a default argument
+- used in a block ``with numba.objmode()``
+
+It is also so for every object in a function with ``forceobj=True``. With our ``njit``, the first
+three raise an error, and updates in such a block are kept.
 
 Functions with our ``njit`` can call each other, and functions of ``numba.njit`` that use only
 numbers and arrays. It takes the options of ``numba.njit``, but no signature.
