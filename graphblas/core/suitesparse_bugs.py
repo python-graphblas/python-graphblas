@@ -460,8 +460,6 @@ def _avoid_hash_method(output, expr, mask, accum, replace, opts):
     if expr.method_name not in _REDUCTIONS and backend == "suitesparse":
         method = _choose_method(output, expr)
         if method is not None:
-            if opts:
-                descriptor_lookup(**opts)  # raises for an invalid option
             return _set_method(opts, method)
     result = expr.construct_output()
     result._update(expr, None, None, False, opts=opts)
@@ -499,6 +497,8 @@ def _get_method(opts):
 
 
 def _set_method(opts, method):
+    if opts:
+        descriptor_lookup(**opts)  # raises for an invalid option
     opts = {key: val for key, val in opts.items() if key.lower() != "axb_method"}
     opts["axb_method"] = method
     return opts

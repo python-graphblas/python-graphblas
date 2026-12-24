@@ -563,6 +563,17 @@ def test_positional_semiring_with_hypersparse(mult, axb_method):
         assert (values == index + mult.endswith("1")).all()
 
 
+@pytest.mark.skipif("not suitesparse")
+def test_positional_semiring_with_invalid_method():
+    """An invalid ``axb_method`` raises, also if a workaround chooses the method."""
+    A = Matrix(int, 3, 3)
+    A[1, 2] = 1
+    A.ss.config["sparsity_control"] = "hypersparse"
+    B = Matrix.from_scalar(1, 3, 3)
+    with pytest.raises(ValueError, match="axb_method"):
+        A.mxm(B, semiring.ss.min_firsti).new(axb_method="bad")
+
+
 @pytest.mark.skipif(not supports_udfs or not _has_idxbinop, reason="requires index binary ops")
 def test_index_binary_semiring_with_hypersparse():
     """A bound IndexBinaryOp gets the row and column of the output from hypersparse operands.
