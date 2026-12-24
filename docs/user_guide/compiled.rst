@@ -42,8 +42,8 @@ Compiled GraphBLAS Calls (Experimental)
 ---------------------------------------
 
 ``graphblas.compiled.njit`` compiles a function that uses GraphBLAS, with Numba. The code stays the
-same, and a call then costs about what it does in C. Without ``njit``, the function gives the same
-result, which helps to debug it:
+same, and a call then costs about what it does in C. Without ``njit``, the same function runs in
+Python, which helps to debug it. `What Is Different`_ lists where the two differ:
 
 .. code-block:: python
 
@@ -66,8 +66,15 @@ This is experimental, and may change or go away. It needs the ``suitesparse`` ba
 SuiteSparse:GraphBLAS 10.1 or later. Otherwise, a call of the function raises an error that says so.
 
 Functions that use a Matrix or a Vector need this ``njit``, not the one of Numba, which would remove
-``w << expression`` as code without effect. They can call each other, and functions compiled by
-``numba.njit`` that use only numbers and arrays. The options are the same.
+``w << expression`` as code without effect. The same is true of ``register_jitable``, ``overload``
+and other decorators of Numba. All of them raise an error for a function that is given a Matrix or a
+Vector, also in a tuple or a list, or that makes one. There are two exceptions, where Numba looks at
+no types and can drop an update without an error, as it does for any Python object: a Matrix or a
+Vector that is a global variable in a function of ``numba.njit``, and functions with
+``forceobj=True``. Do not use these.
+
+Functions with our ``njit`` can call each other, and functions of ``numba.njit`` that use only
+numbers and arrays. It takes the options of ``numba.njit``, but no signature.
 
 These are the times of both on a laptop, and of ``bfs_level`` without ``njit``:
 
@@ -101,14 +108,23 @@ What Compiled Functions Can Use
   ``register_anonymous``
 
 User-defined types, aggregators, arithmetic such as ``u + v``, index lists, slices, arrays, subclasses
-and options such as ``nthreads=`` are not supported. They raise an error.
+and options such as ``nthreads=`` are not supported. They raise an error. So do ``try``, ``yield``,
+and a Matrix or a Vector in a container of Numba, such as ``numba.typed.List`` or a ``jitclass``.
+Tuples can have them, and so can lists that have nothing else.
 
 What Is Different
 -----------------
 
 - Numba compiles a function when it is first called with new types, which takes a fraction of a
   second. With ``njit(cache=True)`` it keeps the result on disk, unless the function uses an
-  operator that you defined.
+  operator that Numba compiled too: your own, and a few of ours, such as ``binary.floordiv``.
+- **Numbers follow the rules of Numba.** An int has 64 bits and wraps around, and ``2 ** -1`` is 0.
+  A variable has one type, so ``v.get(i, 0.5)`` gives 1.0 instead of True for a BOOL Vector.
+- A variable that may have no value, such as one that is set only in a branch, raises an error when
+  the function is compiled if it is a Matrix or a Vector. A number has any value then, and there is
+  no error.
+- Errors about dtypes are raised when the function is compiled, also for code that would not run. An
+  expression that nothing uses is not computed, so it raises no error if its shapes do not match.
 - ``njit(nogil=True)`` releases the GIL. Then several threads of Python can run a function at the
   same time, also with the same Matrix as an argument. As always, no thread may change an object
   that another one uses.
@@ -124,7 +140,7 @@ What Is Different
   never freed. The same is true of the arrays in a function compiled by Numba. So check for what
   can go wrong before the call, and do not use exceptions for what happens often.
 - A function cannot catch an error with ``try``, since that can crash in Numba. Catch it in Python,
-  around the call of the compiled function.
+  around the call of the compiled function. It cannot be a generator for the same reason.
 - A compiled function cannot be sent to another process, as ``multiprocessing`` does with the function
   it is given. Give it a Python function that calls the compiled one.
 - ``graphblas.Recorder`` does not see the calls that a compiled function makes. It records which

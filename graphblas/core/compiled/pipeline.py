@@ -14,12 +14,14 @@ from itertools import zip_longest
 import numba
 from numba.core import compiler, ir, ir_utils
 from numba.core.caching import FunctionCache
-from numba.core.compiler_machinery import FunctionPass, register_pass
-from numba.core.errors import UnsupportedError
-from numba.core.inline_closurecall import InlineClosureCallPass
+from numba.core.compiler_machinery import AnalysisPass, FunctionPass, register_pass
+from numba.core.errors import NumbaTypeError, UnsupportedError
+from numba.core.rewrites import Rewrite, register_rewrite
 from numba.core.targetconfig import Option
+from numba.core.typed_passes import InlineOverloads, NopythonTypeInference
+from numba.core.types import BoundFunction, IteratorType, Pair
 from numba.core.unsafe import eh
-from numba.core.untyped_passes import InlineInlinables, WithLifting
+from numba.core.untyped_passes import InlineInlinables, IRProcessing
 
 from . import types
 
@@ -57,6 +59,8 @@ def njit(func=None, *, cache=False, **options):
     ...         steps += 1
     ...     return steps
     """
+    if func is not None and not callable(func):
+        raise TypeError("njit takes no signature. It compiles when the function is first called")
     if options.get("parallel"):
         raise ValueError(
             "Functions that use GraphBLAS cannot have parallel=True. Compile the loop with "
@@ -87,21 +91,23 @@ class Compiler(compiler.Compiler):
     def __init__(self, typingctx, targetctx, library, args, return_type, flags, *more):
         flags = _Flags(flags)
         flags.uses_graphblas = True
+        types.check_support()
         super().__init__(typingctx, targetctx, library, args, return_type, flags, *more)
 
     def define_pipelines(self):
-        pipelines = super().define_pipelines()
-        if not self.state.flags.force_pyobject:
-            (pipeline,) = pipelines
-            pipeline.add_pass_after(_KeepUpdates, WithLifting)
-            # This would run the steps of ``numba.njit`` for a function that is called here and has
-            # the option inline="always". Without it, that function is compiled by itself
-            pipeline.passes = [x for x in pipeline.passes if x[0] is not InlineInlinables]
-            pipeline.finalize()
+        (pipeline,) = pipelines = super().define_pipelines()
+        # This comes before WithLifting, which compiles each block ``with numba.objmode()``
+        pipeline.add_pass_after(_KeepUpdates, IRProcessing)
+        pipeline.add_pass_after(_CheckVariables, NopythonTypeInference)
+        # These would run the steps of ``numba.njit`` for a function that is called here and has the
+        # option inline="always". Without them, that function is compiled by itself
+        inline = {InlineInlinables, InlineOverloads}
+        pipeline.passes = [x for x in pipeline.passes if x[0] not in inline]
+        pipeline.finalize()
         return pipelines
 
 
-@register_pass(mutates_CFG=True, analysis_only=False)
+@register_pass(mutates_CFG=False, analysis_only=False)
 class _KeepUpdates(FunctionPass):
     _name = "graphblas_keep_updates"
 
@@ -109,22 +115,67 @@ class _KeepUpdates(FunctionPass):
         super().__init__()
 
     def run_pass(self, state):
-        keep_updates(state.func_ir)
-        # Numba removes code as soon as it has inlined the functions that are defined in this one.
-        # So do that here, with their updates. The same step of Numba then finds nothing to do
-        diagnostics = state.parfor_diagnostics.replaced_fns
-        _Inliner(state.func_ir, state.flags.auto_parallel, diagnostics, True).run()
+        for block in state.func_ir.blocks.values():
+            keep_updates(state.func_ir, block)
         return True
 
 
-class _Inliner(InlineClosureCallPass):
-    def _inline_closure(self, *args):
-        super()._inline_closure(*args)
-        keep_updates(self.func_ir)
-        return True
+@register_rewrite("before-inference")
+class _KeepUpdatesOfLocalFunctions(Rewrite):
+    """Numba inlines a local function, but removes code from it before that. This comes before both.
+
+    Numba runs this for every function that it compiles, so do nothing for those of others.
+    """
+
+    def match(self, func_ir, block, typemap, calltypes):
+        if types.is_ours():
+            keep_updates(func_ir, block)
+        return False  # do not call ``apply``
 
 
-def keep_updates(func_ir):
+@register_pass(mutates_CFG=False, analysis_only=True)
+class _CheckVariables(AnalysisPass):
+    _name = "graphblas_check_variables"
+
+    def __init__(self):
+        super().__init__()
+
+    def run_pass(self, state):
+        # Refuse what could take an object, unseen, to a function that another decorator compiles.
+        # A loop makes iterators and pairs of such types, and ``x.append`` has the type of a bound
+        # function. These are fine if no function gets them
+        blocks = state.func_ir.blocks.values()
+        calls = [expr for block in blocks for expr in block.find_exprs("call")]
+        given = [x for expr in calls for x in [*expr.args, *dict(expr.kws).values(), expr.vararg]]
+        given = {state.typemap[var.name] for var in given if var is not None}
+        given.update(state.args, [state.return_type])
+        for ty in given.union(state.typemap.values()):
+            if (
+                ty in given or not isinstance(ty, (BoundFunction, IteratorType, Pair))
+            ) and types.hides_objects(ty, state.targetctx.data_model_manager):
+                raise NumbaTypeError(
+                    f"A Matrix or a Vector cannot be in this {type(ty).__name__} in compiled "
+                    "functions. It can be in a tuple, or in a list that has nothing else"
+                )
+        # A variable without a value is a null pointer, where Python raises UnboundLocalError
+        for block in blocks:
+            for stmt in block.find_insts(ir.Assign):
+                if (
+                    isinstance(stmt.value, ir.Expr)
+                    and stmt.value.op == "phi"
+                    and ir.UNDEFINED in stmt.value.incoming_values
+                    and types.has_object(state.typemap[stmt.target.name])
+                ):
+                    name = stmt.target.unversioned_name
+                    raise UnsupportedError(
+                        f"The variable `{name}` may have no value here, after a branch or a loop "
+                        "that did not run. Set it before that",
+                        stmt.loc,
+                    )
+        return False
+
+
+def keep_updates(func_ir, block):
     """Turn each ``x << y`` into ``types.update(x, y)``, and add ``types.keep(x)`` to ``x[i] = y``.
 
     This does it for all types, since Numba does not know them yet. For others than ours,
@@ -133,31 +184,36 @@ def keep_updates(func_ir):
     This also refuses ``try``, because of two bugs in Numba (at least 0.65.1 to 0.68.1). If ``try``
     catches a second error, in a loop or in another ``try``, that error can leave the function. And
     an object can be freed twice, which crashes: ``fanout_raise``, a step that removes needless
-    reference counting, assumes that the function ends where one of our calls raises.
+    reference counting, assumes that the function ends where one of our calls raises. A generator
+    also frees twice what it yields, even arrays, if Python runs it to its end.
     """
-    for block in func_ir.blocks.values():
-        body = []
-        for stmt, following in zip_longest(block.body, block.body[1:]):
-            value = getattr(stmt, "value", None)
-            if isinstance(value, ir.Global) and value.value is eh.mark_try_block:
-                raise UnsupportedError(
-                    "Functions that use GraphBLAS cannot have `try`. Catch the error in "
-                    "Python, around the call of the compiled function",
-                    stmt.loc,
-                )
-            if isinstance(value, ir.Expr) and value.op == "binop" and value.fn is operator.lshift:
-                body += _call(func_ir, types.update, [value.lhs, value.rhs], stmt.target)
-                continue
-            body.append(stmt)
-            if isinstance(stmt, (ir.SetItem, ir.StaticSetItem)) and not _is_keep(following):
-                result = ir.Var(stmt.target.scope, ir_utils.mk_unique_var("$kept"), stmt.loc)
-                body += _call(func_ir, types.keep, [stmt.target], result)
-        block.body = body
+    if func_ir.is_generator:
+        raise UnsupportedError(
+            "Functions that use GraphBLAS cannot have `yield`, or a generator expression",
+            func_ir.loc,
+        )
+    body = []
+    for stmt, following in zip_longest(block.body, block.body[1:]):
+        value = getattr(stmt, "value", None)
+        if isinstance(value, ir.Global) and value.value is eh.mark_try_block:
+            raise UnsupportedError(
+                "Functions that use GraphBLAS cannot have `try`. Catch the error in "
+                "Python, around the call of the compiled function",
+                stmt.loc,
+            )
+        if isinstance(value, ir.Expr) and value.op == "binop" and value.fn is operator.lshift:
+            body += _call(func_ir, types.update, [value.lhs, value.rhs], stmt.target)
+            continue
+        body.append(stmt)
+        if isinstance(stmt, (ir.SetItem, ir.StaticSetItem)) and not _is_keep(following):
+            result = ir.Var(stmt.target.scope, ir_utils.mk_unique_var("$kept"), stmt.loc)
+            body += _call(func_ir, types.keep, [stmt.target], result)
+    block.body = body
 
 
 def _is_keep(stmt):
     value = getattr(stmt, "value", None)
-    return isinstance(value, ir.Global) and value.value is types.keep
+    return isinstance(value, ir.Const) and value.value is types.keep
 
 
 def _call(func_ir, func, args, target):
@@ -165,7 +221,8 @@ def _call(func_ir, func, args, target):
     loc = target.loc
     var = ir.Var(target.scope, ir_utils.mk_unique_var("$graphblas"), loc)
     statements = [
-        ir.Assign(ir.Global(func.__name__, func, loc), var, loc),
+        # A block ``with numba.objmode()`` would look for an ir.Global in the module of the user
+        ir.Assign(ir.Const(func, loc), var, loc),
         ir.Assign(ir.Expr.call(var, args, (), loc), target, loc),
     ]
     for stmt in statements:

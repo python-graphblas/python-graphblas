@@ -19,8 +19,8 @@ _supports_complex = hasattr(lib, "GrB_FC64") or hasattr(lib, "GxB_FC64")
 
 
 USE_OUR_NJIT = (
-    "Use `graphblas.compiled.njit` instead of `numba.njit` to compile a function that uses a "
-    "Matrix or a Vector"
+    "Use `graphblas.compiled.njit` instead of `numba.njit`, or of another decorator such as "
+    "`register_jitable`, to compile a function that uses a Matrix or a Vector"
 )
 
 

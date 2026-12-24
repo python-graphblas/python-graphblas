@@ -317,7 +317,7 @@ def test_numbers_that_do_not_fit(func):
         for x in too_large:
             v = Vector.from_coo([0], 0, size=2, dtype=dtype)
             for f in [func, compiled_func]:
-                with pytest.raises(OverflowError, match="out of bounds"):
+                with pytest.raises(OverflowError, match="out of bounds|too large"):
                     f(v, x)
 
 
@@ -615,6 +615,262 @@ def test_updates_are_not_dead_code(func):
     assert copies[0].isequal(args[0], check_dtype=True)
     assert copies[1].isequal(args[1], check_dtype=True)
     assert args[0].nvals > 0
+
+
+def _local_functions(w):
+    def outer():
+        def inner():
+            two = lambda: 2  # noqa: E731
+            w[two()] = 5
+            w(binary.plus) << two()
+            return two()
+
+        w(binary.plus) << inner()
+        return inner()
+
+    w(binary.plus) << outer()
+    return outer()
+
+
+def _local_array(w):
+    def fill():
+        w << 1
+        return np.array([2 * i for i in range(3)]).sum()
+
+    return fill()
+
+
+def _object_mode(w):
+    with numba.objmode():
+        two = lambda: 2  # noqa: E731
+        w[two()] = 9
+        w(binary.plus) << two()
+    return 0
+
+
+def _containers(w):
+    one = lambda: 1  # noqa: E731
+    vectors = [w.dup() for i in range(3)]
+    vectors[1] << one()
+    for i, x in enumerate(vectors):
+        w(binary.plus) << binary.plus(x, i)
+    for x, y in zip((w, vectors[0]), (5, 6)):  # noqa: B905
+        x(binary.plus) << one() + y
+    return len(vectors)
+
+
+def _default_argument(w):
+    def fill(x=w):
+        one = lambda: 1  # noqa: E731
+        x << one()
+        return one()
+
+    return fill()
+
+
+@pytest.mark.parametrize(
+    "func", [_local_functions, _local_array, _object_mode, _containers, _default_argument]
+)
+def test_updates_in_other_code(func):
+    """Numba removes dead code from these parts of a function by themselves."""
+    check(func, make_vector())
+
+
+# Numba removes the update from each of these if it compiles them without our step, since it removes
+# dead code from a function that has a lambda
+def _fill(x):
+    one = lambda: 1  # noqa: E731
+    x << 7
+    return one()
+
+
+def _fill_item(x):
+    one = lambda: 1  # noqa: E731
+    x[0] << 7
+    return one()
+
+
+def _fill_nested_item(x):
+    one = lambda: 1  # noqa: E731
+    x[0][0] << 7
+    return one()
+
+
+def _fill_each(x):
+    one = lambda: 1  # noqa: E731
+    for y in x:
+        y << 7
+    return one()
+
+
+def _fill_first_of_each(x):
+    one = lambda: 1  # noqa: E731
+    for y, _ in x:
+        y << 7
+    return one()
+
+
+def _overload(**options):
+    def decorator(func):
+        def overloaded(x):
+            raise NotImplementedError
+
+        numba.extending.overload(overloaded, **options)(lambda x: func)
+        return overloaded
+
+    return decorator
+
+
+OTHER_DECORATORS = {
+    "njit": numba.njit,
+    "njit_inline": numba.njit(inline="always"),
+    "register_jitable": numba.extending.register_jitable,
+    "register_jitable_inline": numba.extending.register_jitable(inline="always"),
+    "overload": _overload(),
+    "overload_inline": _overload(inline="always"),
+    "overload_may_inline": _overload(inline=lambda *args: True),
+}
+if hasattr(numba, "generated_jit"):  # not in recent versions of Numba
+    OTHER_DECORATORS["generated_jit"] = lambda func: numba.generated_jit(lambda x: func)
+WAYS_TO_PASS = {
+    "object": (_fill, lambda fill: lambda w: fill(w)),  # noqa: PLW0108
+    "updater": (_fill, lambda fill: lambda w: fill(w(binary.plus))),
+    "star": (_fill, lambda fill: lambda w: fill(*(w,))),
+    "tuple": (_fill_item, lambda fill: lambda w: fill((w, 1.5))),
+    "nested_tuple": (_fill_nested_item, lambda fill: lambda w: fill(((w, 1), 1.5))),
+    "list": (_fill_item, lambda fill: lambda w: fill([w])),
+    "list_of_tuples": (_fill_nested_item, lambda fill: lambda w: fill([(w, 1.5)])),
+    "iterator": (_fill_each, lambda fill: lambda w: fill(iter([w]))),
+    "zip": (_fill_first_of_each, lambda fill: lambda w: fill(zip([w], [1]))),  # noqa: B905
+}
+REFUSED = r"Use `graphblas\.compiled\.njit`|cannot be in this"
+
+
+@pytest.mark.parametrize("decorator", OTHER_DECORATORS)
+@pytest.mark.parametrize("way", WAYS_TO_PASS)
+def test_code_of_other_decorators(decorator, way):
+    """No function that lacks our step gets an object, or it could lose an update."""
+    fill, get_caller = WAYS_TO_PASS[way]
+    caller = get_caller(OTHER_DECORATORS[decorator](fill))
+    with pytest.raises(numba.core.errors.NumbaError, match=REFUSED):
+        njit(caller)(make_vector())
+
+
+def test_code_of_others_from_python():
+    """The same for functions that ``numba.njit`` compiles and Python calls."""
+    w = make_vector()
+    make = njit(lambda n: Vector(int, n))
+    make_tuple = njit(lambda n: (Vector(int, n), 1.5))
+    fill, fill_item = numba.njit(_fill), numba.njit(_fill_item)
+    call = numba.njit(lambda func, x: func(x))
+    signature = numba.int64(numba.typeof(w))
+    for func in [
+        lambda: fill(w),
+        lambda: fill_item((w, 1.5)),
+        lambda: fill_item([w]),
+        lambda: numba.njit(lambda n: fill(make(n)))(3),
+        lambda: numba.njit(lambda n: make(n) is None)(3),
+        lambda: numba.njit(lambda n: len(make_tuple(n)))(3),
+        lambda: call(njit(_fill), w),
+        lambda: numba.njit(signature)(_fill),
+        lambda: numba.cfunc(signature)(_fill),
+        lambda: numba.typed.List([w]),
+        lambda: numba.experimental.jitclass([("w", numba.typeof(w))])(_Holder)(w),
+    ]:
+        with pytest.raises((numba.core.errors.NumbaError, TypeError), match=REFUSED):
+            func()
+
+
+def test_code_without_types():
+    """Numba compiles these in other ways, without our objects."""
+    kernel = numba.stencil(lambda a, x: _fill(x) + a[0], standard_indexing=("x",))
+    object_mode = numba.jit(forceobj=True)(_fill)
+    for func in [lambda w: kernel(np.ones(3), w).sum(), lambda w: 1 + object_mode(w)]:
+        w = make_vector()
+        with pytest.raises(numba.core.errors.NumbaError):
+            njit(func)(w)
+        assert w.isequal(make_vector())
+
+
+class _Holder:
+    def __init__(self, w):
+        self.w = w
+
+
+def _fill_field(x):
+    one = lambda: 1  # noqa: E731
+    x.w << 7
+    return one()
+
+
+def test_struct():
+    """Numba does not say what a struct has when it gives one to a function."""
+    from numba.experimental import structref
+
+    @structref.register
+    class HolderType(numba.types.StructRef):
+        pass
+
+    holder = HolderType([("w", numba.typeof(Vector(int, 3)))])
+    fill = numba.extending.register_jitable(_fill_field)
+
+    @njit
+    def func(w):
+        s = structref.new(holder)
+        s.w = w
+        return fill(s)
+
+    with pytest.raises(numba.core.errors.NumbaError, match="cannot be in this"):
+        func(Vector(int, 3))
+
+
+def test_yield_is_refused():
+    """Numba frees an object twice if Python runs a compiled generator to its end."""
+
+    def generate(v):
+        yield v
+
+    with pytest.raises(numba.core.errors.UnsupportedError, match="cannot have `yield`"):
+        njit(generate)(Vector(int, 3))
+
+
+def _set_in_branch(v, k):
+    if k:
+        x = v.dup()
+    return x.nvals
+
+
+def _set_in_loop(v, k):
+    for _ in range(k):
+        x = v.dup()
+    return x
+
+
+def _tuple_in_branch(v, k):
+    if k:
+        x = (v, 1)
+    return x[0].nvals
+
+
+@pytest.mark.parametrize("func", [_set_in_branch, _set_in_loop, _tuple_in_branch])
+def test_variable_without_a_value(func):
+    """Python raises UnboundLocalError. Numba would use a null pointer."""
+    v = make_vector()
+    with pytest.raises(UnboundLocalError):
+        func(v, 0)
+    with pytest.raises(numba.core.errors.UnsupportedError, match="`x` may have no value"):
+        njit(func)(v, 0)
+
+
+@pytest.mark.parametrize("dtype", ["BOOL", "INT32", "UINT64", "FP32"])
+def test_positional_operators(dtype):
+    """These use no value, so the dtype of a number does not adapt to the other operand."""
+    v = make_vector(dtype)
+    for name in ["firsti", "firsti1", "firstj", "firstj1", "secondi", "secondi1", "secondj1"]:
+        op = getattr(binary.ss, name)
+        check(lambda v, op: op(v, 2).new(), v, op)
+        check(lambda v, op: op(2, v).new(), v, op)
+        check(lambda v, op: op(v, 2.5).new(), v, op["INT32"])
 
 
 def test_needs_our_njit():

@@ -73,6 +73,21 @@ class _ObjectModel(models.StructModel):
     def __init__(self, dmm, fe_type):
         super().__init__(dmm, fe_type, [("meminfo", types.MemInfoPointer(types.voidptr))])
 
+    # Numba calls at least one of these for each function that can touch an object. If another
+    # decorator than ours compiles the function, Numba may have removed updates from it
+
+    def get_argument_type(self):
+        gt.check_njit()
+        return super().get_argument_type()
+
+    def get_return_type(self):
+        gt.check_njit()
+        return super().get_return_type()
+
+    def traverse(self, builder):  # to count references
+        gt.check_njit()
+        return super().traverse(builder)
+
 
 class _NodeModel(models.StructModel):
     def __init__(self, dmm, fe_type):

@@ -6,6 +6,7 @@ from pathlib import Path
 
 import numpy as np
 from numba.core import types
+from numba.core.compiler import Flags
 from numba.core.errors import NumbaTypeError
 from numba.core.targetconfig import ConfigStack
 from numba.core.typing.templates import (
@@ -75,6 +76,12 @@ class Object(types.Callable, Operand):
     @property
     def dtype(self):
         return lookup_dtype(self.dtype_name)
+
+    def is_precise(self):
+        """Numba asks each variable of a function, and a list asks the type of its items."""
+        if ConfigStack.top_or_none() is not None:
+            check_njit()
+        return True
 
     # A call, as in ``w(mask, accum, replace)``
     def get_call_type(self, context, args, kws):
@@ -176,23 +183,54 @@ class Replace(types.Opaque):
         super().__init__(name="graphblas.replace")
 
 
+def is_ours():
+    """Whether our decorator compiles the present function."""
+    return getattr(ConfigStack.top_or_none(), "uses_graphblas", False)
+
+
 def check_njit():
-    """Raise an error if another decorator than ours compiles the present function."""
-    if not getattr(ConfigStack.top_or_none(), "uses_graphblas", False):
+    if not is_ours():
         raise NumbaTypeError(USE_OUR_NJIT)
+
+
+def has_object(ty):
+    """Whether a value of this type is or has an object. The key of a type names all its parts."""
+    key = f"{ty.key} {ty}"
+    return "graphblas.Matrix[" in key or "graphblas.Vector[" in key
+
+
+def hides_objects(ty, data_model_manager):
+    """Whether a value of this type can hold an object without a call of ``check_njit``.
+
+    Numba calls these two methods for each argument of a function that it compiles. Those of an
+    object call ``check_njit``. A list and a tuple ask their items, but a StructRef does not.
+    """
+    if not has_object(ty):
+        return False
+    with ConfigStack().enter(Flags()):  # as if ``numba.njit`` compiled a function with it
+        try:
+            ty.is_precise()
+            data_model_manager[ty].get_argument_type()
+        except NumbaTypeError:
+            return False
+    return True
 
 
 # From Python values to types
 
 
-def object_type(kind, dtype):
-    """The type of a Matrix or a Vector (``kind``) of this dtype."""
+def check_support():
     if not IS_SUPPORTED:
         raise NumbaTypeError(
             "Functions compiled by Numba can use GraphBLAS objects only with the suitesparse "
             f"backend and SuiteSparse:GraphBLAS 10.1 or later. This is {backend} "
             f"{version_major}.{version_minor}.{version_bug}. Call this function without njit."
         )
+
+
+def object_type(kind, dtype):
+    """The type of a Matrix or a Vector (``kind``) of this dtype."""
+    check_support()
     return Object(kind, _builtin_name(dtype))
 
 
@@ -357,11 +395,14 @@ def value_dtype(ty):
 _WEAK = {types.boolean: False, types.int64: 0, types.uint64: 0, types.float64: 0.0}
 
 
-def _weak_dtype(ty, dtype):
-    """The dtype of a number beside values of ``dtype``: a Python number adapts to them.
+def _number_dtype(op, ty, operand):
+    """The dtype of a number beside ``operand``: a Python number adapts to the values of that.
 
     It must then fit. Compiled code checks that when it runs (see ``check_fits`` in lower.py).
     """
+    if op_from_type(op).is_positional:  # such as firsti, which uses no value
+        return value_dtype(ty)
+    dtype = operand.dtype
     ty = types.unliteral(ty)
     number = _WEAK[ty] if ty in _WEAK else value_dtype(ty).np_type
     return lookup_dtype(np.result_type(dtype.np_type, number))
@@ -443,10 +484,10 @@ def _call_op_signature(op, args, kws):
         op = _get_typed(op, x.dtype, value_dtype(y), kind="select")
         rv = Expression("select", op, args, x.kind, x.dtype.name)
     elif isinstance(x, Operand) and _is_number(y):
-        op = _get_typed(op, x.dtype, _weak_dtype(y, x.dtype), kind="binary")
+        op = _get_typed(op, x.dtype, _number_dtype(op, y, x), kind="binary")
         rv = Expression("apply_2nd", op, args, x.kind, _return_dtype(op))
     elif _is_number(x) and isinstance(y, Operand):
-        op = _get_typed(op, _weak_dtype(x, y.dtype), y.dtype, kind="binary")
+        op = _get_typed(op, _number_dtype(op, x, y), y.dtype, kind="binary")
         rv = Expression("apply_1st", op, args, y.kind, _return_dtype(op))
     else:
         rv = None
@@ -572,6 +613,8 @@ def _new_object(kind, *dims):
                 usage = f"{kind}({', '.join(['dtype', *dims])})"
                 raise NumbaTypeError(f"Compiled functions can create only an empty `{usage}`")
             check_njit()
+            if not all(isinstance(arg, types.Integer) for arg in args[1:]):
+                raise NumbaTypeError(f"{', '.join(dims)} must be of type int")
             return signature(
                 object_type(kind, lookup_dtype(name)), args[0], *[types.int64] * len(dims)
             )
