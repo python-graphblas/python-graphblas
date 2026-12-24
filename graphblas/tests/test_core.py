@@ -16,6 +16,7 @@ except ImportError:  # pragma: no cover (import)
     setuptools = None
 
 
+@skip_on_emscripten("no subprocesses")
 def test_star_import():
     # This imports graphblas.ss, even on the vanilla backend. Run it in a subprocess,
     # because the import sets ``gb.ss``, which should not exist on vanilla.
@@ -155,6 +156,7 @@ def test_lib_attrs():
         getattr(gb.core.lib, attr)
 
 
+@skip_on_emscripten("no subprocesses")
 def test_thread_waits_for_a_module_another_thread_imports():
     """``gb.io`` is the whole module even while another thread still imports it.
 

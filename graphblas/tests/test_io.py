@@ -268,6 +268,9 @@ def test_from_networkx_matches_scipy(graph_cls, labels, equal_weights):
         for weight in [None, "weight", "absent"]:
             for dtype in [None, "float32"]:
                 sp = nx.to_scipy_sparse_array(G, nodelist=nodelist, dtype=dtype, weight=weight)
+                if sp.dtype == np.int32:  # pragma: no cover (32-bit)
+                    # NumPy's default integer there, but Python ints make INT64 for us
+                    sp = sp.astype(np.int64)
                 expected = gb.io.from_scipy_sparse(sp)
                 for H in [G, view]:
                     M = gb.io.from_networkx(H, nodelist=nodelist, dtype=dtype, weight=weight)
@@ -733,10 +736,11 @@ def test_matrix_market_bad_engine():
 
 
 @pytest.mark.skipif("not ss")
+@pytest.mark.usefixtures("_scipy_mm_in_one_thread")
 def test_mmwrite_mmread_round_trip():
     """Every stored value is written, whatever the format and symmetry of the Matrix."""
     S = Matrix.from_coo([0, 1], [2, 0], [1.5, -2.0], nrows=2, ncols=3)
-    F = Matrix.from_dense(np.arange(6).reshape(2, 3))
+    F = Matrix.from_dense(np.arange(6, dtype=np.int64).reshape(2, 3))
     iso = Matrix.from_scalar(1.5, 2, 3)
     matrices = [S, F, iso, S.T, F.T, iso.T]
     matrices += [Matrix.from_scalar(1.5, 0, 3), Matrix.from_scalar(1.5, 3, 0)]
@@ -755,6 +759,7 @@ def test_mmwrite_mmread_round_trip():
 
 
 @pytest.mark.skipif("not ss")
+@pytest.mark.usefixtures("_scipy_mm_in_one_thread")
 def test_mmwrite_symmetry():
     A = Matrix.from_coo([0, 1, 1], [1, 0, 1], [3, 3, 4])
     for kwargs, symmetry in [

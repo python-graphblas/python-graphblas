@@ -26,8 +26,9 @@ from graphblas.core.descriptor import call_in_context
 from graphblas.core.ss.jit_config import jit_lock
 from graphblas.core.utils import libget
 
-from .conftest import autocompute
+from .conftest import autocompute, skip_on_emscripten
 
+pytestmark = skip_on_emscripten("no threads")
 suitesparse = gb.backend == "suitesparse"
 # SuiteSparse 9 cannot say whether an object has deferred work
 has_will_wait = suitesparse and hasattr(lib, "GxB_WILL_WAIT")

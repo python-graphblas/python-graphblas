@@ -15,7 +15,7 @@ from graphblas.core.operator.udt_codegen import _has_jit_set
 from graphblas.core.utils import values_to_numpy_buffer
 from graphblas.dtypes import lookup_dtype
 
-from .conftest import skip_without_jit
+from .conftest import skip_on_emscripten, skip_without_jit
 
 suitesparse = gb.backend == "suitesparse"
 
@@ -462,6 +462,7 @@ def test_register_anonymous_from_dataclass_instance_default_name():
     assert udt.name == "_DcInstName"
 
 
+@skip_on_emscripten("no threads")
 @pytest.mark.parametrize("names", [(None, None), ("_First", None), (None, "_Second")])
 def test_threads_registering_one_dtype_get_one_type(monkeypatch, names):
     """Another thread registers a dtype while this one does, and both get the same type.
