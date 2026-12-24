@@ -1,3 +1,4 @@
+import weakref
 from contextvars import ContextVar
 
 from .. import _config_bool, backend
@@ -58,6 +59,45 @@ def call(cfunc_name, args):
     if rec is not None:
         rec.record(cfunc_name, args)
     return rv
+
+
+# The accumulator of the entries that may wait in each output, if ``TypedOpBase.__del__`` would
+# free it. The key is the ``gb_obj`` of the output, which lives as long as the GraphBLAS object.
+_kept_accums = weakref.WeakKeyDictionary()
+
+
+def _owned_gb_obj(obj):
+    """The ``gb_obj`` of ``obj`` or, for a view such as a Vector as a Matrix, of what it views."""
+    while not obj._is_scalar and obj._parent is not None:
+        obj = obj._parent
+    return obj.gb_obj
+
+
+def _keep_accum(output, accum):
+    """Keep ``accum`` alive with ``output``, which is about to be updated with it.
+
+    In nonblocking mode, GraphBLAS may insert the new entries later, such as in ``output.wait()``.
+    It reads the accumulator then, even if there are no duplicates to combine.
+    """
+    gb_obj = _owned_gb_obj(output)
+    prev = _kept_accums.get(gb_obj)
+    if prev is accum:
+        return
+    if prev is not None:
+        # The entries of one object all wait for the same operator, so GraphBLAS too inserts them
+        # before it adds others with ``accum``. But a call that fails or has nothing to do may
+        # leave them, and then ``prev`` would still be needed.
+        output.wait()
+    _kept_accums[gb_obj] = accum
+
+
+def _copy_kept_accum(output, x):
+    """Keep the accumulator of ``x`` alive with ``output`` too, which is a copy made by GraphBLAS.
+
+    SuiteSparse:GraphBLAS 10.3 and later copy the entries that wait, and their operator.
+    """
+    if _kept_accums and (accum := _kept_accums.get(_owned_gb_obj(x))) is not None:
+        _kept_accums[output.gb_obj] = accum
 
 
 def _expect_type_message(
@@ -547,6 +587,9 @@ class BaseType:
             args.append(expr.op)
         args.extend(expr.args)
         args.append(desc)
+        # A GrB_Scalar never has entries that wait for an accumulator
+        if accum is not None and accum._owns_gb_obj and not self._is_scalar:
+            _keep_accum(self, accum)
         # Make the GraphBLAS call
         call(cfunc_name, args)
         if self._is_scalar:

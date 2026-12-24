@@ -1537,6 +1537,173 @@ def test_select_op_outlives_source_indexunary():
     assert v.select(sel, 5).new().isequal(Vector.from_coo([0, 2], [1, 9], size=3))
 
 
+def _new_accum():
+    """A new BinaryOp typed for INT64, and a weak reference to it."""
+    import weakref
+
+    def _plus(x, y):  # pragma: no cover (numba)
+        return x + y
+
+    op = BinaryOp.register_anonymous(_plus)[INT64]
+    return op, weakref.ref(op)
+
+
+@pytest.mark.skipif("not supports_udfs")
+@pytest.mark.parametrize("kind", ["element", "elements", "all", "expression", "row", "view"])
+def test_accumulator_lives_as_long_as_output(kind):
+    """GraphBLAS may insert the new entries of an output later, with the accumulator."""
+    import gc
+
+    if kind == "view" and not suitesparse:
+        pytest.skip("a Vector as a Matrix is a copy")
+    if kind in {"row", "expression"}:
+        x = Matrix(INT64, 5, 5)
+    else:
+        x = Vector(INT64, 5)
+    y = x.dup()
+    op, ref = _new_accum()
+    if kind == "element":
+        x[0](op) << 1
+    elif kind == "elements":
+        x[[0, 2]](op) << 1
+    elif kind == "all":
+        x(op) << 1
+    elif kind == "expression":
+        x(op) << y.apply(unary.ainv)
+    elif kind == "row":
+        x[0, :](op) << Vector.from_coo([0], [1], size=5)
+    else:
+        x._as_matrix()[0, 0](op) << 1
+    del op
+    gc.collect()
+    assert ref() is not None
+    z = x.dup()  # with the entries that wait, in SuiteSparse:GraphBLAS 10.3 and later
+    del x
+    gc.collect()
+    assert ref() is not None
+    del z
+    gc.collect()
+    assert ref() is None
+
+
+@pytest.mark.skipif("not supports_udfs")
+def test_output_keeps_only_its_last_accumulator():
+    import gc
+
+    v = Vector(INT64, 5)
+    refs = []
+    for i in range(5):
+        op, ref = _new_accum()
+        refs.append(ref)
+        v[[i, 0]](op) << [i, 1]
+        del op
+    # A call that fails leaves the entries that wait for the last accumulator
+    op, ref = _new_accum()
+    with pytest.raises(DimensionMismatch):
+        v(op) << Vector(INT64, 6)
+    refs.append(ref)
+    del op
+    gc.collect()
+    assert [ref() is not None for ref in refs] == [False] * 5 + [True]
+    assert v.isequal(Vector.from_coo(range(5), [5, 1, 2, 3, 4]))
+    v(binary.plus) << 1  # built-in operators are never freed
+    assert v.isequal(Vector.from_coo(range(5), [6, 2, 3, 4, 5]))
+
+
+# Run in a subprocess: a regression reads freed memory, which may crash the process. The
+# environment variables make that likely on macOS and with glibc, as they fill freed memory.
+_FREED_ACCUMULATOR_PROBE = """
+import gc
+import sys
+
+import numpy as np
+
+import graphblas as gb
+
+gb.init(sys.argv[1], blocking=False)
+
+from graphblas import Matrix, Vector, binary, unary
+
+print("package: " + gb.__file__)
+n = 60
+rows = np.arange(n).repeat(5)
+cols = (rows * 7 + np.tile(np.arange(5) * 3, n)) % n
+base = Matrix.from_coo(rows, cols, 1, nrows=n, ncols=n)
+full = Matrix(bool, n, n)
+full << True
+B = Matrix.from_coo([1, 2], [3, 4], [5, 6], nrows=n, ncols=n)
+v = Vector.from_coo([5, 7], [1, 2], size=n)
+
+
+def new_accum():
+    return binary.register_anonymous(lambda x, y: x + y)
+
+
+def leave_waiting(A):
+    # A call that does nothing, so the entries of the last accumulator still wait
+    A[[7, 9], [1, 2]](new_accum()) << 5
+    A(~full.S, new_accum()) << base.apply(unary.ainv)
+
+
+def fail(A):
+    A[[7, 9], [1, 2]](new_accum()) << 5
+    try:
+        A(new_accum()) << Matrix(int, 3, 3)
+    except gb.exceptions.DimensionMismatch:
+        return
+    raise AssertionError
+
+
+updates = {
+    "element": lambda A: A[1, 3](new_accum()) << 5,
+    "elements": lambda A: A[[1, 2], [3, 4]](new_accum()) << 5,
+    "matrix": lambda A: A(new_accum()) << B,
+    "scalar": lambda A: A(B.S, new_accum()) << 5,
+    "row": lambda A: A[1, :](new_accum()) << v,
+    "expression": lambda A: A(new_accum()) << B.apply(unary.ainv),
+    "leave_waiting": leave_waiting,
+    "fail": fail,
+}
+for name, update in updates.items():
+    print(name, flush=True)
+    A = base.dup()
+    A.wait()
+    expected = base.dup()
+    update(A)
+    gc.collect()
+    C = A.dup()  # SuiteSparse:GraphBLAS inserts the entries here, or 10.3 and later in C.wait()
+    del A
+    gc.collect()
+    C.wait()
+    # The same update, but with every accumulator alive
+    ops = []
+    orig, new_accum = new_accum, lambda: ops.append(orig()) or ops[-1]
+    update(expected)
+    expected.wait()
+    new_accum = orig
+    assert C.isequal(expected), name
+print("done")
+"""
+
+
+@pytest.mark.skipif("not supports_udfs")
+def test_entries_that_wait_for_freed_accumulator():
+    repo_root = Path(__file__).resolve().parents[2]
+    env = dict(os.environ, PYTHONPATH=str(repo_root), MallocScribble="1", MALLOC_PERTURB_="165")
+    result = subprocess.run(
+        [sys.executable, "-c", _FREED_ACCUMULATOR_PROBE, backend],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=env,
+    )
+    report = f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+    assert result.returncode == 0, report
+    lines = result.stdout.splitlines()
+    assert f"package: {repo_root / 'graphblas' / '__init__.py'}" in lines, report
+    assert lines[-1] == "done", report
+
+
 _jit_can_compile_cache = []
 
 
