@@ -384,12 +384,16 @@ class IndexUnaryOp(OpBase):
         # fmt: off
         # Add SelectOp when it makes sense
         for name in ["tril", "triu", "diag", "offdiag",
-                     "colle", "colgt", "rowle", "rowgt", "indexle", "indexgt",
+                     "colle", "colgt", "rowle", "rowgt",
                      "valueeq", "valuene", "valuegt", "valuege", "valuelt", "valuele"]:
             iop = getattr(indexunary, name)
             setattr(select, name, SelectOp._from_indexunary(iop))
             _STANDARD_OPERATOR_NAMES.add(f"{SelectOp._modname}.{name}")
         # fmt: on
+        # As in indexunary, the names for a Vector are the same objects
+        for alias, name in [("indexle", "rowle"), ("indexgt", "rowgt")]:
+            setattr(select, alias, getattr(select, name))
+            _STANDARD_OPERATOR_NAMES.add(f"{SelectOp._modname}.{alias}")
         cls._initialized = True
 
     def __init__(
