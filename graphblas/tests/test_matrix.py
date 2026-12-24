@@ -4258,6 +4258,36 @@ def test_bool_as_mask(A):
 
 
 @pytest.mark.skipif("not suitesparse")
+@pytest.mark.parametrize("change", ["set", "delete", "both"])
+def test_ss_serialize_after_change(change):
+    """The data was damaged if a Matrix from arrays was changed, and not used before it was saved.
+
+    Without the call to ``wait`` in ``serialize``, this test may crash the process.
+    """
+    n = 100
+    index = np.arange(n)
+    values = np.ones(n)
+    indptr = np.arange(n + 1)
+    for A, step in [
+        (Matrix.from_csr(indptr, index, values, ncols=n), 1),
+        (Matrix.from_csc(indptr, index, values, nrows=n), 1),
+        (Matrix.from_dcsr(5 * index, indptr, index, values, nrows=50 * n, ncols=n), 5),
+        (Matrix.from_dicts({i: {i: 1.0} for i in range(n)}), 1),
+        (Matrix.from_coo(index, index, values), 1),
+    ]:
+        expected = {(step * i, i): 1 for i in range(n)}
+        if change != "delete":
+            A[0, 7] = 9
+            expected[0, 7] = 9
+        if change != "set":
+            del A[0, 0]
+            del expected[0, 0]
+        B = Matrix.ss.deserialize(A.ss.serialize())
+        assert {(i, j): x for i, j, x in zip(*B.to_coo(), strict=True)} == expected
+        assert A.isequal(B, check_dtype=True)
+
+
+@pytest.mark.skipif("not suitesparse")
 def test_ss_serialize(A):
     for compression, level, nthreads in itertools.product(
         [None, "none", "default", "lz4", "lz4hc", "zstd"], [None, 1, 5, 9], [None, -1, 1, 10]

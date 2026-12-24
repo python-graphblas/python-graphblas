@@ -1719,6 +1719,9 @@ class ss:
         blob_handle = ffi_new("void**")
         blob_size_handle = ffi_new("GrB_Index*")
         parent = self._parent
+        # Finish deferred work first. SuiteSparse:GraphBLAS 10 does this too, but only after it has
+        # looked whether the indices have 32 or 64 bits. If that changes, the data is damaged.
+        parent.wait()
         if parent.dtype._is_udt:
             # Get the name from the dtype and set it to the name of the vector so we can
             # recreate the UDT. This is a bit hacky and we should restore the original name.
