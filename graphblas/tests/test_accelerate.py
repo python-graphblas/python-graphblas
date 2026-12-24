@@ -1246,6 +1246,36 @@ class MyIndexed(gb.core.expr.AmbiguousAssignOrExtract):
     pass
 
 
+def test_subclass_with_del():
+    """The accelerator frees objects without ``__del__``, but a subclass may call it."""
+    code = (
+        "import gc, weakref\n"
+        "from graphblas import Matrix, Scalar, Vector\n"
+        "closed = []\n"
+        "class Mixin:\n"
+        "    def __del__(self):\n"
+        "        super().__del__()\n"
+        "        closed.append(type(self).__name__)\n"
+        "class V(Mixin, Vector): pass\n"
+        "class W(V): pass\n"
+        "class S(Mixin, Scalar): pass\n"
+        "class A(Matrix):\n"
+        "    def __del__(self):\n"
+        "        super().__del__()\n"
+        "        closed.append('A')\n"
+        "x = [V(int, 5), W(int, 5), S(int), A(int, 2, 2), Vector(int, 3), Matrix(int, 2, 2)]\n"
+        "V.from_coo([0], [1]).dup().nvals\n"
+        "v = V.from_coo([0], [1])\n"
+        "v.__del__()\n"
+        "del x, v\n"
+        "gc.collect()\n"
+        "print(sorted(closed))\n"
+    )
+    expected = run_in_new_process(code, choice="1")
+    assert expected.startswith("['A', 'S', 'V'")
+    assert run_in_new_process(code) == expected
+
+
 def test_copy_of_a_subclass(v):
     x = MyIndexed(v, v[1].resolved_indexes)
     x.mine = 5

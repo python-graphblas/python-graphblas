@@ -348,8 +348,20 @@ def install():
     def default_op(method):
         return inspect.signature(method).parameters["op"].default
 
-    for cls in (Scalar, Vector, Matrix):
-        del cls.__del__  # the base class frees the handle
+    # The base class frees the handle, so there is no need for ``__del__``, but a subclass that has
+    # one may call it
+    finalizers = {cls: cls.__del__ for cls in (Scalar, Vector, Matrix)}
+    for cls in finalizers:
+        del cls.__del__
+    init_subclass = base.BaseType.__init_subclass__.__func__
+
+    def __init_subclass__(cls, **kwargs):
+        init_subclass(cls, **kwargs)
+        if hasattr(cls, "__del__"):
+            for parent in finalizers.keys() & set(cls.__mro__):
+                parent.__del__ = finalizers[parent]
+
+    base.BaseType.__init_subclass__ = classmethod(__init_subclass__)
     for cls, n_indices in [(Vector, 1), (Matrix, 2)]:
         wrap_property(cls, "nvals", "get_nvals")
         wrap_property(cls, "_nvals", "get_nvals")
