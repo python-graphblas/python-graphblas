@@ -890,6 +890,7 @@ class BaseExpression:
         "dtype",
         "_value",
         "_right_literal",
+        "_plan",  # set only by the accelerator, for the expressions that it makes
         "__weakref__",
     )
     output_type = None

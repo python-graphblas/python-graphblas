@@ -9,6 +9,11 @@ built, it changes two things:
 - ``install`` puts a C function in front of some methods. It handles the common case, and calls the
   Python method for everything else.
 
+The accelerator holds no rules about operators, dtypes or workarounds. When a method gets an
+operator with some dtypes for the first time, the Python method builds the expression, and
+``make_plan`` tells the accelerator what it chose. The rules about workarounds are in
+``suitesparse_bugs.quick_checks``.
+
 The C code declares the GraphBLAS functions that it calls. ``_find_functions`` compares that with
 what cffi knows, and if anything differs, the accelerator stays off with a warning.
 
@@ -21,6 +26,27 @@ import os
 import warnings
 
 from . import ffi
+
+# The functions that compute an expression, by their kind in ``PLAN_FUNCTIONS`` in ``_accel.c``.
+# They take the output, the mask (not ToScalar), the accumulator, the operator, one operand (two
+# if Binary) and the descriptor.
+_FUNCTIONS = {
+    "GrB_Vector_reduce_Monoid_Scalar": "ToScalar",
+    "GrB_Matrix_reduce_Monoid_Scalar": "ToScalar",
+    "GrB_Matrix_reduce_Monoid": "Unary",
+    "GrB_Matrix_reduce_BinaryOp": "Unary",
+    "GrB_Vector_apply": "Unary",
+    "GrB_Matrix_apply": "Unary",
+    "GrB_mxm": "Binary",
+    "GrB_mxv": "Binary",
+    "GrB_vxm": "Binary",
+    **{
+        f"GrB_{kind}_{method}_{opclass}": "Binary"
+        for kind in ("Vector", "Matrix")
+        for method in ("eWiseAdd", "eWiseMult")
+        for opclass in ("BinaryOp", "Monoid")
+    },
+}
 
 
 def _address(cdata):
@@ -49,10 +75,10 @@ def _find_functions(accel):
         ]
         if name.endswith("_"):
             names.update((f"{name}{type_}", name) for type_ in types)
-        else:
+        elif name.startswith("G"):
             names[name] = name
     rv = {}
-    for name, declared in names.items():
+    for name, declared in (names | _FUNCTIONS).items():
         ss_name = name if hasattr(lib, name) else f"GxB_{name[4:]}"  # as ``utils.libget`` does
         if not hasattr(lib, ss_name):
             raise ImportError(f"GraphBLAS has no function {name}")
@@ -99,10 +125,57 @@ def _load():
     objects["CData"] = ffi.CData
     objects["cffi_api"] = _cffi_backend._C_API
     accel.setup(objects, functions)
+    accel.functions = functions
     return accel
 
 
 _accel = _load()
+
+
+def _plan_maker():
+    """Return the function that says what the accelerator may remember about an operator."""
+    # The accelerator calls it at any time, also when Python exits and cannot import any more
+    from .matrix import MatrixExpression
+    from .operator import OpBase, TypedOpBase
+    from .scalar import ScalarExpression
+    from .suitesparse_bugs import quick_checks
+    from .vector import VectorExpression
+
+    n_operands = {"ToScalar": 1, "Unary": 1, "Binary": 2}
+
+    def may_remember(op):
+        """Whether the accelerator may keep ``op`` alive."""
+        return isinstance(op, (OpBase, TypedOpBase)) and not getattr(op, "parent", op)._anonymous
+
+    def make_plan(op, expr, left, right):
+        """Return how to make an expression like ``expr``, which a method made for ``op``.
+
+        The plan is used whenever that method gets the same operator, with operands of the same
+        classes and dtypes (which are built in), and shapes that match. None means to ask again
+        next time, and an empty Plan to leave such expressions to Python.
+        """
+        if not may_remember(op):
+            return None
+        if type(expr) not in {ScalarExpression, VectorExpression, MatrixExpression}:
+            return _accel.Plan()
+        operands = [left] if right is None else [left, right]
+        if (
+            n_operands.get(_FUNCTIONS.get(expr.cfunc_name)) != len(operands)
+            or len(expr.args) != len(operands)
+            or any(x is not y for x, y in zip(expr.args, operands, strict=True))
+            or not isinstance(expr.op, TypedOpBase)
+            or expr.dtype._is_udt
+            or expr._value is not None
+            or expr._right_literal is not None
+            or type(expr) is ScalarExpression
+            and (expr._is_cscalar or expr._scalar_as_vector)
+            or (checks := quick_checks(expr, _accel)) is None
+        ):
+            return _accel.Plan()
+        function = _accel.functions[expr.cfunc_name]
+        return _accel.Plan(expr, len(operands), function, _address(expr.op._carg), checks)
+
+    return make_plan
 
 
 def _resolver_maker():
@@ -141,13 +214,16 @@ def install():
     """Put the fast functions in front of the methods, when all classes are defined."""
     if _accel is None:
         return
+    import inspect
+
     import numpy as np
 
     from .. import backend, config, dtypes
-    from . import base, expr, recorder, suitesparse_bugs
-    from .matrix import Matrix, TransposedMatrix
-    from .scalar import Scalar, ScalarIndexExpr
-    from .vector import Vector
+    from . import base, expr, infix, operator, recorder, suitesparse_bugs
+    from .descriptor import _desc_map
+    from .matrix import Matrix, MatrixExpression, TransposedMatrix
+    from .scalar import Scalar, ScalarExpression, ScalarIndexExpr
+    from .vector import Vector, VectorExpression
 
     is_cscalar = Scalar.from_value.__func__.__kwdefaults__["is_cscalar"]
     objects = {
@@ -156,6 +232,9 @@ def install():
         "Matrix": Matrix,
         "TransposedMatrix": TransposedMatrix,
         "ScalarIndexExpr": ScalarIndexExpr,
+        "ScalarExpression": ScalarExpression,
+        "VectorExpression": VectorExpression,
+        "MatrixExpression": MatrixExpression,
         "np_integer": np.integer,
         "index_dtype": dtypes._INDEX,
         "finish_pending": base._finish_pending,
@@ -164,11 +243,24 @@ def install():
         "sole": base._sole,
         "config": config,
         "is_cscalar": is_cscalar,
+        "make_plan": _plan_maker(),
         "make_resolver": _resolver_maker(),
         "numbers": (
             int(suitesparse_bugs.ss_lib.GxB_SPARSITY_STATUS),
             int(suitesparse_bugs.ss_lib.GxB_FORMAT),
         ),
+        # In the order of ``descriptor_index``
+        "descriptors": [
+            0 if desc is None else _address(desc._carg)
+            for desc in (
+                _desc_map[tuple(bool(i >> bit & 1) for bit in range(5))] for i in range(32)
+            )
+        ],
+    }
+    infix_types = {
+        f"{kind}{name}Expr": getattr(infix, f"{kind}{name}Expr")
+        for kind in ("Vector", "Matrix")
+        for name in ("EwiseAdd", "EwiseMult", "MatMul")
     }
     types = {}
     aliases = {}  # the usual ways to give a dtype
@@ -189,11 +281,19 @@ def install():
 
         ss = [ss_vector.ss, ss_matrix.ss]
     slot_owners = {
+        "expr": base.BaseExpression,
+        "vexpr": VectorExpression,
+        "mexpr": MatrixExpression,
+        "sexpr": ScalarExpression,
         "vss": ss[0],
         "mss": ss[1],
+        "infix": infix.InfixExprBase,
+        "vinfix": infix.VectorInfixExpr,
+        "minfix": infix.MatrixInfixExpr,
+        "vmatmul": infix.VectorMatMulExpr,
         "transposed": TransposedMatrix,
     }
-    _accel.install(objects, types, slot_owners)
+    _accel.install({**objects, **infix_types}, types, slot_owners)
 
     where = {}  # the class and name of each fast method
 
@@ -209,6 +309,9 @@ def install():
         setattr(cls, name, _accel.classmethod(function, vars(cls)[name], cls, arg))
         where[getattr(cls, name)] = cls, name
 
+    def default_op(method):
+        return inspect.signature(method).parameters["op"].default
+
     for cls in (Scalar, Vector, Matrix):
         del cls.__del__  # the base class frees the handle
     for cls, n_indices in [(Vector, 1), (Matrix, 2)]:
@@ -219,8 +322,23 @@ def install():
         wrap(cls, "__setitem__", "set_item")
         wrap(cls, "__new__", "new_object", n_indices - 1)
         wrap(cls, "dup", "dup_object")
+        wrap(cls, "apply", "unary_method", _accel.M_APPLY)
+        for i, name in enumerate(("__or__", "__and__", "__matmul__")):
+            wrap(cls, name, "infix", i)
         if ss[0] is not None:
             wrap_property(ss[n_indices - 1], "format", "ss_format", {}, n_indices - 1)
+    for cls, name, arg in [
+        (Vector, "reduce", _accel.M_REDUCE),
+        (Matrix, "reduce_scalar", _accel.M_REDUCE),
+        (Matrix, "reduce_rowwise", _accel.M_REDUCE_ROWWISE),
+        (Matrix, "reduce_columnwise", _accel.M_REDUCE_COLUMNWISE),
+    ]:
+        wrap(cls, name, "unary_method", arg, default_op(getattr(cls, name)))
+    wrap(ScalarExpression, "new", "scalar_expression_new")
+    for cls in (ScalarExpression, VectorExpression, MatrixExpression):
+        for name in ("get", "value", "nvals", "_nvals", "is_empty", "_is_empty"):
+            if name in vars(cls):
+                wrap_property(cls, name, "computed_attribute", name)
     wrap_classmethod(Scalar, "from_value", "scalar_from_value")
     wrap_property(Scalar, "value", "scalar_value")
     for name in ("nvals", "_nvals"):
@@ -230,9 +348,31 @@ def install():
     wrap_property(ScalarIndexExpr, "value", "index_value")
     if not is_cscalar:  # scripts/bizarro_scalars.sh changes this default as well
         wrap(ScalarIndexExpr, "new", "index_new")
+    wrap(base.BaseExpression, "new", "expression_new")
+    classes = [
+        cls
+        for module in (operator.binary, operator.monoid, operator.semiring)
+        for cls in vars(module).values()
+        if isinstance(cls, type)
+        and issubclass(cls, (operator.OpBase, operator.TypedOpBase))
+        and getattr(cls, "opclass", cls.__name__) in {"BinaryOp", "Monoid", "Semiring"}
+        and "__call__" in vars(cls)
+    ]
+    for cls in dict.fromkeys(classes):
+        wrap(cls, "__call__", "call_op")
 
-    # Pickle and copy, as Python does without the accelerator
+    delitem = operator.OpBase.__delitem__
+
+    def __delitem__(self, type_):
+        delitem(self, type_)
+        _accel.forget_plans()
+
+    operator.OpBase.__delitem__ = __delitem__
+
+    # Pickle and copy, as Python does without the accelerator. A plan is not needed to use an
+    # expression, and it has addresses.
     copyreg.pickle(_accel.Method, lambda method: (getattr, where[method]))
+    copyreg.pickle(_accel.Plan, lambda plan: (type(None), ()))
     expr.AmbiguousAssignOrExtract.__reduce__ = _reducer("parent", "resolved_indexes", "_value")
     if recorder._recorder.get(base._prev_recorder) is not None:
         _accel.note_recorder()

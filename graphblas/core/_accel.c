@@ -48,6 +48,12 @@ call_one(PyObject *func, PyObject *arg)
 }
 
 static inline PyObject *
+call_method(PyObject *obj, PyObject *name)
+{
+    return PyObject_VectorcallMethod(name, &obj, 1, NULL);
+}
+
+static inline PyObject *
 bind(PyObject *func, PyObject *obj)
 {
     PyObject *args[2] = {func, obj};
@@ -96,8 +102,18 @@ enum { SUCCESS = 0, NO_VALUE = 1 };
     X(GrB_Scalar_extractElement_, (void *, void *))                                               \
     X(GrB_Vector_extractElement_, (void *, void *, uint64_t))                                     \
     X(GrB_Matrix_extractElement_, (void *, void *, uint64_t, uint64_t))
+/* What a Plan calls: a reduction to a Scalar, and the methods with one or two operands. All but
+ * ``ToScalar`` have a mask. ``_FUNCTIONS`` in accelerate.py has the names. */
+#define PLAN_FUNCTIONS(X)                                                                         \
+    X(ToScalar, (void *, void *, void *, void *, void *))                                         \
+    X(Unary, (void *, void *, void *, void *, void *, void *))                                    \
+    X(Binary, (void *, void *, void *, void *, void *, void *, void *))
+
 #define DECLARE(name, args) static Info(*name) args;
 FUNCTIONS(DECLARE)
+#undef DECLARE
+#define DECLARE(name, args) typedef Info(*name) args;
+PLAN_FUNCTIONS(DECLARE)
 #undef DECLARE
 
 /* The built-in types, in the order of ``TYPE_NAMES`` */
@@ -110,6 +126,7 @@ static const char *const TYPE_NAMES[T_COUNT] = {
     "FP32", "FP64", "FC32", "FC64"};
 static const unsigned char TYPE_SIZES[T_COUNT] = {1, 1, 2, 4, 8, 1, 2, 4, 8, 4, 8, 8, 16};
 
+typedef void (*AnyFunction)(void); /* of a Plan */
 static struct {
     PyObject *dtype; /* NULL if this GraphBLAS or backend does not have the type */
     PyObject *ctype; /* cffi type of a pointer to a value */
@@ -122,6 +139,7 @@ static struct {
 enum { K_UNKNOWN, K_SCALAR, K_VECTOR, K_MATRIX, K_TRANSPOSED };
 
 static PyTypeObject *Handle_Type, *Index_Type, *Method_Type, *ClassMethod_Type, *Property_Type;
+static PyTypeObject *Plan_Type;
 
 /* From ``setup`` in accelerate.py */
 static PyTypeObject *cdata_base;
@@ -135,26 +153,37 @@ static char *(*cffi_to_c_pointer)(PyObject *, PyObject *);
     X(PyObject, base_vars) X(PyObject, get_recorder)                                              \
     X(PyTypeObject, TransposedMatrix) X(PyTypeObject, ScalarIndexExpr)                            \
     X(PyTypeObject, np_integer) X(PyObject, make_resolver) X(PyObject, config)                    \
-    X(PyObject, sole) X(PyObject, finish_pending)
+    X(PyObject, sole) X(PyObject, finish_pending)                                                 \
+    X(PyTypeObject, VectorExpression) X(PyTypeObject, MatrixExpression)                           \
+    X(PyTypeObject, ScalarExpression) X(PyObject, make_plan)
 #define DECLARE(type, name) static type *name;
 OBJECTS(DECLARE)
 #undef DECLARE
 static int is_cscalar_default;
 static int GxB_SPARSITY_STATUS, GxB_FORMAT;
 static PyTypeObject *ss_types[2]; /* of a Vector and a Matrix; None on the vanilla backend */
+static PyTypeObject *infix_types[3][2]; /* [method][is_matrix] */
+static void *descriptors[32]; /* see ``descriptor_index`` */
 
 /* The strings ``str_*`` */
 #define STRINGS(X)                                                                                \
     X(ndim) X(gb_obj) X(name) X(is_cscalar) X(_name_counter) X(_prev_recorder)                    \
     X(dtype) X(size) X(nrows) X(ncols)                                                            \
-    X(config) X(autocompute) X(resolved_indexes) X(_value)
+    X(config) X(autocompute) X(resolved_indexes) X(_value)                                        \
+    X(mxv) X(vxm) X(new)
 #define DECLARE(name) static PyObject *str_##name;
 STRINGS(DECLARE)
 #undef DECLARE
 
 /* Offsets of the ``__slots__`` of Python classes, whose objects are made or read here */
 #define SLOTS(X)                                                                                  \
-    X(transposed, _matrix) X(vss, _parent) X(mss, _parent)
+    X(transposed, _matrix) X(vss, _parent) X(mss, _parent)                                        \
+    X(expr, method_name) X(expr, cfunc_name) X(expr, args) X(expr, at) X(expr, bt) X(expr, op)    \
+    X(expr, expr_repr) X(expr, dtype) X(expr, _value) X(expr, _right_literal) X(expr, _plan)      \
+    X(vexpr, _size) X(mexpr, _nrows) X(mexpr, _ncols)                                             \
+    X(sexpr, _is_cscalar) X(sexpr, _scalar_as_vector)                                             \
+    X(infix, left) X(infix, right) X(infix, _expr) X(vinfix, _size) X(minfix, _nrows)             \
+    X(minfix, _ncols) X(vmatmul, method_name)
 #define DECLARE(owner, name) static Py_ssize_t owner##_##name;
 SLOTS(DECLARE)
 #undef DECLARE
@@ -248,6 +277,13 @@ get_size(PyObject *obj, uint64_t *size)
     }
     *size = (uint64_t)val;
     return 1;
+}
+
+static inline int
+same_size(PyObject *x, PyObject *y)
+{
+    uint64_t a, b;
+    return x == y ? x != NULL : get_size(x, &a) && get_size(y, &b) && a == b;
 }
 
 /* Get an index in range from an int or a NumPy integer, not a bool. Return 0 for others. */
@@ -1469,14 +1505,547 @@ ss_format(Wrapper *w, PyObject *ss)
 }
 
 /* ------------------------------------------------------------------------------------------- */
+/* Plans: what Python chose for a method, an operator and the dtypes of the operands            */
+
+enum {
+    M_EWISE_ADD, M_EWISE_MULT, M_MATMUL, /* these index infix_types */
+    M_APPLY, M_REDUCE_ROWWISE, M_REDUCE_COLUMNWISE, M_REDUCE
+};
+
+/* What to look at before an update, since it needs a workaround in some cases. The rules are in
+ * ``suitesparse_bugs.quick_checks``, which gives the flags for each plan. */
+enum {
+    CHECK_ISO_OUTPUT = 1, CHECK_FULL_MASK = 2, CHECK_REPLACED_INPUT = 4, CHECK_LARGE_PRODUCT = 8,
+    WAIT_FOR_INPUTS = 16, LEAVE_TO_PYTHON = 32
+};
+
+typedef struct {
+    PyObject_HEAD
+    PyTypeObject *expr_type;
+    PyObject *method_name, *cfunc_name, *op, *expr_repr, *dtype, *at, *bt;
+    AnyFunction function; /* NULL: leave this one to Python */
+    void *op_handle;
+    int transposes;       /* 1 for the first operand, 2 for the second */
+    int code;             /* of the result's type */
+    int nargs;
+    int is_vector[2];     /* each operand; otherwise it is a Matrix or TransposedMatrix */
+    int is_mxm;
+    int checks[2][2];     /* [has_mask][has_accum] */
+} Plan;
+
+static int
+plan_traverse(PyObject *op, visitproc visit, void *arg)
+{
+    Plan *self = (Plan *)op;
+    Py_VISIT(TYPE_OF(op));
+    Py_VISIT(self->expr_type);
+    Py_VISIT(self->method_name);
+    Py_VISIT(self->cfunc_name);
+    Py_VISIT(self->op);
+    Py_VISIT(self->expr_repr);
+    Py_VISIT(self->dtype);
+    Py_VISIT(self->at);
+    Py_VISIT(self->bt);
+    return 0;
+}
+
+static int
+plan_clear(PyObject *op)
+{
+    Plan *self = (Plan *)op;
+    self->function = NULL;
+    Py_CLEAR(self->expr_type);
+    Py_CLEAR(self->method_name);
+    Py_CLEAR(self->cfunc_name);
+    Py_CLEAR(self->op);
+    Py_CLEAR(self->expr_repr);
+    Py_CLEAR(self->dtype);
+    Py_CLEAR(self->at);
+    Py_CLEAR(self->bt);
+    return 0;
+}
+
+static void
+plan_dealloc(PyObject *op)
+{
+    PyTypeObject *type = TYPE_OF(op);
+    PyObject_GC_UnTrack(op);
+    plan_clear(op);
+    PyObject_GC_Del(op);
+    Py_DECREF(type);
+}
+
+/* Plan(expr, nargs, function, op_handle, checks), or Plan() for "ask Python each time" */
+static PyObject *
+plan_new(PyTypeObject *type, PyObject *args, PyObject *kwargs)
+{
+    PyObject *expr = NULL;
+    unsigned long long function = 0, op_handle = 0;
+    int nargs = 0, checks[4] = {0};
+    if (!PyArg_ParseTuple(args, "|OiKK(iiii):Plan", &expr, &nargs, &function, &op_handle,
+                          &checks[0], &checks[1], &checks[2], &checks[3]))
+        return NULL;
+    Plan *self = (Plan *)PyType_GenericAlloc(type, 0);
+    if (self == NULL || expr == NULL)
+        return (PyObject *)self;
+    if (TYPE_OF(expr) != VectorExpression && TYPE_OF(expr) != MatrixExpression
+        && TYPE_OF(expr) != ScalarExpression) {
+        PyErr_SetString(PyExc_TypeError, "Plan needs an expression");
+        goto error;
+    }
+    self->expr_type = (PyTypeObject *)Py_NewRef((PyObject *)TYPE_OF(expr));
+    self->method_name = Py_XNewRef(SLOT(expr, expr_method_name));
+    self->cfunc_name = Py_XNewRef(SLOT(expr, expr_cfunc_name));
+    self->op = Py_XNewRef(SLOT(expr, expr_op));
+    self->expr_repr = Py_XNewRef(SLOT(expr, expr_expr_repr));
+    self->dtype = Py_XNewRef(SLOT(expr, expr_dtype));
+    self->at = Py_XNewRef(SLOT(expr, expr_at));
+    self->bt = Py_XNewRef(SLOT(expr, expr_bt));
+    self->code = type_code(self->dtype);
+    self->nargs = nargs;
+    PyObject *operands = SLOT(expr, expr_args);
+    for (int i = 0; i < 2 && operands != NULL && PyList_CheckExact(operands); i++)
+        self->is_vector[i] = i < PyList_Size(operands)
+                             && TYPE_OF(PyList_GetItem(operands, i)) == Vector;
+    self->is_mxm = self->method_name != NULL
+                   && PyUnicode_CompareWithASCIIString(self->method_name, "mxm") == 0;
+    self->op_handle = (void *)(uintptr_t)op_handle;
+    self->transposes = (self->at == Py_True) | (self->bt == Py_True) << 1;
+    memcpy(self->checks, checks, sizeof(checks));
+    if (self->code < 0 || nargs < 1 || nargs > 2 || op_handle == 0) {
+        PyErr_SetString(PyExc_ValueError, "Plan needs a built-in dtype, 1 or 2 args and an op");
+        goto error;
+    }
+    self->function = (AnyFunction)(uintptr_t)function;
+    return (PyObject *)self;
+error:
+    Py_DECREF(self);
+    return NULL;
+}
+
+static PyType_Slot plan_slots[] = {
+    {Py_tp_doc, "How to build and compute an expression."},
+    {Py_tp_new, plan_new},
+    {Py_tp_dealloc, plan_dealloc},
+    {Py_tp_traverse, plan_traverse},
+    {Py_tp_clear, plan_clear},
+    {0, NULL}};
+static PyType_Spec plan_spec = {
+    .name = "graphblas.core._accel.Plan",
+    .basicsize = sizeof(Plan),
+    .flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_HAVE_GC,
+    .slots = plan_slots};
+
+/* The plans that were used last. An entry holds its op, so the address of the op is not reused. */
+#define CACHE_SIZE 1024
+static struct {
+    PyObject *op;
+    Plan *plan;
+    uint32_t key;
+} cache[CACHE_SIZE];
+
+static inline size_t
+cache_slot(PyObject *op, uint32_t key)
+{
+    return (((uintptr_t)op >> 4) ^ ((uintptr_t)op >> 14) ^ (key * 2654435761u >> 16)) % CACHE_SIZE;
+}
+
+static inline Plan *
+find_plan(PyObject *op, uint32_t key)
+{
+    size_t i = cache_slot(op, key);
+    return cache[i].op == op && cache[i].key == key ? cache[i].plan : NULL;
+}
+
+/* Remember what Python answered; steals ``plan``. Return -1 if Python raised. */
+static int
+keep_plan(PyObject *op, uint32_t key, PyObject *plan)
+{
+    if (plan == NULL)
+        return -1;
+    if (TYPE_OF(plan) != Plan_Type) { /* None: do not remember anything */
+        Py_DECREF(plan);
+        return 0;
+    }
+    size_t i = cache_slot(op, key);
+    PyObject *old_op = cache[i].op;
+    Plan *old_plan = cache[i].plan;
+    cache[i].op = Py_NewRef(op);
+    cache[i].plan = (Plan *)plan;
+    cache[i].key = key;
+    Py_XDECREF(old_op);
+    Py_XDECREF((PyObject *)old_plan);
+    return 0;
+}
+
+/* Call the Python method, which makes an expression with ``op``, and ask Python how to make such
+ * expressions */
+static PyObject *
+learn_plan(Wrapper *w, PyObject *const *args, Py_ssize_t nargs, PyObject *op, uint32_t key,
+           PyObject *left, PyObject *right)
+{
+    PyObject *expr = PyObject_Vectorcall(w->fallback, args, nargs, NULL);
+    if (expr == NULL)
+        return NULL;
+    PyObject *plan = PyObject_CallFunctionObjArgs(make_plan, op, expr, left,
+                                                  right == NULL ? Py_None : right, NULL);
+    if (plan != NULL && TYPE_OF(plan) == Plan_Type && ((Plan *)plan)->expr_type == TYPE_OF(expr))
+        REPLACE(SLOT(expr, expr__plan), Py_NewRef((PyObject *)plan)); /* this one can use it, too */
+    if (keep_plan(op, key, plan) < 0)
+        Py_CLEAR(expr);
+    return expr;
+}
+
+static PyObject *
+forget_plans(PyObject *module, PyObject *ignored)
+{
+    for (size_t i = 0; i < CACHE_SIZE; i++) {
+        PyObject *op = cache[i].op;
+        Plan *plan = cache[i].plan;
+        cache[i].op = NULL;
+        cache[i].plan = NULL;
+        Py_XDECREF(op);
+        Py_XDECREF((PyObject *)plan);
+    }
+    Py_RETURN_NONE;
+}
+
+/* Make the expression that Python makes for ``left`` and ``right`` */
+static PyObject *
+new_expression(Plan *plan, PyObject *left, PyObject *right, PyObject *nrows, PyObject *ncols)
+{
+    PyObject *args = PyList_New(right == NULL ? 1 : 2);
+    if (args == NULL)
+        return NULL;
+    PyList_SetItem(args, 0, Py_NewRef(left));
+    if (right != NULL)
+        PyList_SetItem(args, 1, Py_NewRef(right));
+    PyObject *rv = PyType_GenericAlloc(plan->expr_type, 0);
+    if (rv == NULL) {
+        Py_DECREF(args);
+        return NULL;
+    }
+    SLOT(rv, expr_method_name) = Py_NewRef(plan->method_name);
+    SLOT(rv, expr_cfunc_name) = Py_NewRef(plan->cfunc_name);
+    SLOT(rv, expr_args) = args;
+    SLOT(rv, expr_at) = Py_NewRef(plan->at);
+    SLOT(rv, expr_bt) = Py_NewRef(plan->bt);
+    SLOT(rv, expr_op) = Py_NewRef(plan->op);
+    SLOT(rv, expr_expr_repr) = Py_NewRef(plan->expr_repr);
+    SLOT(rv, expr_dtype) = Py_NewRef(plan->dtype);
+    SLOT(rv, expr__value) = Py_NewRef(Py_None);
+    SLOT(rv, expr__right_literal) = Py_NewRef(Py_None);
+    SLOT(rv, expr__plan) = Py_NewRef((PyObject *)plan);
+    if (plan->expr_type == VectorExpression)
+        SLOT(rv, vexpr__size) = Py_NewRef(nrows);
+    else if (plan->expr_type == ScalarExpression) {
+        SLOT(rv, sexpr__is_cscalar) = Py_NewRef(Py_False);
+        SLOT(rv, sexpr__scalar_as_vector) = Py_NewRef(Py_False);
+    }
+    else {
+        SLOT(rv, mexpr__nrows) = Py_NewRef(nrows);
+        SLOT(rv, mexpr__ncols) = Py_NewRef(ncols);
+    }
+    return rv;
+}
+
+/* Build the expression of ``op`` on two operands. ``*key`` is 0 if there is nothing to learn. */
+static PyObject *
+binary_expression(int method, PyObject *op, PyObject *left, PyObject *right, uint32_t *key)
+{
+    Operand x, y;
+    *key = 0;
+    if (!get_operand(left, &x) || !get_operand(right, &y))
+        return FALLBACK;
+    PyObject *nrows, *ncols;
+    if (method == M_MATMUL) {
+        if (!same_size(x.ncols, y.nrows))
+            return FALLBACK;
+        nrows = x.kind == K_VECTOR ? y.ncols : x.nrows; /* the size of a Vector, too */
+        ncols = y.ncols;
+    }
+    else {
+        if (!same_size(x.nrows, y.nrows) || !same_size(x.ncols, y.ncols))
+            return FALLBACK;
+        nrows = x.nrows;
+        ncols = x.ncols;
+    }
+    *key = 1u | (uint32_t)method << 1 | (uint32_t)x.kind << 4 | (uint32_t)y.kind << 7
+           | (uint32_t)x.code << 10 | (uint32_t)y.code << 14;
+    Plan *plan = find_plan(op, *key);
+    if (plan == NULL)
+        return FALLBACK;
+    *key = 0;
+    if (plan->function == NULL)
+        return FALLBACK;
+    return new_expression(plan, left, right, nrows, ncols);
+}
+
+/* The methods with one operand and an operator, which has the default ``extra``: ``apply(op)``,
+ * ``reduce(op)``, ``reduce_scalar(op)``, ``reduce_rowwise(op)`` and ``reduce_columnwise(op)`` */
+static PyObject *
+unary_method(Wrapper *w, PyObject *const *args, Py_ssize_t nargs, PyObject *kwnames)
+{
+    Operand x;
+    PyObject *op = nargs == 2 ? args[1] : w->extra;
+    if (kwnames != NULL || nargs < 1 || nargs > 2 || op == NULL || !get_operand(args[0], &x))
+        return FALLBACK;
+    uint32_t key = 1u | (uint32_t)w->arg << 1 | (uint32_t)x.kind << 4 | (uint32_t)x.code << 10;
+    Plan *plan = find_plan(op, key);
+    if (plan != NULL)
+        return plan->function == NULL
+                   ? FALLBACK
+                   : new_expression(plan, args[0], NULL,
+                                    w->arg == M_REDUCE_COLUMNWISE ? x.ncols : x.nrows, x.ncols);
+    return learn_plan(w, args, nargs, op, key, args[0], NULL);
+}
+
+/* ``op(x | y)``, ``op(x & y)`` and ``op(A @ B)`` */
+static PyObject *
+call_op(Wrapper *w, PyObject *const *args, Py_ssize_t nargs, PyObject *kwnames)
+{
+    int method;
+    if (kwnames != NULL || nargs != 2)
+        return FALLBACK;
+    PyObject *op = args[0], *infix = args[1];
+    PyTypeObject *type = TYPE_OF(infix);
+    for (method = 0; method < 3; method++)
+        if (type == infix_types[method][0] || type == infix_types[method][1])
+            break;
+    if (method == 3)
+        return FALLBACK;
+    PyObject *left = SLOT(infix, infix_left), *right = SLOT(infix, infix_right);
+    if (left == NULL || right == NULL)
+        return FALLBACK;
+    uint32_t key;
+    PyObject *rv = binary_expression(method, op, left, right, &key);
+    return key == 0 ? rv : learn_plan(w, args, nargs, op, key, left, right);
+}
+
+/* ``x | y``, ``x & y`` and ``A @ B`` for Vectors and Matrices of matching shapes */
+static PyObject *
+infix(Wrapper *w, PyObject *const *args, Py_ssize_t nargs, PyObject *kwnames)
+{
+    int method = w->arg;
+    Operand x, y;
+    if (kwnames != NULL || nargs != 2 || !get_operand(args[0], &x) || !get_operand(args[1], &y))
+        return FALLBACK;
+    int is_matrix;
+    PyObject *nrows = x.nrows, *ncols = x.ncols, *name = NULL;
+    if (method == M_MATMUL) {
+        if ((x.kind == K_VECTOR && y.kind == K_VECTOR) || !same_size(x.ncols, y.nrows))
+            return FALLBACK;
+        is_matrix = x.kind != K_VECTOR && y.kind != K_VECTOR;
+        if (!is_matrix) {
+            name = x.kind == K_VECTOR ? str_vxm : str_mxv;
+            nrows = x.kind == K_VECTOR ? y.ncols : x.nrows;
+        }
+        ncols = y.ncols;
+    }
+    else {
+        is_matrix = x.kind != K_VECTOR;
+        if (is_matrix != (y.kind != K_VECTOR) || !same_size(x.nrows, y.nrows)
+            || !same_size(x.ncols, y.ncols))
+            return FALLBACK;
+    }
+    PyTypeObject *type = infix_types[method][is_matrix];
+    PyObject *rv = PyType_GenericAlloc(type, 0);
+    if (rv == NULL)
+        return NULL;
+    SLOT(rv, infix_left) = Py_NewRef(args[0]);
+    SLOT(rv, infix_right) = Py_NewRef(args[1]);
+    SLOT(rv, infix__expr) = Py_NewRef(Py_None);
+    if (is_matrix) {
+        SLOT(rv, minfix__nrows) = Py_NewRef(nrows);
+        SLOT(rv, minfix__ncols) = Py_NewRef(ncols);
+    }
+    else {
+        SLOT(rv, vinfix__size) = Py_NewRef(nrows);
+        if (name != NULL)
+            SLOT(rv, vmatmul_method_name) = Py_NewRef(name);
+    }
+    return rv;
+}
+
+/* The handle of an operand of an expression, or NULL if it is not of the class in the plan, since
+ * GraphBLAS may take a Vector for a Matrix, or crash */
+static inline void *
+operand_handle(Plan *plan, PyObject *args, Py_ssize_t i, PyObject **obj)
+{
+    Operand x;
+    if (!get_operand(PyList_GetItem(args, i), &x) || (x.kind == K_VECTOR) != plan->is_vector[i])
+        return NULL;
+    *obj = (PyObject *)x.obj;
+    return get_handle(x.obj);
+}
+
+/* The plan of an expression, or NULL if it has none, or if Python code has changed what the plan
+ * says since */
+static inline Plan *
+expression_plan(PyObject *expr)
+{
+    Plan *plan = (Plan *)SLOT(expr, expr__plan);
+    if (plan == NULL || TYPE_OF(plan) != Plan_Type || plan->function == NULL)
+        return NULL;
+    PyObject *operands = SLOT(expr, expr_args);
+    if (SLOT(expr, expr_op) != plan->op || SLOT(expr, expr_cfunc_name) != plan->cfunc_name
+        || SLOT(expr, expr_dtype) != plan->dtype || SLOT(expr, expr_at) != plan->at
+        || SLOT(expr, expr_bt) != plan->bt || SLOT(expr, expr_method_name) != plan->method_name
+        || operands == NULL || !PyList_CheckExact(operands)
+        || PyList_Size(operands) != plan->nargs)
+        return NULL;
+    return plan;
+}
+
+static inline int
+descriptor_index(int replace, int complement, int structure, int transposes)
+{
+    return replace | complement << 1 | structure << 2 | transposes << 3;
+}
+
+/* Whether a Vector or Matrix has no dimension of 0 */
+static inline int
+has_room(PyObject *obj)
+{
+    uint64_t n;
+    return get_size(((Handle *)obj)->a, &n) && n > 0
+           && (TYPE_OF(obj) != Matrix || (get_size(((Handle *)obj)->b, &n) && n > 0));
+}
+
+/* VectorExpression.new(*, name=None) and MatrixExpression.new(*, name=None).
+ *
+ * The output is new, so ``suitesparse_bugs.avoid_bugs`` has nothing to do except for a product
+ * without entries, or with a dimension of 0, which ``make_plan`` and the checks here leave to
+ * it. */
+static PyObject *
+expression_new(Wrapper *w, PyObject *const *args, Py_ssize_t nargs, PyObject *kwnames)
+{
+    PyObject *name = NULL;
+    if (nargs != 1)
+        return FALLBACK;
+    PyObject *expr = args[0];
+    if ((TYPE_OF(expr) != VectorExpression && TYPE_OF(expr) != MatrixExpression)
+        || !only_name(kwnames, args + 1, &name) || recording())
+        return FALLBACK;
+    Plan *plan = expression_plan(expr);
+    if (plan == NULL || SLOT(expr, expr__value) != Py_None)
+        return FALLBACK;
+    PyObject *operands = SLOT(expr, expr_args), *objs[2] = {NULL, NULL};
+    void *x = operand_handle(plan, operands, 0, &objs[0]), *y = NULL;
+    if (x == NULL)
+        return FALLBACK;
+    if (plan->nargs == 2 && (y = operand_handle(plan, operands, 1, &objs[1])) == NULL)
+        return FALLBACK;
+    int is_matrix = TYPE_OF(expr) == MatrixExpression;
+    PyObject *nrows = SLOT(expr, is_matrix ? mexpr__nrows : vexpr__size);
+    PyObject *ncols = is_matrix ? SLOT(expr, mexpr__ncols) : NULL;
+    void *descriptor = descriptors[descriptor_index(0, 0, 0, plan->transposes)];
+    uint64_t n, m = 1;
+    if (!get_size(nrows, &n) || (is_matrix && !get_size(ncols, &m)) || n == 0 || m == 0
+        || !has_room(objs[0]))
+        return FALLBACK;
+
+    int is_unlocked = begin_read(objs, plan->nargs);
+    if (is_unlocked < 0)
+        return NULL;
+    void *out = NULL;
+    Info info;
+    Py_BEGIN_ALLOW_THREADS
+    info = is_matrix ? GrB_Matrix_new(&out, types[plan->code].grb, n, m)
+                     : GrB_Vector_new(&out, types[plan->code].grb, n);
+    if (info == SUCCESS && plan->is_mxm) {
+        uint64_t x_nvals = 0, y_nvals = 0;
+        info = GrB_Matrix_nvals(&x_nvals, x);
+        if (info == SUCCESS)
+            info = GrB_Matrix_nvals(&y_nvals, y);
+        if (x_nvals == 0 || y_nvals == 0)
+            info = NO_VALUE;
+    }
+    if (info == SUCCESS)
+        info = plan->nargs == 1
+                   ? ((Unary)plan->function)(out, NULL, NULL, plan->op_handle, x, descriptor)
+                   : ((Binary)plan->function)(out, NULL, NULL, plan->op_handle, x, y, descriptor);
+    if (info != SUCCESS && out != NULL) {
+        if (is_matrix)
+            GrB_Matrix_free(&out);
+        else
+            GrB_Vector_free(&out);
+    }
+    Py_END_ALLOW_THREADS
+    end_read(is_unlocked);
+    if (info != SUCCESS)
+        return FALLBACK;
+    return new_handle(is_matrix ? K_MATRIX : K_VECTOR, out, plan->dtype, nrows, ncols, name);
+}
+
+/* ScalarExpression.new(*, name=None) of a reduction, into a GrB_Scalar */
+static PyObject *
+scalar_expression_new(Wrapper *w, PyObject *const *args, Py_ssize_t nargs, PyObject *kwnames)
+{
+    PyObject *name = NULL, *obj = NULL;
+    if (nargs != 1)
+        return FALLBACK;
+    PyObject *expr = args[0];
+    if (TYPE_OF(expr) != ScalarExpression || !only_name(kwnames, args + 1, &name) || recording())
+        return FALLBACK;
+    Plan *plan = expression_plan(expr);
+    if (plan == NULL || SLOT(expr, expr__value) != Py_None
+        || SLOT(expr, sexpr__is_cscalar) != Py_False
+        || SLOT(expr, sexpr__scalar_as_vector) != Py_False)
+        return FALLBACK;
+    void *x = operand_handle(plan, SLOT(expr, expr_args), 0, &obj), *out = NULL;
+    void *descriptor = descriptors[descriptor_index(0, 0, 0, plan->transposes)];
+    if (x == NULL || GrB_Scalar_new(&out, types[plan->code].grb) != SUCCESS)
+        return FALLBACK;
+    int is_unlocked = begin_read(&obj, 1);
+    if (is_unlocked < 0) {
+        GrB_Scalar_free(&out);
+        return NULL;
+    }
+    Info info;
+    Py_BEGIN_ALLOW_THREADS
+    info = ((ToScalar)plan->function)(out, NULL, plan->op_handle, x, descriptor);
+    Py_END_ALLOW_THREADS
+    end_read(is_unlocked);
+    if (info != SUCCESS) {
+        GrB_Scalar_free(&out);
+        return FALLBACK;
+    }
+    return new_handle(K_SCALAR, out, plan->dtype, NULL, Py_False, name);
+}
+
+/* An attribute of an expression that computes it: ``expr.nvals`` is ``expr.new().nvals``, and the
+ * result is kept. ``extra`` is the name. See ``automethods._get_value``. */
+static PyObject *
+computed_attribute(Wrapper *w, PyObject *expr)
+{
+    PyTypeObject *type = TYPE_OF(expr);
+    if ((type != VectorExpression && type != MatrixExpression && type != ScalarExpression)
+        || SLOT(expr, expr__value) == NULL || !autocomputes())
+        return FALLBACK;
+    if (SLOT(expr, expr__value) == Py_None) {
+        PyObject *value = call_method(expr, str_new);
+        if (value == NULL)
+            return NULL;
+        REPLACE(SLOT(expr, expr__value), value);
+    }
+    PyObject *value = Py_NewRef(SLOT(expr, expr__value));
+    PyObject *rv = PyObject_GetAttr(value, w->extra);
+    Py_DECREF(value);
+    return rv;
+}
+
+/* ------------------------------------------------------------------------------------------- */
 /* Module                                                                                       */
 
 #define FAST_FUNCTIONS(X)                                                                         \
     X(scalar_from_value) X(new_object)                                                            \
-    X(get_element) X(get_item) X(set_item) X(index_new) X(dup_object)
+    X(get_element) X(get_item) X(set_item) X(index_new) X(dup_object)                             \
+    X(unary_method) X(call_op) X(infix) X(expression_new) X(scalar_expression_new)
 #define FAST_GETTERS(X)                                                                           \
     X(scalar_value) X(scalar_nvals)                                                               \
-    X(index_value) X(get_nvals) X(ss_format)
+    X(index_value) X(get_nvals) X(ss_format)                                                      \
+    X(computed_attribute)
 
 static PyObject *
 new_wrapper(PyTypeObject *type, PyObject *fallback, int arg, PyObject *extra)
@@ -1673,6 +2242,21 @@ module_install(PyObject *module, PyObject *args)
         return PyErr_Format(PyExc_KeyError, "numbers");
     if (!PyArg_ParseTuple(numbers, "ii", &GxB_SPARSITY_STATUS, &GxB_FORMAT))
         return NULL;
+    if (get_item_as(objects, "VectorEwiseAddExpr", (PyObject **)&infix_types[0][0]) < 0
+        || get_item_as(objects, "MatrixEwiseAddExpr", (PyObject **)&infix_types[0][1]) < 0
+        || get_item_as(objects, "VectorEwiseMultExpr", (PyObject **)&infix_types[1][0]) < 0
+        || get_item_as(objects, "MatrixEwiseMultExpr", (PyObject **)&infix_types[1][1]) < 0
+        || get_item_as(objects, "VectorMatMulExpr", (PyObject **)&infix_types[2][0]) < 0
+        || get_item_as(objects, "MatrixMatMulExpr", (PyObject **)&infix_types[2][1]) < 0)
+        return NULL;
+    PyObject *addresses = PyDict_GetItemString(objects, "descriptors"); /* borrowed */
+    if (addresses == NULL || !PyList_CheckExact(addresses) || PyList_Size(addresses) != 32)
+        return PyErr_Format(PyExc_ValueError, "needs 32 descriptors");
+    for (int i = 0; i < 32; i++)
+        descriptors[i] =
+            (void *)(uintptr_t)PyLong_AsUnsignedLongLong(PyList_GetItem(addresses, i));
+    if (PyErr_Occurred())
+        return NULL;
 #define GET(owner, name)                                                                          \
     {                                                                                             \
         PyObject *cls = PyDict_GetItemString(slot_owners, #owner);                                \
@@ -1728,6 +2312,7 @@ static PyMethodDef module_methods[] = {
     {"classmethod", module_classmethod, METH_VARARGS,
      "Put a fast function in front of a classmethod."},
     {"property", module_property, METH_VARARGS, "Put a fast function in front of a property."},
+    {"forget_plans", forget_plans, METH_NOARGS, "Forget what was learned about operators."},
     {"note_recorder", module_note_recorder, METH_NOARGS, "From now on, look for a Recorder."},
     {"reinit_after_fork", module_reinit_after_fork, METH_NOARGS,
      "Forget the reads of threads that a forked child does not have."},
@@ -1761,7 +2346,8 @@ module_exec(PyObject *module)
         || add_type(module, &index_spec, &Index_Type) < 0
         || add_type(module, &method_spec, &Method_Type) < 0
         || add_type(module, &classmethod_spec, &ClassMethod_Type) < 0
-        || add_type(module, &property_spec, &Property_Type) < 0)
+        || add_type(module, &property_spec, &Property_Type) < 0
+        || add_type(module, &plan_spec, &Plan_Type) < 0)
         return -1;
     PyObject *names = PyList_New(0), *signatures = PyDict_New();
     if (names == NULL || signatures == NULL
@@ -1783,12 +2369,15 @@ module_exec(PyObject *module)
             return -1;                                                                            \
         Py_DECREF(text);                                                                          \
     }
-    FUNCTIONS(ADD) TYPED_FUNCTIONS(ADD)
+    FUNCTIONS(ADD) TYPED_FUNCTIONS(ADD) PLAN_FUNCTIONS(ADD)
 #undef ADD
 #define CONSTANT(name)                                                                            \
     if (PyModule_AddIntConstant(module, #name, name) < 0)                                         \
         return -1;
     CONSTANT(SUCCESS) CONSTANT(NO_VALUE)
+    CONSTANT(M_APPLY) CONSTANT(M_REDUCE) CONSTANT(M_REDUCE_ROWWISE) CONSTANT(M_REDUCE_COLUMNWISE)
+    CONSTANT(CHECK_ISO_OUTPUT) CONSTANT(CHECK_FULL_MASK) CONSTANT(CHECK_REPLACED_INPUT)
+    CONSTANT(CHECK_LARGE_PRODUCT) CONSTANT(WAIT_FOR_INPUTS) CONSTANT(LEAVE_TO_PYTHON)
 #undef CONSTANT
     for (PyMemberDef *member = class_members; member->name != NULL; member++) {
         PyObject *descr = PyDescr_NewMember(Handle_Type, member);
