@@ -6,8 +6,7 @@ import warnings
 import numpy as np
 import pytest
 
-from graphblas import Matrix, Vector, backend, dtypes, viz
-from graphblas.core import _supports_udfs as supports_udfs
+from graphblas import Matrix, Vector, dtypes, viz
 
 
 def _importorskip(*modnames):
@@ -123,13 +122,7 @@ def test_datashade_positions(hv, values):
     "dtype",
     [
         pytest.param("FC64", marks=pytest.mark.skipif("not dtypes._supports_complex")),
-        pytest.param(
-            np.dtype([("x", np.int32), ("y", np.int8)]),
-            marks=pytest.mark.skipif(
-                not supports_udfs and backend == "suitesparse-vanilla",
-                reason="to build this Matrix needs binary.any, which vanilla has only with Numba",
-            ),
-        ),
+        np.dtype([("x", np.int32), ("y", np.int8)]),
     ],
 )
 @pytest.mark.parametrize("name", ["draw", "datashade"])

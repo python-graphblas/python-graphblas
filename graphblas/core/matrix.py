@@ -866,12 +866,8 @@ class Matrix(BaseType):
             return
 
         dup_op_given = dup_op is not None
-        if not dup_op_given:
-            if not self.dtype._is_udt:
-                dup_op = binary.plus
-            elif backend != "suitesparse":
-                dup_op = binary.any
-            # SS:SuiteSparse-specific: we use NULL for dup_op
+        if not dup_op_given and not self.dtype._is_udt:
+            dup_op = binary.plus  # for a UDT, use NULL, since not every operator works
         if dup_op is not None:
             dup_op = get_typed_op(dup_op, self.dtype, kind="binary")
             if dup_op.opclass == "Monoid":
@@ -883,12 +879,18 @@ class Matrix(BaseType):
         columns = _CArray(columns)
         values = _CArray(values, self.dtype)
         dtype_name = "UDT" if self.dtype._is_udt else self.dtype.name
-        call(
-            f"GrB_Matrix_build_{dtype_name}",
-            [self, rows, columns, values, _as_scalar(n, _INDEX, is_cscalar=True), dup_op],
-        )
-        # Check for duplicates when dup_op was not provided
-        if not dup_op_given and self._nvals < n:
+        try:
+            call(
+                f"GrB_Matrix_build_{dtype_name}",
+                [self, rows, columns, values, _as_scalar(n, _INDEX, is_cscalar=True), dup_op],
+            )
+        except InvalidValue:
+            if dup_op is not None:  # pragma: no cover (safety)
+                raise
+            has_duplicates = True  # with NULL for dup_op, GraphBLAS checks this
+        else:
+            has_duplicates = not dup_op_given and self._nvals < n
+        if has_duplicates:
             raise ValueError("Duplicate indices found, must provide `dup_op` BinaryOp")
 
     def dup(self, dtype=None, *, clear=False, mask=None, name=None, **opts):

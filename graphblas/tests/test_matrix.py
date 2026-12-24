@@ -5938,8 +5938,6 @@ def test_ss_import_column_order_copies_once():
             assert values.flags.writeable
 
 
-# Without SuiteSparse, building a UDT uses dup_op=binary.any, which needs Numba.
-@pytest.mark.skipif("not suitesparse and not supports_udfs")
 def test_subarray_dtype_values_in_another_array_dtype():
     # The values convert number by number. (numpy's astype would make an element of each.)
     dense = np.arange(2 * 3 * 4, dtype=np.int64).reshape(2, 3, 4)
@@ -5963,7 +5961,13 @@ def test_subarray_dtype_values_in_another_array_dtype():
             np.testing.assert_array_equal(getattr(M, f"to_{method}")(dtype="FP64[4]")[-1], values)
 
 
-# Without SuiteSparse, building a UDT uses dup_op=binary.any, which needs Numba.
+def test_duplicate_indices_of_udt_values():
+    values = np.array([(1, 2), (3, 4), (5, 6)], [("x", np.int32), ("y", np.int8)])
+    with pytest.raises(ValueError, match="Duplicate indices found"):
+        Matrix.from_coo([0, 1, 1], [2, 0, 0], values)
+
+
+# Without SuiteSparse, from_coo of a single UDT value uses binary.any, which needs Numba.
 @pytest.mark.skipif("not suitesparse and not supports_udfs")
 def test_subarray_dtype_values_shape():
     # Each of these has one entry per index but not two numbers per entry. Regression:
