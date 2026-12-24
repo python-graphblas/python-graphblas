@@ -5,7 +5,7 @@ from types import BuiltinFunctionType, ModuleType
 from ... import _STANDARD_OPERATOR_NAMES, backend, op
 from ...dtypes import BOOL, UINT64, _supports_complex, lookup_dtype
 from ...exceptions import UdfParseError
-from .. import _has_numba, _supports_udfs, ffi, lib
+from .. import _build_delayed, _has_numba, _supports_udfs, ffi, lib
 from ..expr import InfixExprBase
 from ..utils import output_type
 
@@ -97,9 +97,8 @@ class OpPath:
         self._delayed_commutes_to = {}
 
     def __getattr__(self, key):
-        if key in self._delayed:
-            func, kwargs = self._delayed.pop(key)
-            return func(**kwargs)
+        if (rv := _build_delayed(self.__dict__, self._delayed, key)) is not None:
+            return rv
         self.__getattribute__(key)  # raises
 
 
@@ -403,8 +402,12 @@ class OpBase:
                 raise AttributeError(f"{modname}.{funcname} is already defined")
         else:
             path, funcname = funcname.rsplit(".", 1)
-            for folder in path.split("."):
-                if not _hasop(module, folder):
+            for depth, folder in enumerate(path.split(".")):
+                # On suitesparse, ``<namespace>.ss`` is a module that the namespace imports
+                # on first use, so get it rather than put an OpPath in its place
+                if not _hasop(module, folder) and not (
+                    depth == 0 and folder == "ss" and backend == "suitesparse"
+                ):
                     setattr(module, folder, OpPath(module, folder))
                 module = getattr(module, folder)
                 modname = f"{modname}.{folder}"
