@@ -202,5 +202,14 @@ def check_status_carg(response_code, type_name, carg):
     else:
         string = _ffi.new("char**")
         error_func(string, carg)
+        if type_name == "Matrix" and string[0][0] != b"\0":
+            # Copy the text and make the Matrix drop its own, since SuiteSparse:GraphBLAS (7.4.0
+            # to 10.5.3 at least) can free it twice and abort the process: once in a dot product
+            # with the Matrix, if it is hypersparse, as by ``A.mxv(v)``, and again when the
+            # Matrix is next updated or freed. With GrB_COMPLETE, wait leaves pending work
+            # alone. Only a failed update leaves a text, so threads that only read a Matrix
+            # do not get here.
+            string = [_ffi.new("char[]", _ffi.string(string[0]))]
+            _lib.GrB_Matrix_wait(carg, _lib.GrB_COMPLETE)
         text = _ffi.string(string[0]).decode()
     raise _error_code_lookup[response_code](text)
