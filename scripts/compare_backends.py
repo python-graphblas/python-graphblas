@@ -7,7 +7,7 @@
 A program is a list of statements, such as ``v1(M2.S, replace) << A1 @ v3``. Each backend runs it in
 a process of its own, so a crash is a result like any other. If an error, an entry or a value
 differs, one backend is wrong. The program is then made shorter for as long as the backends differ,
-and printed. The same ``--seed`` gives the same programs.
+and printed, unless one like it was printed before. The same ``--seed`` gives the same programs.
 
 Not every difference is a bug: floats may be rounded differently, and an overflow or NaN can depend
 on the order of a sum or product. User-defined types and functions, complex numbers and the methods
@@ -17,7 +17,9 @@ of ``.ss`` are not in the programs.
 import argparse
 import multiprocessing
 import random
+import re
 import time
+from collections import Counter
 
 import numpy as np
 
@@ -27,8 +29,37 @@ MONOID = ["plus", "times", "min", "max", "lor", "land"]
 UNARY = ["identity", "ainv", "abs", "lnot", "one"]
 SEMIRING = ["plus_times", "min_plus", "max_first", "min_second", "plus_pair", "lor_land"]
 POSITIONAL = ["tril", "triu", "diag", "offdiag", "rowle", "rowgt", "colle", "colgt"]
+INDEXOP = ["rowindex", "colindex", "diagindex", "tril", "diag"]
 HUGE = 2**40
 TIMEOUT = 20  # seconds for one program
+HEADER = """\
+import graphblas as gb
+
+gb.init({backend!r}, blocking=False)
+from graphblas import Matrix, Vector, binary, indexunary, monoid, replace, select, semiring, unary
+
+
+def store(A, sparsity, orientation):
+    if gb.backend == "suitesparse":
+        A.ss.config["format"] = orientation
+        A.ss.config["sparsity_control"] = sparsity
+
+"""
+THREADS = """
+gb.ss.config["nthreads"] = 4
+gb.ss.config["chunk"] = 1
+"""
+
+# Parts of a statement to leave out: arguments of an output, defaults, and what turns a mask
+SIMPLER = [
+    (r", binary\.\w+(?=\)(\[.*\])? <<)", ""),
+    (r"\(binary\.\w+\)(?=(\[.*\])? <<)", ""),
+    (r", replace", ""),
+    (r", left_default=\d, right_default=\d", ""),
+    (r"~", ""),
+    (r"\.V\b", ".S"),
+    (r"\.T\b", ""),
+]
 
 
 class Generator:
@@ -44,7 +75,7 @@ class Generator:
         self.objects = {}  # name: (shape, dtype)
         self.lines = []
         for _ in range(r.choice([2, 4, 8, 12])):
-            r.choice([self.update, self.update, self.assign, self.elements])()
+            r.choice([self.update] * 4 + [self.assign] * 2 + [self.elements, self.result])()
 
     def value(self, dtype):
         if dtype == "BOOL":
@@ -52,13 +83,15 @@ class Generator:
         values = [0, 1, 1, 2, 3, 5] if dtype == "UINT64" else [0, 1, 1, 2, -1, -3]
         return self.r.choice(values + [0.5] * (dtype[0] == "F"))
 
+    def pool(self, size):
+        if size == HUGE:  # some are equal to another in their lower 32 bits
+            return [k + high for k in (0, 1, 2, 3, 5, 8) for high in (0, 2**32, HUGE // 2)]
+        return range(size)
+
     def picks(self, size, count):
         """Return distinct indices: sorted, in two sorted pieces, or in random order."""
         r = self.r
-        if size == HUGE:  # some are equal to another in their lower 32 bits
-            pool = [k + high for k in (0, 1, 2, 3, 5, 8) for high in (0, 2**32, HUGE // 2)]
-        else:
-            pool = range(size)
+        pool = self.pool(size)
         rv = sorted(r.sample(pool, min(count, len(pool))))
         how = r.random()
         if how < 0.3:
@@ -67,6 +100,13 @@ class Generator:
             k = r.randrange(len(rv))
             rv = rv[k:] + rv[:k]
         return rv
+
+    def extract(self, size, count):
+        """Return the text of ``count`` indices to extract, which may have repeats."""
+        if size == count and (size == HUGE or self.r.random() < 0.5):
+            return ":"
+        rv = [self.r.choice(self.pool(size)) for _ in range(count)]
+        return str(sorted(rv) if self.r.random() < 0.5 else rv)
 
     def new(self, shape):
         """Make an object with entries."""
@@ -150,11 +190,18 @@ class Generator:
         ]
         if len(shape) == 2:
             choices.append(f"{x}.select(select.{r.choice(POSITIONAL)}, {r.randint(-2, 2)})")
+            choices.append(f"{x}.apply(indexunary.{r.choice(INDEXOP)}, {r.randint(-2, 2)})")
             choices.append(f"{self.get(shape[::-1])}.T")
         if self.is_huge:
-            return r.choice(choices)
+            return r.choice([*choices, f"{x}[:]"])
         inner = (r.choice(self.sizes),)
         if len(shape) == 2:
+            m, n = (r.choice([d for d in range(1, k + 1) if k % d == 0]) for k in shape)
+            other = self.operand((shape[0] // m, shape[1] // n))
+            choices.append(f"{self.operand((m, n))}.kronecker({other}, {op})")
+            m, n = r.choice(self.sizes), r.choice(self.sizes)
+            index = f"{self.extract(m, shape[0])}, {self.extract(n, shape[1])}"
+            choices.append(f"{self.operand((m, n))}[{index}]")
             product = f"{self.operand(shape[:1] + inner)} @ {self.operand(inner + shape[1:])}"
         elif r.random() < 0.5:
             product = f"{self.operand(shape + inner)} @ {self.get(inner)}"
@@ -163,6 +210,15 @@ class Generator:
             )
         else:
             product = f"{self.get(inner)} @ {self.operand(inner + shape)}"
+            choices.append(
+                f"{self.operand(inner + shape)}.reduce_columnwise(monoid.{r.choice(MONOID)})"
+            )
+        if len(shape) == 1:
+            size, k = r.choice(self.sizes), r.randrange(inner[0])
+            index = self.extract(size, shape[0])
+            choices.append(f"{self.get((size,))}[{index}]")
+            choices.append(f"{self.operand((size, *inner))}[{index}, {k}]")
+            choices.append(f"{self.operand((*inner, size))}[{k}, {index}]")
         choices += [f"semiring.{r.choice(SEMIRING)}({product})"] * 3
         return r.choice(choices)
 
@@ -180,13 +236,16 @@ class Generator:
         self.lines.append(f"{name}{self.params(shape, name)} << {text}")
 
     def assign(self):
-        """``C(M)[I, J] << A`` or ``C[I, J](M) << A``, where A may be a scalar."""
+        """``C(M)[I, J] << A`` or ``C[I, J](M) << A``. A may be a scalar, and I or J a number."""
         r = self.r
         name = self.get(self.shape())
         shape, dtype = self.objects[name]
         texts, region = [], []
-        for size in shape:
-            if r.random() < 0.3 and size != HUGE:
+        line = r.randrange(2) if len(shape) == 2 and r.random() < 0.4 else None
+        for axis, size in enumerate(shape):
+            if axis == line:
+                texts.append(str(r.randrange(size)))
+            elif r.random() < 0.3 and size != HUGE:
                 texts.append(":")
                 region.append(size)
             else:
@@ -201,6 +260,8 @@ class Generator:
             is_inner = r.random() < 0.3
         if is_inner:
             self.lines.append(f"{name}{index}{self.params(region)} << {value}")
+        elif line is not None and r.random() < 0.5:  # the mask is for the row or column
+            self.lines.append(f"{name}{self.params((shape[1 - line],))}{index} << {value}")
         else:
             self.lines.append(f"{name}{self.params(shape, name)}{index} << {value}")
 
@@ -216,6 +277,19 @@ class Generator:
         if r.random() < 0.6:
             self.lines.append(f"del {name}{r.choice(cells)}")
 
+    def result(self):
+        """Reduce an object to a scalar, or extract a few elements of a huge Vector."""
+        r = self.r
+        shape = self.shape()
+        name = self.get(shape)
+        if self.is_huge and r.random() < 0.5:
+            text = f"{name}[{self.extract(HUGE, r.randint(1, 5))}]"
+        else:
+            method = "reduce" if len(shape) == 1 else "reduce_scalar"
+            allow_empty = r.random() < 0.5
+            text = f"{name}.{method}(monoid.{r.choice(MONOID)}, allow_empty={allow_empty})"
+        self.lines.append(f"s{len(self.lines)} = {text}.new()")
+
 
 # Run programs
 
@@ -224,34 +298,27 @@ def worker(backend, threads, connection):
     """Run each program that arrives, and send what it raised and the objects that it made."""
     import warnings
 
-    import graphblas as gb
-
-    gb.init(backend, blocking=False)
-    is_ss = backend == "suitesparse"
     warnings.simplefilter("ignore")
-    if threads and is_ss:
-        gb.ss.config["nthreads"] = 4
-        gb.ss.config["chunk"] = 1
-
-    def store(A, sparsity, orientation):
-        if is_ss:
-            A.ss.config["format"] = orientation
-            A.ss.config["sparsity_control"] = sparsity
+    is_ss = backend == "suitesparse"
+    scope = {}
+    exec(HEADER.format(backend=backend) + THREADS * (threads and is_ss), scope)
+    gb = scope["gb"]
+    connection.send(gb.ss.about["library_version"] if is_ss else None)
 
     def to_data(x):
+        nvals = x.nvals
+        if x.ndim == 0:
+            return x.dtype.name, (), nvals, [], np.array([x.value] * nvals, x.dtype.np_type)
         if is_ss:
             from graphblas.core import NULL, lib
 
             check = lib.GxB_Matrix_fprint if x.ndim == 2 else lib.GxB_Vector_fprint
             if check(x._carg, NULL, lib.GxB_SILENT, NULL):
                 return "an invalid object"
-        nvals = x.nvals
         *indices, values = x.to_coo()
         order = np.lexsort(indices[::-1])
         return x.dtype.name, x.shape, nvals, [i[order] for i in indices], values[order]
 
-    names = ["Matrix", "Vector", "binary", "monoid", "replace", "select", "semiring", "unary"]
-    scope = {name: getattr(gb, name) for name in names} | {"store": store}
     while (lines := connection.recv()) is not None:
         env, errors = dict(scope), []
         for i, line in enumerate(lines):
@@ -259,7 +326,7 @@ def worker(backend, threads, connection):
                 exec(line, env)
             except Exception as exc:
                 errors.append((i, type(exc).__name__))
-        objects = {k: x for k, x in env.items() if k not in scope and k != "__builtins__"}
+        objects = {k: x for k, x in env.items() if k not in scope}
         connection.send((errors, {name: to_data(x) for name, x in objects.items()}))
 
 
@@ -278,6 +345,7 @@ class Backend:
             self.process = context.Process(target=worker, args=args, daemon=True)
             self.process.start()
             other.close()
+            self.version = self.connection.recv()
         try:
             self.connection.send(lines)
             if self.connection.poll(TIMEOUT):
@@ -305,41 +373,65 @@ def is_close(x, y):
 
 def compare(x, y):
     """Return a text about the first difference between two results, or None."""
-    for result, name in [(x, "SuiteSparse"), (y, "reference")]:
+    for result, name in [(x, "SuiteSparse"), (y, "the reference")]:
         if isinstance(result, str):
-            return f"{name}: {result}"
+            return f"program: {result} in {name}"
     if x[0] != y[0]:
-        return f"errors: SuiteSparse {x[0]}, reference {y[0]}"
+        return f"errors: {x[0]} in SuiteSparse, {y[0]} in the reference"
     for name, a in x[1].items():
         b = y[1][name]
         if isinstance(a, str):
-            return f"objects: {name} is {a}"
+            return f"objects: {name} is {a} in SuiteSparse"
         if a[:3] != b[:3] or a[2] != len(a[4]):
-            return f"objects: {name} has {a[:3]} and {len(a[4])} values, reference {b[:3]}"
+            texts = [f"{t[0]}, shape {t[1]}, {t[2]} entries" for t in (a, b)]
+            return f"objects: {name} is {texts[0]} in SuiteSparse, {texts[1]} in the reference"
         if any((i != j).any() for i, j in zip(a[3], b[3], strict=True)):
             return f"objects: {name} has entries at other indices"
         if not is_close(a[4], b[4]):
             k = next(k for k in range(a[2]) if not is_close(a[4][k : k + 1], b[4][k : k + 1]))
-            index = tuple(int(i[k]) for i in a[3])
-            return f"objects: {name}{list(index)} is {a[4][k]}, reference {b[4][k]}"
+            index = [int(i[k]) for i in a[3]] or ""
+            return f"objects: {name}{index} is {a[4][k]} in SuiteSparse, {b[4][k]} in the reference"
     return None
 
 
 def shorten(lines, text, find):
-    """Leave out statements while there is still a difference of the same kind."""
+    """Leave out statements, and parts of them, while there is a difference of the same kind."""
     kind = text.split(":")[0]
+
+    def is_same(new_text):
+        return new_text and new_text.split(":")[0] == kind and "NameError" not in new_text
+
     size = len(lines)
     while size:
         size = min(size, len(lines)) // 2 or 1
         n = len(lines)
         for i in reversed(range(0, n, size)):
             candidate = lines[:i] + lines[i + size :]
-            new_text = find(candidate)
-            if new_text and new_text.split(":")[0] == kind and "NameError" not in new_text:
+            if is_same(new_text := find(candidate)):
                 lines, text = candidate, new_text
         if size == 1 and len(lines) == n:
             break
+    for i in range(len(lines)):
+        for part, new in SIMPLER:
+            line = re.sub(part, new, lines[i], count=1)
+            candidate = [*lines[:i], line, *lines[i + 1 :]]
+            if line != lines[i] and is_same(new_text := find(candidate)):
+                lines, text = candidate, new_text
     return lines, text
+
+
+def get_kind(lines, text):
+    """Return the last statement without names, types and numbers, to find programs like it."""
+    line = lines[-1] if lines else ""
+    for part, new in [
+        (r"\b[vAs]\d+", "x"),
+        (r"monoid\.\w+", "monoid"),
+        (r"'\w+'", "dtype"),
+        (r"-?\b\d+(\.\d+)?\b|True|False", "0"),
+        (r"\[[0, :]*\]", "[...]"),
+    ]:
+        line = re.sub(part, new, line)
+    return text.split(":")[0], line
 
 
 def main():
@@ -353,19 +445,29 @@ def main():
     def find(lines):
         return compare(*(backend.run(lines) for backend in backends))
 
-    start, seed, found = time.time(), args.seed, 0
+    start, seed, kinds = time.time(), args.seed, Counter()
     while time.time() - start < args.seconds:
         lines = Generator(seed).lines
-        if (text := find(lines)) is not None:
-            found += 1
+        text = find(lines)
+        if seed == args.seed:
+            version = ".".join(map(str, backends[0].version))
+            print(
+                f"# SuiteSparse:GraphBLAS {version}. For the other backend, use init('reference')"
+            )
+            print(HEADER.format(backend="suitesparse") + THREADS * args.threads)
+        if text is not None:
             lines, text = shorten(lines, text, find)
-            print(f"seed {seed}, {time.time() - start:.0f} s: {text}")
-            print("".join(f"    {line}\n" for line in lines), flush=True)
+            kinds[kind := get_kind(lines, text)] += 1
+            if kinds[kind] == 1:
+                print(f"# Seed {seed}, {time.time() - start:.0f} s: {text}")
+                print("".join(f"{line}\n" for line in lines), flush=True)
         seed += 1
     for backend in backends:
         backend.stop()
-    print(f"{found} of {seed - args.seed} programs differ (seeds {args.seed} to {seed - 1})")
-    return found > 0
+    print(f"# {kinds.total()} of {seed - args.seed} programs differ, from seed {args.seed} on")
+    for (what, line), count in kinds.most_common():
+        print(f"# {count:5} {what}: {line}")
+    return bool(kinds)
 
 
 if __name__ == "__main__":
