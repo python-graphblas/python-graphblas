@@ -1280,6 +1280,88 @@ def test_apply(A):
     assert C.isequal(result)
 
 
+# Apply forms, each made from the object it is assigned back into
+_ALIASED_APPLIES = {
+    "unary": lambda x: x.apply(unary.ainv),
+    "binary 2nd": lambda x: x.apply(binary.times, right=2),
+    "binary 1st": lambda x: x.apply(binary.minus, left=10),
+    "indexunary": lambda x: x.apply(indexunary.rowindex),
+    "identity": lambda x: x.apply(unary.identity),
+}
+
+
+def _jumbled_matrices():
+    # Row 0 holds columns 2, 0 and 4, in that order; with the default sorted flags these keep
+    # them unsorted (jumbled) until something sorts them
+    yield "from_dcsr", Matrix.from_dcsr([0], [0, 3], [2, 0, 4], [-4, 1, 1], nrows=2, ncols=5)
+    if suitesparse:
+        csr = {"nrows": 2, "ncols": 5, "indptr": [0, 3, 3], "col_indices": [2, 0, 4]}
+        yield "import_csr", Matrix.ss.import_csr(**csr, values=[-4, 1, 1])
+        yield "import_hypercsr", Matrix.ss.import_hypercsr(
+            nrows=2, ncols=5, rows=[0], indptr=[0, 3], col_indices=[2, 0, 4], values=[-4, 1, 1]
+        )
+        jumbled = Matrix.ss.import_csr(**csr, values=[-4, 1, 1])
+        yield "import_any", Matrix.ss.import_any(**jumbled.ss.export("csr", sort=False))
+
+
+@pytest.mark.parametrize("apply_kind", list(_ALIASED_APPLIES))
+@pytest.mark.parametrize("update", ["S", "V", "~S", "accum", "S accum"])
+def test_apply_into_its_jumbled_input(apply_kind, update):
+    # C(mask, accum) << C.apply(op) gives op of each entry's own value, also when C's indices
+    # are unsorted (SuiteSparse 10.5.3 paired values with the wrong indices or raised -7003)
+    apply = _ALIASED_APPLIES[apply_kind]
+    mask = Matrix.from_coo([0, 0, 0], [0, 1, 2], [True, True, False], nrows=2, ncols=5)
+    if update.startswith("S"):
+        mask = mask.S
+    elif update == "V":
+        mask = mask.V
+    elif update == "~S":
+        mask = ~mask.S
+    else:
+        mask = None
+    accum = binary.plus if "accum" in update else None
+    expected = Matrix.from_coo([0, 0, 0], [2, 0, 4], [-4, 1, 1], nrows=2, ncols=5)
+    expected(mask=mask, accum=accum) << apply(expected)
+    for name, C in _jumbled_matrices():
+        C(mask=mask, accum=accum) << apply(C)
+        assert C.isequal(expected), name
+
+
+@pytest.mark.parametrize("apply_kind", list(_ALIASED_APPLIES))
+@pytest.mark.parametrize("update", ["S", "accum", "S accum", "input S", "input V", "input S accum"])
+@pytest.mark.parametrize("sparsity", ["sparse", "bitmap"])
+def test_apply_of_a_jumbled_input_into_another_output(apply_kind, update, sparsity):
+    # D(mask, accum) << C.apply(op), with D another Matrix, gives op of each entry's own value
+    # when C's indices are unsorted. SuiteSparse 10.5.3 paired values with the wrong indices
+    # when the mask was C itself ("input"), and raised -7003 for an accumulator into a sparse
+    # D (a bitmap D takes another path and was right).
+    apply = _ALIASED_APPLIES[apply_kind]
+    accum = binary.plus if "accum" in update else None
+    sorted_C = Matrix.from_coo([0, 0, 0], [2, 0, 4], [-4, 1, 1], nrows=2, ncols=5)
+
+    def mask_of(C):
+        if update.startswith("input"):
+            return C.V if update == "input V" else C.S
+        if update.startswith("S"):
+            return Matrix.from_coo([0, 0, 0], [0, 1, 2], [True, True, False], nrows=2, ncols=5).S
+        return None
+
+    def new_D(entries):
+        D = Matrix.from_coo(*entries, 7, nrows=2, ncols=5)
+        if suitesparse:
+            D.ss.config["sparsity_control"] = sparsity
+        return D
+
+    # Each of these patterns of D went wrong for some updates
+    for entries in [([0, 0, 1], [0, 2, 3]), ([1], [3])]:
+        expected = new_D(entries)
+        expected(mask=mask_of(sorted_C), accum=accum) << apply(sorted_C)
+        for name, C in _jumbled_matrices():
+            D = new_D(entries)
+            D(mask=mask_of(C), accum=accum) << apply(C)
+            assert D.isequal(expected), (name, entries)
+
+
 def test_apply_binary(A):
     result_right = Matrix.from_coo(
         [3, 0, 3, 5, 6, 0, 6, 1, 6, 2, 4, 1],
