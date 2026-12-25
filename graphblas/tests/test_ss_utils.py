@@ -895,6 +895,37 @@ def test_deserialize_udt_with_another_c_name(cls, name):
 
 
 @pytest.mark.parametrize("cls", [Matrix, Vector])
+def test_deserialize_udt_whose_name_is_unknown(cls):
+    """``dtype=`` is trusted when the data holds only a name that is not registered here.
+
+    That is all the data holds for a dtype whose description is too long.
+    """
+    np_type = np.dtype([("dse" * 60, np.int64)])
+    registry = gb.core.dtypes._registry
+
+    def forget():
+        for key in [key for key, val in registry.items() if val.np_type == np_type]:
+            del registry[key]
+
+    x = cls(gb.dtypes.register_new("_DeserializeLong", np_type), *[3] * cls.ndim)
+    x[(1, 1) if cls is Matrix else 1] = (7,)
+    data = x.ss.serialize()
+    delattr(gb.dtypes, "_DeserializeLong")
+    forget()
+    try:
+        y = cls.ss.deserialize(data, dtype=np_type)
+        assert y.dtype is gb.dtypes.lookup_dtype(np_type)
+        assert y.dtype is not x.dtype
+        assert y.shape == x.shape
+        assert y.to_coo()[-1].tolist() == [(7,)]
+        # Its size is still checked
+        with pytest.raises(DomainMismatch):
+            cls.ss.deserialize(data, dtype="INT64[2]")
+    finally:
+        forget()
+
+
+@pytest.mark.parametrize("cls", [Matrix, Vector])
 def test_deserialize_udt_as_another_dtype(cls):
     """``dtype=`` of another layout raises, since SuiteSparse would misread the bytes."""
     fields = [("dsc", np.int64), ("dsd", np.float64)]
