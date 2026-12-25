@@ -134,6 +134,33 @@ def _reposition(updater, indices, chunk):
     updater[indices] = chunk
 
 
+def _check_repeats(A, indptr, indices):
+    """Return ``A``, or raise ValueError if an index repeats within a row (or column).
+
+    SuiteSparse checks this in an import, but in a row that is not sorted it finds only
+    repeats that are next to each other. So sort such rows, then check again.
+    """
+    indptr = np.ravel(indptr)
+    indices = np.ravel(indices)[: indptr[-1]]  # GraphBLAS does not read what comes after
+    starts_row = np.zeros(indices.size + 1, bool)
+    starts_row[indptr] = True
+    if not (starts_row[1:-1] | (indices[1:] > indices[:-1])).all():
+        if backend == "suitesparse":
+            A.wait()
+            repeats = lib.GxB_Matrix_fprint(A._carg, ffi.NULL, lib.GxB_SILENT, ffi.NULL)
+        else:
+            # Sort by row and index, as one integer: much faster than ``np.lexsort``
+            rows = np.cumsum(starts_row[:-1], dtype=np.uint64)
+            if int(rows[-1]) * int(indices.max()) >= 2**62:
+                indices = np.unique(indices, return_inverse=True)[1].astype(np.uint64)
+            keys = rows * (indices.max() + np.uint64(1)) + indices
+            keys.sort()
+            repeats = (keys[1:] == keys[:-1]).any()
+        if repeats:
+            raise ValueError("Duplicate indices found within a row or column")
+    return A
+
+
 def _power(updater, A, n, op):
     opts = updater.opts
 
@@ -1214,7 +1241,7 @@ class Matrix(BaseType):
             if backend == "suitesparse":
                 # SuiteSparse GxB can handle iso-value
                 if fmt is _CSR_FORMAT:
-                    return cls.ss.import_csr(
+                    rv = cls.ss.import_csr(
                         nrows=nrows,
                         ncols=ncols,
                         indptr=indptr,
@@ -1225,7 +1252,8 @@ class Matrix(BaseType):
                         name=name,
                         secure_import=True,
                     )
-                return cls.ss.import_csc(
+                    return _check_repeats(rv, indptr, indices)
+                rv = cls.ss.import_csc(
                     nrows=nrows,
                     ncols=ncols,
                     indptr=indptr,
@@ -1236,6 +1264,7 @@ class Matrix(BaseType):
                     name=name,
                     secure_import=True,
                 )
+                return _check_repeats(rv, indptr, indices)
             values = np.broadcast_to(values, (indices.size, *dtype.np_type.shape))
         check_element_shape(values, dtype, 1)
         new_mat = ffi_new("GrB_Matrix*")
@@ -1260,7 +1289,7 @@ class Matrix(BaseType):
                 fmt,
             ],
         )
-        return rv
+        return _check_repeats(rv, indptr, indices)
 
     @classmethod
     def from_csr(
@@ -1422,7 +1451,7 @@ class Matrix(BaseType):
             is_iso = values.ndim == 0
             if is_iso:
                 values = np.broadcast_to(values, dtype.np_type.shape)  # One whole element
-            return cls.ss.import_hypercsr(
+            rv = cls.ss.import_hypercsr(
                 rows=compressed_rows,
                 indptr=indptr,
                 col_indices=col_indices,
@@ -1434,6 +1463,7 @@ class Matrix(BaseType):
                 name=name,
                 secure_import=True,
             )
+            return _check_repeats(rv, indptr, col_indices)
         indptr = ints_to_numpy_buffer(indptr, np.int64, name="indptr")  # Ensure int, not uint
         if indptr.size == 0:
             raise InvalidValue("indptr array must not be empty")
@@ -1447,7 +1477,10 @@ class Matrix(BaseType):
                 nrows = int(np.max(compressed_rows)) + 1
             if ncols is None and rows.size == 0:
                 ncols = 0
-        return cls.from_coo(rows, col_indices, values, dtype, nrows=nrows, ncols=ncols, name=name)
+        rv = cls.from_coo(rows, col_indices, values, dtype, nrows=nrows, ncols=ncols, name=name)
+        if rv._nvals < rows.size:  # from_coo keeps a repeat once if ``values`` is a scalar
+            raise ValueError("Duplicate indices found within a row or column")
+        return rv
 
     @classmethod
     def from_dcsc(
@@ -1513,7 +1546,7 @@ class Matrix(BaseType):
             is_iso = values.ndim == 0
             if is_iso:
                 values = np.broadcast_to(values, dtype.np_type.shape)  # One whole element
-            return cls.ss.import_hypercsc(
+            rv = cls.ss.import_hypercsc(
                 cols=compressed_cols,
                 indptr=indptr,
                 row_indices=row_indices,
@@ -1525,6 +1558,7 @@ class Matrix(BaseType):
                 name=name,
                 secure_import=True,
             )
+            return _check_repeats(rv, indptr, row_indices)
         indptr = ints_to_numpy_buffer(indptr, np.int64, name="indptr")  # Ensure int, not uint
         if indptr.size == 0:
             raise InvalidValue("indptr array must not be empty")
@@ -1538,7 +1572,10 @@ class Matrix(BaseType):
                 ncols = int(np.max(compressed_cols)) + 1
             if nrows is None and cols.size == 0:
                 nrows = 0
-        return cls.from_coo(row_indices, cols, values, dtype, nrows=nrows, ncols=ncols, name=name)
+        rv = cls.from_coo(row_indices, cols, values, dtype, nrows=nrows, ncols=ncols, name=name)
+        if rv._nvals < cols.size:  # from_coo keeps a repeat once if ``values`` is a scalar
+            raise ValueError("Duplicate indices found within a row or column")
+        return rv
 
     @classmethod
     def from_scalar(cls, value, nrows, ncols, dtype=None, *, name=None, **opts):
