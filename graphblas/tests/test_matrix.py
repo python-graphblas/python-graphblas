@@ -4265,6 +4265,16 @@ def test_export_with_dtype_casts_as_dup(dtype):
                 assert_array_equal(got, want, strict=True)
 
 
+@pytest.mark.parametrize("dtype", ["bad", object])
+def test_export_with_unknown_dtype(dtype):
+    v = Vector.from_dense([1.5, 2.5])
+    A = Matrix.from_dense([[1.5, 2.5]])
+    methods = [v.to_dense, v.to_coo, A.to_dense, A.to_coo]
+    for method in [*methods, A.to_csr, A.to_csc, A.to_dcsr, A.to_dcsc]:
+        with pytest.raises(ValueError, match="Unknown dtype"):
+            method(dtype=dtype)
+
+
 def test_get(A):
     assert compute(A.get(0, 0)) is None
     assert A.get(0, 0, "mittens") == "mittens"
