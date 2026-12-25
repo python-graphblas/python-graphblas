@@ -21,6 +21,7 @@ from .base import (
     _FINISHERS,
     BaseExpression,
     BaseType,
+    _copy_kept_accum,
     _finish_pending,
     _is_recording,
     _pending_finisher,
@@ -930,6 +931,7 @@ class Matrix(BaseType):
             new_mat = ffi_new("GrB_Matrix*")
             rv = Matrix._from_obj(new_mat, self.dtype, self._nrows, self._ncols, name=name)
             call_in_context(desc, call, "GrB_Matrix_dup", [_Pointer(rv), self])
+            _copy_kept_accum(rv, self)
         return rv
 
     def diag(self, k=0, dtype=None, *, name=None, **opts):

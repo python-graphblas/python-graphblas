@@ -12,6 +12,7 @@ from .base import (
     _FINISHERS,
     BaseExpression,
     BaseType,
+    _copy_kept_accum,
     _finish_pending,
     _is_recording,
     _pending_finisher,
@@ -759,6 +760,7 @@ class Vector(BaseType):
             desc = descriptor_lookup(**opts) if opts else None
             rv = Vector._from_obj(ffi_new("GrB_Vector*"), self.dtype, self._size, name=name)
             call_in_context(desc, call, "GrB_Vector_dup", [_Pointer(rv), self])
+            _copy_kept_accum(rv, self)
         return rv
 
     def diag(self, k=0, *, name=None):
