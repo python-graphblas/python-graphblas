@@ -534,7 +534,9 @@ def test_neg():
             # ainv works on UDTs with numeric record/array fields; skip UDTs
             # where the negation result is hard to validate generically
             continue
-        minus_s = Scalar.from_value(-1, dtype=dtype, is_cscalar=False)  # pragma: is_grbscalar
+        # A numpy int casts as GraphBLAS casts it, wrapping into an unsigned type; a
+        # Python int must fit the dtype
+        minus_s = Scalar.from_value(np.int64(-1), dtype, is_cscalar=False)  # pragma: is_grbscalar
         assert s == -minus_s
         assert (-s).value == minus_s.value
         assert empty == -empty
