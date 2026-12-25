@@ -4708,6 +4708,18 @@ def test_to_dense_from_dense():
 
 
 @pytest.mark.skipif("not suitesparse")
+def test_ss_sort_pending():
+    """``ss.sort`` includes elements just set and leaves out elements just deleted."""
+    A = Matrix.from_coo([0, 0, 1], [0, 4, 2], [5, 4, 3], nrows=2, ncols=99)
+    A[0, 1] = 1
+    A[1, 0] = 9
+    del A[0, 4]
+    C, P = A.ss.sort()
+    assert C.isequal(Matrix.from_coo([0, 0, 1, 1], [0, 1, 0, 1], [1, 5, 3, 9], nrows=2, ncols=99))
+    assert P.isequal(Matrix.from_coo([0, 0, 1, 1], [0, 1, 0, 1], [1, 0, 2, 0], nrows=2, ncols=99))
+
+
+@pytest.mark.skipif("not suitesparse")
 def test_ss_sort(A):
     A[3, 0] = 9
     expected_P = Matrix.from_coo(

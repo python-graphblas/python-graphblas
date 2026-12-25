@@ -3321,6 +3321,17 @@ def test_to_dense_from_dense():
 
 
 @pytest.mark.skipif("not suitesparse")
+def test_ss_sort_pending():
+    """``ss.sort`` includes elements just set and leaves out elements just deleted."""
+    v = Vector.from_coo([0, 4], [5, 4], size=99)
+    v[1] = 1
+    del v[4]
+    w, p = v.ss.sort()
+    assert w.isequal(Vector.from_coo([0, 1], [1, 5], size=99))
+    assert p.isequal(Vector.from_coo([0, 1], [1, 0], size=99))
+
+
+@pytest.mark.skipif("not suitesparse")
 def test_ss_sort(v):
     # For equal values, indices are guaranteed to be sorted
     expected_p = Vector.from_coo([0, 1, 2, 3], [6, 1, 3, 4], size=7)
