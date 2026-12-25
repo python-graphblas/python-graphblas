@@ -171,6 +171,11 @@ def test_isequal(s):
     assert s.isequal(t)
     assert not s.isequal(t, check_dtype=True)
     assert Scalar.from_value(None, dtype="INT8").isequal(Scalar.from_value(None, dtype="INT16"))
+    # INT64, a Python int's dtype, cannot hold these
+    assert Scalar.from_value(2**63, dtype="UINT64").isequal(2**63)
+    assert not Scalar.from_value(2**63 + 1, dtype="UINT64").isequal(2**63)
+    assert not s.isequal(-(2**63) - 1)
+    assert not Scalar("INT8").isequal(2**63)
 
 
 @pytest.mark.slow
@@ -187,6 +192,10 @@ def test_isclose():
     assert not s.isclose(Scalar.from_value(5), check_dtype=True)
     assert not s.isclose(Scalar.from_value(None, dtype=s.dtype))
     assert Scalar.from_value(None, dtype="FP64").isclose(Scalar.from_value(None, dtype="FP32"))
+    # INT64, a Python int's dtype, cannot hold these
+    assert Scalar.from_value(2**63, dtype="UINT64").isclose(2**63)
+    assert not Scalar.from_value(1, dtype="INT8").isclose(2**63)
+    assert not Scalar("INT8").isclose(2**63)
 
 
 def test_isclose_infinity():

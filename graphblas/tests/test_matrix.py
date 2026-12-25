@@ -5840,6 +5840,7 @@ def test_subarray_dtypes():
     assert A.isequal(B, check_dtype=True)
     for method in ["coo", "csr", "csc", "dcsr", "dcsc", "edgelist"]:
         B = getattr(A, f"from_{method}")(*getattr(A, f"to_{method}")())
+        assert A.isequal(B, check_dtype=True)
     B = Matrix.from_dicts(A.to_dicts())
     assert A.isequal(B, check_dtype=True)
     B = Matrix.from_dicts(A.to_dicts(), A.dtype)
@@ -5862,7 +5863,7 @@ def test_subarray_dtypes():
     Full2 = Matrix.from_dense(b2)
     assert Full1.isequal(Full2, check_dtype=True)
     Full2 = Matrix.from_dense(Full1.to_dense())
-    assert Full2.isequal(Full2, check_dtype=True)
+    assert Full1.isequal(Full2, check_dtype=True)
     if suitesparse:
         Full2 = Matrix.ss.import_fullr(b2)
         assert Full1.isequal(Full2, check_dtype=True)
@@ -6064,6 +6065,31 @@ def test_ss_import_column_order_copies_once():
 
 # Without SuiteSparse, building a UDT uses dup_op=binary.any, which needs Numba.
 @pytest.mark.skipif("not suitesparse and not supports_udfs")
+def test_subarray_dtype_values_in_another_array_dtype():
+    # The values convert number by number. (numpy's astype would make an element of each.)
+    dense = np.arange(2 * 3 * 4, dtype=np.int64).reshape(2, 3, 4)
+    A = Matrix.from_dense(dense)
+    iso = Matrix("INT64[4]", nrows=2, ncols=3)
+    iso[:, :] = [0, 1, 2, 3]
+    for M, expected in [(A, dense), (iso, np.broadcast_to([0, 1, 2, 3], (2, 3, 4)))]:
+        got = M.to_dense(dtype="FP64[4]")
+        assert got.dtype == np.float64
+        np.testing.assert_array_equal(got, expected)
+        np.testing.assert_array_equal(M.to_dense(dtype="FP32[1, 4]"), expected[:, :, None, :])
+        with pytest.raises(DomainMismatch, match="must have the same shape"):
+            M.to_dense(dtype="FP64[2]")
+        rows, cols, vals = M.to_coo(dtype="FP64[4]")  # (in storage order)
+        np.testing.assert_array_equal(vals, expected[rows, cols])
+        values = expected.reshape(6, 4)
+        for method in ["csr", "dcsr"]:
+            np.testing.assert_array_equal(getattr(M, f"to_{method}")(dtype="FP64[4]")[-1], values)
+        values = expected.swapaxes(0, 1).reshape(6, 4)
+        for method in ["csc", "dcsc"]:
+            np.testing.assert_array_equal(getattr(M, f"to_{method}")(dtype="FP64[4]")[-1], values)
+
+
+# Without SuiteSparse, building a UDT uses dup_op=binary.any, which needs Numba.
+@pytest.mark.skipif("not suitesparse and not supports_udfs")
 def test_subarray_dtype_values_shape():
     # Each of these has one entry per index but not two numbers per entry. Regression:
     # building from too few numbers read past the end of the array. (The dtype's name is
@@ -6168,6 +6194,31 @@ def test_ss_import_coo_with_empty_rows_and_columns():
     cols = np.array([[0], [0], [1]], np.uint64)
     B = Matrix.ss.import_cooc(rows=[0, 2, 1], cols=cols, values=[1, 2, 3], nrows=3, ncols=2)
     assert entries(B) == entries(Matrix.from_coo([0, 2, 1], cols.ravel(), [1, 2, 3]))
+
+
+@pytest.mark.skipif("not suitesparse")
+def test_ss_export_coo_of_an_iso_udt():
+    arr = dtypes.register_anonymous(np.dtype((np.int64, (4,))), "_IsoCooArr")
+    rec = dtypes.register_anonymous(np.dtype([("a", np.int64), ("b", np.float64)]), "_IsoCooRec")
+    text = np.array([b"abc"], dtypes.register_anonymous(np.dtype("S5"), "_IsoCooText").np_type)
+    A = Matrix.ss.import_fullr(values=[[1, 2, 3, 4]], nrows=2, ncols=3, dtype=arr, is_iso=True)
+    R = Matrix.ss.import_fullr(
+        values=np.array([(1, 2.5)], rec.np_type), nrows=2, ncols=3, is_iso=True
+    )
+    S = Matrix.ss.import_fullr(values=text, nrows=2, ncols=3, is_iso=True)
+    F = Matrix.ss.import_fullr(values=[2.5], nrows=2, ncols=3, is_iso=True)
+    E = R[:0, :].new()  # with no entries, the one value is zeros
+    cases = [(A, [[1, 2, 3, 4]]), (R, [(1, 2.5)]), (S, [b"abc"]), (F, [2.5]), (E, [(0, 0.0)])]
+    for (M, value), method, sort in itertools.product(cases, ["export", "unpack"], [False, True]):
+        assert M.ss.is_iso
+        info = getattr(M.dup().ss, method)("coo", sort=sort)
+        assert info["is_iso"]
+        assert info["values"].tolist() == value
+        B = Matrix.ss.import_any(**info)
+        B.ss.config["format"] = "by_row"  # (to_coo lists in storage order)
+        assert B.dtype == M.dtype
+        for got, want in zip(B.to_coo(), M.to_coo(), strict=True):
+            np.testing.assert_array_equal(got, want)
 
 
 @pytest.mark.skipif("not suitesparse")

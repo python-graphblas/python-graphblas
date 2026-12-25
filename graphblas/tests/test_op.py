@@ -2485,6 +2485,18 @@ def test_udt_monoid_op_must_return_its_input_type(record_udt):
 
 
 @pytest.mark.skipif("not supports_udfs")
+def test_udt_monoid_on_a_builtin_type():
+    op = BinaryOp.register_anonymous(lambda x, y: x + y, is_udt=True)
+    mon = Monoid.register_anonymous(op, np.float64(0.0))
+    for dtype in [FP64, FP32]:
+        assert mon[dtype].return_type == dtype
+        assert Vector.from_coo([0, 1, 2], [1, 2, 3], dtype=dtype).reduce(mon).new() == 6
+        assert Vector(dtype, 3).reduce(mon, allow_empty=False).new() == 0
+    with pytest.raises(TypeError, match="must return its input type, INT8, not INT64"):
+        mon[INT8]
+
+
+@pytest.mark.skipif("not supports_udfs")
 @pytest.mark.slow
 def test_udt_tuple_return_semiring(record_udt):
     """A Semiring built from tuple-returning ops computes an inner product."""
@@ -2935,6 +2947,47 @@ def test_udt_unary_ainv_abs_array(array_udt):
 
 
 @pytest.mark.skipif("not supports_udfs")
+def test_udt_abs_of_complex_leaves_is_real():
+    """``unary.abs`` types a complex leaf as it types a complex Vector."""
+    c3 = np.dtype((np.complex128, (3,)))
+    rec = np.dtype([("abs_c", np.complex128), ("abs_f", np.complex64, (2,)), ("abs_i", np.int8)])
+    v = Vector(c3, size=1)
+    v[0] = [3 + 4j, -1, -2j]
+    r = Vector(rec, size=1)
+    r[0] = (3 + 4j, [6 - 8j, 1j], -3)
+    result = v.apply(unary.abs).new()
+    assert result.dtype.np_type == np.dtype((np.float64, (3,)))
+    assert result[0].new().value.tolist() == [5, 1, 2]
+    result = r.apply(unary.abs).new()
+    assert result.dtype.np_type == np.dtype(
+        [("abs_c", np.float64), ("abs_f", np.float32, (2,)), ("abs_i", np.int8)]
+    )
+    value = result[0].new().value
+    assert [value["abs_c"], value["abs_f"].tolist(), value["abs_i"]] == [5, [10, 1], 3]
+    assert unary.ainv[c3].return_type.np_type == c3
+    # It can still be stored in the complex type, as FP64 can in FC64
+    v << v.apply(unary.abs)
+    assert v[0].new().value.tolist() == [5, 1, 2]
+
+
+@pytest.mark.skipif("not supports_udfs")
+def test_udt_abs_of_packed_complex_record():
+    """The result can have no C type although the operand has one.
+
+    ``{complex64, float64}`` has C's layout. ``{float32, float64}`` does not, since
+    numpy does not pad it, so ``abs`` runs without the JIT.
+    """
+    rec = np.dtype([("abs_z", np.complex64), ("abs_d", np.float64)])
+    v = Vector(rec, size=2)
+    v[0] = (3 + 4j, -1.5)
+    v[1] = (-2j, 2.5)
+    result = v.apply(unary.abs).new()
+    assert result.dtype.np_type == [("abs_z", np.float32), ("abs_d", np.float64)]
+    assert result.to_coo()[1].tolist() == [(5.0, 1.5), (2.0, 2.5)]
+    assert unary.abs[rec].jit_c_source is None
+
+
+@pytest.mark.skipif("not supports_udfs")
 @pytest.mark.slow
 def test_udt_jit_typedef():
     """Registering a UDT sets GxB_JIT_C_NAME and GxB_JIT_C_DEFINITION."""
@@ -3163,6 +3216,21 @@ def test_udt_monoid_named_like_builtin_gets_no_identity():
         assert udt not in mon
     lowest = np.iinfo(np.int64).min
     assert v.reduce(Monoid.register_anonymous(fieldwise_max, (lowest, lowest))).new() == (5, 2)
+
+
+@pytest.mark.skipif("not supports_udfs")
+def test_monoid_refuses_an_empty_scalar_identity():
+    udt = dtypes.register_anonymous(np.dtype([("ei_a", np.int8), ("ei_b", np.float64)]))
+    times_udt = BinaryOp.register_anonymous(lambda x, y: x, is_udt=True)
+    times_int = BinaryOp.register_anonymous(lambda x, y: x * y)
+    for binop, identity in [
+        (times_udt, gb.Scalar(udt)),
+        (times_udt, gb.Scalar(udt, is_cscalar=True)),
+        (times_int, gb.Scalar(INT64)),
+        (times_int, {INT64: gb.Scalar(INT64)}),
+    ]:
+        with pytest.raises(gb.exceptions.EmptyObject, match="identity is an empty Scalar"):
+            Monoid.register_anonymous(binop, identity)
 
 
 @pytest.mark.skipif("not supports_udfs")
@@ -5794,6 +5862,99 @@ def test_udt_array_literal_broadcasts_with_an_array_udt():
     # A literal that must become an element must still fit it.
     with pytest.raises(ValueError, match="does not fit _BcastI8x3"):
         v.ewise_union(v, binary.plus, rows, 0)
+
+
+@pytest.mark.skipif("not supports_udfs")
+def test_udt_record_literal_may_be_a_list():
+    rec = dtypes.register_anonymous(np.dtype([("rl_x", np.int8), ("rl_y", np.int8)]), "_ListRec")
+    v = Vector(rec, size=2)
+    v[0] = [1, 2]
+    v[1] = (3, 4)
+    assert v[0].new().value.tolist() == (1, 2)
+    assert gb.Scalar.from_value([1, 2], rec) == (1, 2)
+    assert binary.plus(v, [1, 2]).new()[0].new().value.tolist() == (2, 4)
+    float_y = np.dtype([("rl_x", np.int8), ("rl_y", np.float64)])
+    assert binary.plus(v, [1, 2.5]).new().dtype.np_type == float_y
+    assert (v == [1, 2]).new().to_coo()[1].tolist() == [True, False]
+    assert v[0].new().isequal([1, 2])
+    second = BinaryOp.register_anonymous(lambda x, y: y, is_udt=True)
+    assert v.apply(second, right=[5, 6]).new()[1].new().value.tolist() == (5, 6)
+    # A record in a record too, but the list for an array field stays a list
+    nested = np.dtype(
+        [("rl_p", [("rl_a", np.int8), ("rl_b", np.float64)]), ("rl_v", np.float64, (2,))]
+    )
+    n = Vector(nested, size=1)
+    n[0] = [[1, 2.0], [3.0, 4.0]]
+    value = binary.plus(n, [[1, 1], [1, 1]]).new()[0].new().value
+    assert [value["rl_p"].tolist(), value["rl_v"].tolist()] == [(2, 3.0), [4.0, 5.0]]
+    assert (n == {"rl_p": [1, 2.0], "rl_v": [3.0, 4.0]}).new()[0].new().value
+    for expr in [lambda: binary.plus(v, [1, 2, 3]), lambda: gb.Scalar.from_value([1, 2, 3], rec)]:
+        with pytest.raises(ValueError):  # noqa: PT011 (numpy's own error)
+            expr()
+
+
+@pytest.mark.skipif("supports_udfs")
+def test_udt_isequal_needs_numba():
+    rec = dtypes.register_anonymous(np.dtype([("nn_c", np.int8), ("nn_d", np.float64)]))
+    v = Vector(rec, size=2)
+    v[0] = (1, 2.0)
+    for expr in [lambda: v.isequal(v), lambda: v == v, lambda: v.select("==", (1, 2.0))]:
+        with pytest.raises(KeyError, match="work on UDTs only with Numba installed"):
+            expr()
+    assert v[0].new().isequal((1, 2.0))
+
+
+@pytest.mark.skipif("not supports_udfs")
+def test_udt_select_by_equality():
+    """No select op lifts to UDTs, so these select by the mask that ``==`` or ``!=`` gives."""
+    rec = dtypes.register_anonymous(np.dtype([("se_a", np.int8), ("se_b", np.float64)]), "_SelEq")
+    x = (1, 2.0)
+    v = Vector(rec, size=4)
+    v[0] = v[2] = x
+    v[1] = (3, 4.0)
+    for expr, indices in [
+        (lambda: v.select("==", x), [0, 2]),
+        (lambda: v.select("!=", x), [1]),
+        (lambda: v.select(select.valueeq, gb.Scalar.from_value((3, 4.0), rec)), [1]),
+        (lambda: v.select(indexunary.valueeq, x), [0, 2]),
+        (lambda: select.valueeq(v, x), [0, 2]),
+        (lambda: select.value(v == x), [0, 2]),
+        (lambda: v.select(v == x), [0, 2]),
+        # As with ==, an int beyond a field, or a float for an int field, equals nothing
+        (lambda: v.select("==", (300, 2.0)), []),
+        (lambda: v.select("==", (1.5, 2.0)), []),
+    ]:
+        result = expr().new()
+        assert result.dtype == rec
+        assert result.to_coo()[0].tolist() == indices
+    w = Vector(rec, size=4)
+    w[0] = (1, 1.0)
+    w(accum=binary.plus) << v.select("==", x)
+    assert w.to_coo()[1].tolist() == [(2, 3.0), x]
+    # Not square, so that a lost transpose would show
+    A = Matrix(rec, nrows=2, ncols=3)
+    A[0, 2] = x
+    A[1, 0] = (5, 6.0)
+    for expr, expected in [
+        (lambda: A.select("==", x), [[0], [2], [x]]),
+        (lambda: A.select("!=", x), [[1], [0], [(5, 6.0)]]),
+        (lambda: A.select(A == x), [[0], [2], [x]]),
+        (lambda: A.T.select("==", (5, 6.0)), [[0], [1], [(5, 6.0)]]),
+    ]:
+        assert [a.tolist() for a in expr().new().to_coo()] == expected
+    mask = Matrix.from_coo([0, 1], [2, 1], True, nrows=2, ncols=3)
+    m = A.dup()
+    m[1, 1] = (9, 9.0)
+    m(mask.S, replace=True) << A.select("==", x)
+    assert [a.tolist() for a in m.to_coo()] == [[0], [2], [x]]
+    with pytest.raises(KeyError, match="valuelt does not work with _SelEq"):
+        v.select("<", x)
+    # Errors come at the call, as for any select, not when the expression runs
+    other = np.dtype([("se_c", np.int8), ("se_d", np.float64)])
+    with pytest.raises(KeyError, match="record UDTs must share field names"):
+        v.select("==", gb.Scalar.from_value((1, 2.0), other))
+    with pytest.raises(TypeError, match="Bad type for keyword argument `thunk=`"):
+        v.select("==", v)
 
 
 def test_udt_record_date_literals_compare_as_numpy():

@@ -1043,18 +1043,25 @@ class ss:
                     columns = _CArray(size=nvals, name="&columns_array")
                     scalar = _scalar_index("s_nvals")
                     scalar.value = nvals
+                    dtype_name = "UDT" if parent.dtype._is_udt else parent.dtype.name
                     call(
-                        f"GrB_Matrix_extractTuples_{parent.dtype.name}",
+                        f"GrB_Matrix_extractTuples_{dtype_name}",
                         [rows, columns, None, _Pointer(scalar), parent],
                     )
-                    value = parent.reduce_scalar(monoid.any, allow_empty=False).new().value
+                    values = np.zeros(1, dtype)
+                    if not parent.dtype._is_udt:
+                        # Not an element, which GraphBLAS may sort the whole Matrix to extract
+                        values[0] = parent.reduce_scalar(monoid.any, allow_empty=False).new().value
+                    elif nvals:
+                        # Not a reduce, which needs Numba for a UDT
+                        values[0] = parent[rows.array[0], columns.array[0]].new().value
                     rv = {
                         "format": "coo",
                         "nrows": nrows,
                         "ncols": ncols,
                         "rows": rows.array,
                         "cols": columns.array,
-                        "values": np.array([value], dtype=dtype),
+                        "values": values,
                         "is_iso": True,
                     }
                 else:
