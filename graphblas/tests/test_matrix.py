@@ -4458,6 +4458,75 @@ def test_to_dicts_from_dicts(A):
     assert D.to_dicts() == d
 
 
+def _is_valid(M):
+    """GxB_Matrix_fprint checks the whole object; isequal does not."""
+    if not suitesparse:
+        return True
+    from graphblas.core import ffi
+
+    return lib.GxB_Matrix_fprint(M.gb_obj[0], b"M", lib.GxB_SILENT, ffi.NULL) == 0
+
+
+@pytest.mark.parametrize("order", ["rowwise", "columnwise"])
+def test_from_dicts_key_order_and_range(order):
+    """Keys in any order make a valid Matrix, and a key out of range is named in the error."""
+    rowwise = order == "rowwise"
+    d = {2: {3: 1.0, 0: 2.0}, 0: {1: 3.0}, 1: {}}
+    outer, inner, values = [2, 2, 0], [3, 0, 1], [1.0, 2.0, 3.0]
+    rows, cols = (outer, inner) if rowwise else (inner, outer)
+    for shape in [{"nrows": 4, "ncols": 4}, {}]:  # {}: the shape comes from the keys
+        M = Matrix.from_dicts(d, order=order, **shape)
+        assert _is_valid(M)
+        assert M.isequal(Matrix.from_coo(rows, cols, values, **shape), check_dtype=True)
+
+    # JSON makes every key a string, and "10" sorts before "9"
+    M = Matrix.from_dicts({"9": {"0": 1}, "10": {"0": 2}}, order=order)
+    rows, cols = ([9, 10], [0, 0]) if rowwise else ([0, 0], [9, 10])
+    assert M.isequal(Matrix.from_coo(rows, cols, [1, 2]), check_dtype=True)
+
+    outer, inner = ("nrows", "ncols") if rowwise else ("ncols", "nrows")
+    with pytest.raises(IndexOutOfBound, match=f"key 5 is out of range for {outer}=4"):
+        Matrix.from_dicts({0: {1: 1.0}, 5: {0: 1.0}}, order=order, nrows=4, ncols=4)
+    with pytest.raises(IndexOutOfBound, match=f"key 7 is out of range for {inner}=4"):
+        Matrix.from_dicts({0: {7: 1.0}}, order=order, nrows=4, ncols=4)
+    with pytest.raises(IndexOutOfBound, match=f"key 6 is out of range for {inner}=4"):
+        Matrix.from_dicts([{6: 1.0}], order=order, **{inner: 4})
+
+
+@pytest.mark.skipif("not suitesparse")
+@pytest.mark.parametrize("values", [[1.0, 2.0], 3.0])
+def test_ss_compressed_constructors_check_indices(values):
+    """Invalid indices raise instead of making an invalid Matrix that is read out of bounds."""
+    errors = (InvalidObject, IndexOutOfBound)  # SuiteSparse uses either for a repeated index
+    for from_dcsx in [Matrix.from_dcsr, Matrix.from_dcsc]:
+        for compressed, indices in [
+            ([0, 5], [0, 0]),  # row (or column) out of range
+            ([2, 0], [0, 0]),  # out of order
+            ([0, 1], [0, 7]),  # column (or row) out of range
+        ]:
+            with pytest.raises(errors):
+                from_dcsx(compressed, [0, 1, 2], indices, values, nrows=3, ncols=3)
+        with pytest.raises(errors):
+            from_dcsx([0], [0, 2], [1, 1], values, nrows=3, ncols=3)  # repeated
+    for indices in [[0, 7], [1, 1]]:
+        with pytest.raises(errors):
+            Matrix.from_csr([0, 2], indices, values, ncols=3)
+        with pytest.raises(errors):
+            Matrix.from_csc([0, 2], indices, values, nrows=3)
+
+
+@pytest.mark.skipif("not suitesparse")
+@pytest.mark.parametrize("values", [[1.0, 2.0, 3.0], 1.0])
+def test_ss_compressed_constructors_accept_unsorted_columns(values):
+    expected = Matrix.from_coo([0, 0, 2], [2, 0, 1], values, nrows=3, ncols=3)
+    for M in [
+        Matrix.from_dcsr([0, 2], [0, 2, 3], [2, 0, 1], values, nrows=3, ncols=3),
+        Matrix.from_csr([0, 2, 2, 3], [2, 0, 1], values, ncols=3),
+    ]:
+        assert _is_valid(M)
+        assert M.isequal(expected)
+
+
 @pytest.mark.parametrize("shape", [(3, 2), (0, 0)])
 @pytest.mark.parametrize("order", ["rowwise", "columnwise"])
 def test_to_dicts_of_a_matrix_with_no_entries(shape, order):
@@ -4482,7 +4551,7 @@ def test_from_list_of_dicts():
         Matrix.from_dicts(list_of_dicts, nrows=3)
     with pytest.raises(ValueError, match="ncols must be"):
         Matrix.from_dicts(list_of_dicts, order="colwise", ncols=5)
-    with pytest.raises(InvalidObject):
+    with pytest.raises(IndexOutOfBound, match="key 2 is out of range for ncols=1"):
         Matrix.from_dicts(list_of_dicts, ncols=1)
 
 
