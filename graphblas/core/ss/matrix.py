@@ -189,6 +189,10 @@ def _concat_mn(tiles, *, is_matrix=None):
     return new_tiles, m, n, is_matrix
 
 
+def _as_matrix(x):
+    return x._as_matrix() if hasattr(x, "_as_matrix") else x
+
+
 def _concat_uses_old(C, tiles):
     """Whether ``GxB_Matrix_concat`` into Matrix ``C`` may give a wrong result, or crash.
 
@@ -203,10 +207,6 @@ def _concat_uses_old(C, tiles):
     status = ffi_new("int32_t*")
     check_status(lib.GxB_Matrix_Option_get_INT32(handle, lib.GxB_SPARSITY_STATUS, status), C)
     return status[0] in {lib.GxB_BITMAP, lib.GxB_FULL} or handle in [tile._carg for tile in tiles]
-
-
-def _as_matrix(x):
-    return x._as_matrix() if hasattr(x, "_as_matrix") else x
 
 
 class MatrixConfig(BaseConfig):

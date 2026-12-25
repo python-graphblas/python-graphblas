@@ -271,6 +271,8 @@ class ss:
         graphblas.ss.concat
 
         """
+        from .matrix import _concat_uses_old
+
         tiles, m, _n, _is_matrix = _concat_mn(tiles, is_matrix=False)
         v = self._parent
         if _concat_uses_old(v._as_matrix(), tiles):  # see Matrix.ss.concat
@@ -1867,5 +1869,5 @@ def random_choice(n, k):  # pragma: no cover (numba)
 # Imported last, so this module can be the first one imported: core.scalar imports
 # core.vector, which needs `ss` from here, and matrix.py leads to core.scalar too.
 from ..scalar import Scalar, _as_scalar  # noqa: E402 isort:skip
-from .matrix import _concat_mn, _concat_uses_old  # noqa: E402 isort:skip
+from .matrix import _concat_mn  # noqa: E402 isort:skip
 from .prefix_scan import prefix_scan  # noqa: E402 isort:skip
