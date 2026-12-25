@@ -33,6 +33,10 @@ def from_scipy_sparse(A, *, dup_op=None, name=None):
         raise ValueError(f"A must have 2 dimensions, not {A.ndim}")
     nrows, ncols = A.shape
     dtype = lookup_dtype(A.dtype)
+    if A.format in {"csr", "csc"}:
+        # An import takes the arrays unchecked. An index out of range, or index pointers that
+        # decrease, would make an invalid Matrix, and scipy checks for them only when asked.
+        A.check_format(full_check=True)
     if A.format in {"csr", "csc"} and not A.has_canonical_format:
         # An index may repeat within a row (column), and an import takes the indices
         # unchecked: a repeat would make an invalid Matrix. Build from coo instead, where
