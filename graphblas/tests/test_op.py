@@ -2232,17 +2232,17 @@ def test_select_udf_must_give_a_single_value():
     r = Vector.from_coo([0, 1], [(0, [0, 0]), (1, [5, 5])], dtype=rec, size=3)
     three = gb.Scalar.from_value(3)
 
-    def sum_gt(x, i, j, t):
+    def sum_gt(x, i, j, t):  # pragma: no cover (numba)
         return x[0] + x[1] > t
 
-    def both_gt(x, i, j, t):
+    def both_gt(x, i, j, t):  # pragma: no cover (numba)
         return x[0] > t and x[1] > t
 
-    def first_gt(x, i, j, t):
+    def first_gt(x, i, j, t):  # pragma: no cover (numba)
         return 1 if x[0] > t else 0
 
     def make_sum_gt(k):
-        def inner(x, i, j, t):
+        def inner(x, i, j, t):  # pragma: no cover (numba)
             return x[0] + x[1] > t + k
 
         return inner
@@ -2305,13 +2305,18 @@ def test_select_udf_returns_what_bool_accepts():
     v2 = Vector.from_coo([0, 1, 2], [[0, 0], [5, 0], [-3, 3]], dtype=a2, size=4)
     three = gb.Scalar.from_value(3)
 
-    def maybe_none(x, i, j, t):
+    def maybe_none(x, i, j, t):  # pragma: no cover (numba)
         if x[0] > t:
             return True
 
-    def raises_for_ones(x, i, j, t):
+    def value_error_for_ones(x, i, j, t):  # pragma: no cover (numba)
         if x[0] == 1:
             raise ValueError("not this one")
+        return x[:1] > t
+
+    def index_error_for_ones(x, i, j, t):  # pragma: no cover (numba)
+        if x[0] == 1:
+            raise IndexError("not this one")
         return x[:1] > t
 
     def kept(x, func, thunk=three):
@@ -2333,7 +2338,8 @@ def test_select_udf_returns_what_bool_accepts():
         assert kept(x, maybe_none) == [1]
         assert kept(x, lambda x, i, j, t: x[:1] > t if i > 0 else None) == [1]
         # The check calls the function on sample values, and ignores what it raises itself
-        assert kept(x, raises_for_ones) == [1]
+        assert kept(x, value_error_for_ones) == [1]
+        assert kept(x, index_error_for_ones) == [1]
     assert kept(v1, lambda x, i, j, t: x) == [1, 2]
     assert kept(v1, lambda x, i, j, t: x > t, 3) == [1]
     assert kept(v1, lambda x, i, j, t: x > 0 and x > t, 3) == [1]
