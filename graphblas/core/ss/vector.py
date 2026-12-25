@@ -292,8 +292,18 @@ class ss:
         graphblas.ss.concat
 
         """
+        from .matrix import _concat_uses_old
+
         tiles, m, _n, _is_matrix = _concat_mn(tiles, is_matrix=False)
-        self._concat(tiles, m, opts)
+        v = self._parent
+        if _concat_uses_old(v._as_matrix(), tiles):  # see Matrix.ss.concat
+            from ..vector import Vector
+
+            new = Vector(v.dtype, v._size)
+            new.ss._concat(tiles, m, opts)
+            v(**opts) << new
+        else:
+            self._concat(tiles, m, opts)
 
     def build_scalar(self, indices, value):
         """GxB_Vector_build_Scalar.

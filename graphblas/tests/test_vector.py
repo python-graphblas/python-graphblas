@@ -3047,6 +3047,24 @@ def test_ss_concat(v):
 
 
 @pytest.mark.skipif("not suitesparse")
+def test_ss_concat_into_used_vector():
+    """See ``test_ss_concat_into_used_matrix`` in test_matrix.py."""
+    full, part = Vector.from_dense([1.0, 2.0]), Vector.from_coo([1], [3.0])
+    for old in [[7.0, 8.0, 9.0, 10.0], [7.0, 0.0, 0.0, 8.0], [7.0, 7.0, 7.0, 7.0]]:
+        for tiles in [[full, full], [part, full], [part, part], [Vector.from_scalar(4.0, 2)] * 2]:
+            w = Vector.from_dense(old, missing_value=0.0)
+            w.ss.concat(tiles, nthreads=1)
+            assert w.isequal(gb.ss.concat(tiles), check_dtype=True)
+        w = Vector.from_dense(old, missing_value=0.0)
+        expected = w.dup()
+        w.ss.concat([w])
+        assert w.isequal(expected)
+        with pytest.raises(DimensionMismatch):
+            w.ss.concat([w, w])
+        assert w.isequal(expected)
+
+
+@pytest.mark.skipif("not suitesparse")
 def test_ss_split(v):
     w1, w2 = v.ss.split(4)
     expected1 = Vector.from_coo([1, 3], 1)

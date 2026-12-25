@@ -3656,6 +3656,57 @@ def test_ss_concat(A, v):
 
 
 @pytest.mark.skipif("not suitesparse")
+@pytest.mark.parametrize("control", ["auto", "bitmap", "sparse"])
+@pytest.mark.parametrize("order", ["by_row", "by_col"])
+def test_ss_concat_into_used_matrix(control, order):
+    """The old entries are gone, and the settings stay.
+
+    SuiteSparse kept old entries of a bitmap or full Matrix, or wrote past the end of its values.
+    """
+    used = [
+        Matrix.from_dense(np.arange(16.0).reshape(4, 4)),
+        Matrix.from_scalar(2.0, 4, 4),
+        Matrix.from_coo([0, 3], [3, 0], [7.0, 8.0]),
+        Matrix.from_coo([0, 3], [3, 0], 7.0),
+    ]
+    tiles = [
+        Matrix.from_dense(np.arange(8.0).reshape(2, 4)),
+        Matrix.from_scalar(3.0, 2, 4),
+        Matrix.from_coo([0, 1], [1, 2], [5.0, 6.0], ncols=4),
+        Matrix.from_coo([0, 1], [1, 2], 5.0, ncols=4),
+    ]
+    for old, tile in itertools.product(used, tiles):
+        C = old.dup(name="C")
+        C.ss.config.update({"format": order, "sparsity_control": control, "bitmap_switch": 0.5})
+        settings = {key: val for key, val in C.ss.config.items() if key != "sparsity_status"}
+        C.ss.concat([[tile], [tile]], nthreads=1)
+        assert C.isequal(gb.ss.concat([[tile], [tile]]), check_dtype=True)
+        assert settings.items() <= dict(C.ss.config).items()
+        assert C.name == "C"
+
+
+@pytest.mark.skipif("not suitesparse")
+@pytest.mark.parametrize("control", ["bitmap", "sparse", "hypersparse"])
+def test_ss_concat_own_tile_and_errors(A, control):
+    """A Matrix may be a tile of itself, and stays as it was if the call raises."""
+    A.ss.config["sparsity_control"] = control
+    expected = A.dup()
+    A.ss.concat([[A]])
+    assert A.isequal(expected)
+    A.ss.concat([[A.T]])
+    assert A.isequal(expected.T)
+    udt = Matrix(np.dtype([("x", np.int32)]), *A.shape)
+    for error, tiles, opts in [
+        (DimensionMismatch, [[A], [A]], {}),
+        (DomainMismatch, [[udt]], {}),
+        (ValueError, [[A]], {"bad_opt": True}),
+    ]:
+        with pytest.raises(error):
+            A.ss.concat(tiles, **opts)
+        assert A.isequal(expected.T)
+
+
+@pytest.mark.skipif("not suitesparse")
 def test_ss_nbytes(A):
     assert A.ss.nbytes > 0
 
