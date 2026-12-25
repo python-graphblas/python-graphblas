@@ -276,7 +276,26 @@ def normalize_values(self, values, dtype, shape=None, is_iso=False):
     if dtype is not None:
         dtype = lookup_dtype(dtype)
         if dtype != self.dtype:
-            values = values.astype(dtype.np_type)  # copies
+            np_type = dtype.np_type
+            np_from = self.dtype.np_type
+            if all(t.names is not None or t.subdtype is not None for t in (np_from, np_type)):
+                from ..exceptions import DomainMismatch
+                from .udt import _corresponding_leaves
+
+                # As a store says it (``to_dense(fill_value, dtype)`` stores)
+                reason, _ = _corresponding_leaves(np_from, np_type)
+                if reason is not None:
+                    raise DomainMismatch(
+                        f"cannot convert values of type {self.dtype} to {dtype}: {reason}"
+                    )
+            element_shape = np_from.shape
+            if element_shape and np_type.subdtype is not None:
+                # ``values`` has each element's own axes last already. astype to the
+                # array dtype would add them again, repeating each number into one.
+                index_shape = values.shape[: values.ndim - len(element_shape)]
+                values = values.astype(np_type.base).reshape(index_shape + np_type.shape)
+            else:
+                values = values.astype(np_type)  # copies
     else:
         dtype = self.dtype
     if is_iso:

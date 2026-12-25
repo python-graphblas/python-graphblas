@@ -3350,6 +3350,81 @@ def test_subarray_dtypes_iso():
     np.testing.assert_array_equal(v.to_coo()[1], expected)
 
 
+# Without SuiteSparse, building a UDT uses dup_op=binary.any, which needs Numba.
+@pytest.mark.skipif("not suitesparse and not supports_udfs")
+def test_subarray_dtype_values_in_another_array_dtype():
+    # The values convert number by number. (numpy's astype would make an element of each.)
+    expected = np.arange(8, dtype=np.int64).reshape(2, 4)
+    v = Vector.from_coo([0, 1], expected)
+    iso = Vector("INT64[4]", size=2)
+    iso[:] = [0, 1, 2, 3]
+    iso_expected = np.broadcast_to([0, 1, 2, 3], (2, 4))
+    for w, values in [(v, expected), (iso, iso_expected)]:
+        for get in [w.to_dense, lambda w=w, **kw: w.to_coo(**kw)[1]]:
+            got = get(dtype="FP64[4]")
+            assert got.dtype == np.float64
+            np.testing.assert_array_equal(got, values)
+            # Leading axes of length 1 do not matter, as in a store
+            np.testing.assert_array_equal(get(dtype="FP32[1, 4]"), values[:, None, :])
+            with pytest.raises(DomainMismatch, match="must have the same shape"):
+                get(dtype="FP64[2]")
+
+
+# Without SuiteSparse, building a UDT uses dup_op=binary.any, which needs Numba.
+@pytest.mark.skipif("not suitesparse and not supports_udfs")
+def test_record_values_in_another_record_dtype():
+    """Fields convert by name, as in a store. numpy's astype would go by position."""
+    values = np.array([(1, 2.5), (3, -4.5)], dtype=[("x", np.int32), ("y", np.float64)])
+    v = Vector.from_coo([0, 1], values)
+    A = Matrix.from_coo([0, 1], [0, 1], values)
+    iso = Vector(v.dtype, size=2)
+    iso[:] = values[0]
+    getters = [w.to_dense for w in [v, iso]]
+    getters += [lambda w=w, **kw: w.to_coo(**kw)[-1] for w in [v, iso, A]]
+    getters += [lambda **kw: A.to_csr(**kw)[-1], lambda **kw: A.to_dcsc(**kw)[-1]]
+    for get in getters:
+        got = get(dtype=[("x", np.float32), ("y", np.int64)])
+        assert got.dtype == [("x", np.float32), ("y", np.int64)]
+        assert got[0].tolist() == (1.0, 2)
+        for other in [
+            [("y", np.float64), ("x", np.int32)],
+            [("a", np.int32), ("b", np.float64)],
+            [("x", np.int32)],
+            [("x", np.int32), ("y", [("x", np.float64)])],
+        ]:
+            with pytest.raises(DomainMismatch, match="must have the same field names"):
+                get(dtype=other)
+        with pytest.raises(DomainMismatch, match="a record UDT and an array UDT"):
+            get(dtype="FP64[2]")
+
+    # numpy would drop the third number
+    w = Vector.from_coo([0], np.array([([1, 2, 3],)], dtype=[("x", np.int64, (3,))]))
+    with pytest.raises(DomainMismatch, match="must have the same shape for each field"):
+        w.to_coo(dtype=[("x", np.int64, (2,))])
+
+
+@pytest.mark.skipif("not suitesparse and not supports_udfs")  # As above
+def test_date_and_array_values_in_a_builtin_dtype():
+    """A store of these raises, but numpy can convert the arrays that an export returns."""
+    dates = np.array(["1970-01-03", "2020-01-01"], "M8[D]")
+    days = [2, 18262]
+    v = Vector.from_coo([0, 1], dates)
+    for get in [v.to_dense, lambda **kw: v.to_coo(**kw)[1]]:
+        got = get(dtype=int)
+        assert got.dtype == np.int64
+        assert got.tolist() == days
+    got = Vector.from_coo([0, 1], days).to_coo(dtype=dates.dtype)[1]
+    assert got.dtype == dates.dtype
+    np.testing.assert_array_equal(got, dates)
+    with pytest.raises(DomainMismatch):
+        v.dup(int)
+
+    w = Vector.from_coo([0, 1], [[1.5, 2.5], [3.5, 4.5]], dtype="FP64[2]")
+    got = w.to_coo(dtype=int)[1]
+    assert got.dtype == np.int64
+    assert got.tolist() == [[1, 2], [3, 4]]
+
+
 @pytest.mark.skipif("not supports_udfs")
 def test_subarray_dtypes():
     a = np.arange(3 * 4, dtype=np.int64).reshape(3, 4)
