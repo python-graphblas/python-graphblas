@@ -1,4 +1,3 @@
-import sys as _sys
 from importlib import import_module as _import_module
 
 
@@ -115,10 +114,7 @@ def __getattr__(name):
                 f'module {__name__!r} only has attribute "ss" when backend is "suitesparse"'
             )
         if name not in globals():
-            if f"graphblas.{name}" in _sys.modules:
-                globals()[name] = _sys.modules[f"graphblas.{name}"]
-            else:
-                _load(name)
+            _load(name)
         return globals()[name]
     if name == "_autoinit":
         if _init_params is None:
@@ -344,7 +340,8 @@ def _load(name):
 
         globals()[name] = lib.GrB_INDEX_MAX + 1
     else:
-        # Everything else is a module
+        # Everything else is a module. Import it even if it is in sys.modules: another thread
+        # may still be importing it, and then this waits.
         globals()[name] = _import_module(f".{name}", __name__)
 
 

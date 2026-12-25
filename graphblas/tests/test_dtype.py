@@ -1,6 +1,7 @@
 import itertools
 import pickle
 import string
+import threading
 import warnings
 
 import numpy as np
@@ -453,6 +454,37 @@ def test_register_anonymous_from_dataclass_instance_default_name():
     inst = _DcInstName(v=1.5)
     udt = dtypes.register_anonymous(inst)
     assert udt.name == "_DcInstName"
+
+
+@pytest.mark.parametrize("names", [(None, None), ("_First", None), (None, "_Second")])
+def test_threads_registering_one_dtype_get_one_type(monkeypatch, names):
+    """Another thread registers a dtype while this one does, and both get the same type.
+
+    GraphBLAS does not mix two types, even of the same dtype, so with a type for each
+    thread, their Vectors would raise DomainMismatch when used together.
+    """
+    np_dtype = np.dtype([("x", np.int64), (f"_{names[0]}_{names[1]}", np.int8)], align=True)
+    set_definition = core.dtypes._set_udt_jit_c_definition
+    others = []
+
+    def other_thread():
+        others.append(dtypes.register_anonymous(np_dtype, names[0]))
+
+    def interrupted(datatype):
+        # No thread can get the type before it has its C definition
+        assert np_dtype not in core.dtypes._registry
+        set_definition(datatype)
+        monkeypatch.undo()
+        thread = threading.Thread(target=other_thread)
+        thread.start()
+        thread.join()
+
+    monkeypatch.setattr(core.dtypes, "_set_udt_jit_c_definition", interrupted)
+    udt = dtypes.register_anonymous(np_dtype, names[1])
+    assert [udt] == others
+    assert udt is others[0] is lookup_dtype(np_dtype) is lookup_dtype(udt.gb_obj)
+    # As when one thread registers a dtype twice, the last name given is the type's name
+    assert udt.name == (names[1] or names[0] or core.dtypes._default_name(np_dtype))
 
 
 @pytest.mark.skipif("not supports_udfs")

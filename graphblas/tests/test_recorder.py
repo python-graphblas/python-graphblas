@@ -1,7 +1,10 @@
+import threading
+
 import pytest
 
 import graphblas as gb
 from graphblas.core.formatting import CSS_STYLE
+from graphblas.core.recorder import skip_record
 from graphblas.exceptions import OutOfMemory
 
 suitesparse = gb.backend == "suitesparse"
@@ -250,6 +253,31 @@ def test_record_failed_call():
         except OutOfMemory:
             pass
     assert "ERROR: OutOfMemory" in rec.data[-1]
+
+
+def test_repr_in_two_threads_at_once():
+    """Each thread skips recording for its own ``repr`` only.
+
+    With one state for all threads, a ``repr`` that ended during that of another thread
+    raised ValueError, and what the other thread recorded was lost.
+    """
+    v = gb.Vector.from_coo([0, 1], [1, 2], name="v")
+    expected = repr(v), v._repr_html_()
+    results = []
+
+    def run():
+        with gb.Recorder() as rec:
+            v.dup(name="w")
+            results.append((repr(v), v._repr_html_()))
+            v.dup(name="x")
+        results.append(rec.data)
+
+    thread = threading.Thread(target=run)
+    with skip_record():  # as during a ``repr`` in this thread
+        thread.start()
+        thread.join()
+    assert results[0] == expected
+    assert len(results[1]) == 2  # the two dups, and nothing from repr
 
 
 @pytest.mark.skipif("not suitesparse")

@@ -323,8 +323,8 @@ class Semiring(OpBase):
         if dtypes in self._udt_types:
             return self._udt_ops[dtypes]
         op = self._new_typed(self.binaryop._compile_udt(dtype, dtype2), dtype, dtype2)
-        self._udt_types[dtypes] = op.return_type
         self._udt_ops[dtypes] = op
+        self._udt_types[dtypes] = op.return_type
         return op
 
     def _new_typed(self, binaryop, dtype, dtype2):

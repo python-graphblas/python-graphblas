@@ -152,6 +152,44 @@ def test_lib_attrs():
         getattr(gb.core.lib, attr)
 
 
+def test_thread_waits_for_a_module_another_thread_imports():
+    """``gb.io`` is the whole module even while another thread still imports it.
+
+    In a new process, since this one may have imported graphblas.io.
+    """
+    code = f"""
+import sys, threading
+
+sys.path[:] = {sys.path!r}
+import graphblas as gb
+
+gb.init({gb.backend!r})
+gb.Vector(int, 2)
+importing = threading.Event()
+finished = threading.Event()
+
+class Pause:
+    def find_spec(self, name, path=None, target=None):
+        if name == "graphblas.io._matrixmarket":
+            importing.set()
+            finished.wait(0.2)  # time for the main thread to read gb.io
+
+sys.meta_path.insert(0, Pause())
+thread = threading.Thread(target=lambda: gb.io)
+thread.start()
+assert importing.wait(60)
+try:
+    gb.io.mmread
+finally:
+    finished.set()
+    thread.join()
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, check=False, timeout=120
+    )
+    assert result.returncode == 0, result.stderr
+
+
 def test_bad_call():
     class bad:
         name = "bad"
