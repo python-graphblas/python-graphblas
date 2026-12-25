@@ -1,7 +1,7 @@
 import warnings
 
 from .. import backend
-from ..core.matrix import Matrix
+from ..core.matrix import Matrix, TransposedMatrix
 from ._scipy import to_scipy_sparse
 
 
@@ -110,7 +110,7 @@ def mmwrite(
     comment="",
     field=None,
     precision=None,
-    symmetry=None,
+    symmetry="general",
     **kwargs,
 ):
     """Write a Matrix Market file from the contents of a GraphBLAS Matrix.
@@ -140,8 +140,10 @@ def mmwrite(
         {"real", "complex", "pattern", "integer"}
     precision : int, optional
         Number of digits to write for real or complex values
-    symmetry : str, optional
-        {"general", "symmetric", "skew-symmetric", "hermetian"}
+    symmetry : str, default "general"
+        {"general", "symmetric", "skew-symmetric", "hermitian"}
+        If None, scipy chooses one from the values. This is slower and reads missing
+        entries as 0, so an explicit 0 may not be written.
 
     """
     try:
@@ -180,8 +182,11 @@ def mmwrite(
         raise ValueError(
             f'Bad engine value: {engine!r}. Must be "auto", "scipy", "fmm", or "fast_matrix_market"'
         )
-    if backend == "suitesparse" and matrix.ss.format in {"fullr", "fullc"}:
-        array = matrix.ss.export()["values"]
+    if type(matrix) is TransposedMatrix:
+        matrix = matrix.new()  # it has no ``ss`` to get the format from
+    # scipy never returns from writing a dense array with no rows
+    if backend == "suitesparse" and matrix.ss.format in {"fullr", "fullc"} and matrix._nvals > 0:
+        array = matrix.to_dense()
     else:
         array = to_scipy_sparse(matrix, format="coo")
     mmwrite(
