@@ -772,6 +772,12 @@ def test_apply_indexunary(v):
         v.apply(indexunary.valueeq, left=s2)
 
 
+def test_indexunary_helpers(v):
+    assert indexunary.value(v >= 2).new().isequal(v.apply(indexunary.valuege, 2).new())
+    assert indexunary.row(v < 4).new().isequal(v.apply(indexunary.rowle, 3).new())
+    assert indexunary.index is indexunary.rowindex  # an operator, not a helper
+
+
 def test_select(v):
     result = Vector.from_coo([1, 3], [1, 1], size=7)
     w1 = v.select(select.valueeq, 1).new()

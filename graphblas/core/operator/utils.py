@@ -1,4 +1,4 @@
-from types import BuiltinFunctionType, FunctionType, ModuleType
+from types import BuiltinFunctionType, FunctionType, MethodType, ModuleType
 
 from ... import (
     _STANDARD_OPERATOR_NAMES,
@@ -371,6 +371,7 @@ _str_to_select = {
     "index<=": select.indexle,
     "index>": select.indexgt,
 }
+_str_to_indexunary = {key: getattr(indexunary, op.name) for key, op in _str_to_select.items()}
 _str_to_binary = {
     "<": binary.lt,
     ">": binary.gt,
@@ -433,17 +434,19 @@ def _from_string(string, module, mapping, example):
         raise ValueError(
             f'Bad {name} string: {string!r}.  "]" not matched by "[".  Example usage: {example!r}'
         )
+    names = module.__dir__()  # hasattr is slow if it fails, because it looks for similar names
     if base in mapping:
         op = mapping[base]
         if isinstance(op, str):
             op = mapping[base] = module.from_string(op)
-    elif hasattr(module, base):
-        op = getattr(module, base)
-    elif hasattr(module, "numpy") and hasattr(module.numpy, base):
+    elif base in names:
+        op = getattr(module, base, None)
+    elif "numpy" in names and hasattr(module.numpy, base):
         op = getattr(module.numpy, base)
+    elif "." not in base:
+        op = None
     else:
         *paths, attr = base.split(".")
-        op = None
         cur = module
         for path in paths:
             cur = getattr(cur, path, None)
@@ -451,38 +454,91 @@ def _from_string(string, module, mapping, example):
                 cur = None
                 break
         op = getattr(cur, attr, None)
-        if op is None:
-            name = module.__name__.split(".")[-1]
-            hint = _ss_hint(module, string) or f"Example usage: {example!r}"
-            raise ValueError(f"Unknown {name} string: {string!r}.  {hint}")
+    if op is None or isinstance(op, (FunctionType, MethodType, ModuleType)):
+        # A namespace also has functions, such as ``register_new``, and modules
+        name = module.__name__.split(".")[-1]
+        hint = _ss_hint(module, string) or f"Example usage: {example!r}"
+        raise ValueError(f"Unknown {name} string: {string!r}.  {hint}")
     if dtype:
         op = op[dtype]
     return op
 
 
 def unary_from_string(string):
+    """Return the UnaryOp that a string names.
+
+    The string is a name in ``gb.unary``, such as ``"abs"`` or ``"numpy.negative"``, or a
+    symbol: ``"-"`` or ``"~"``. Add a data type in brackets for a typed operator.
+    ``v.apply("abs")`` looks up its operator here.
+
+    >>> gb.unary.from_string("abs[int]") is gb.unary.abs[int]
+    True
+    """
     return _from_string(string, unary, _str_to_unary, "abs[int]")
 
 
 def indexunary_from_string(string):
-    # "select" is a variant of IndexUnary, so the string abbreviations in
-    # _str_to_select are appropriate to reuse here
-    return _from_string(string, indexunary, _str_to_select, "row_index")
+    """Return the IndexUnaryOp that a string names.
+
+    The string is a name in ``gb.indexunary``, such as ``"rowindex"``, or a comparison of
+    values, rows, columns or indices, such as ``">="``, ``"row<="``, ``"col>"`` or
+    ``"index<="``. Add a data type in brackets for a typed operator.
+
+    >>> gb.indexunary.from_string(">=[int]") is gb.indexunary.valuege[int]
+    True
+    """
+    return _from_string(string, indexunary, _str_to_indexunary, "rowindex")
 
 
 def select_from_string(string):
+    """Return the SelectOp that a string names.
+
+    The string is a name in ``gb.select``, such as ``"tril"``, or a comparison of values,
+    rows, columns or indices, such as ``">="``, ``"row<="``, ``"col>"`` or ``"index<="``.
+    ``A.select(">=", 5)`` looks up its operator here.
+
+    >>> gb.select.from_string("row<=") is gb.select.rowle
+    True
+    """
     return _from_string(string, select, _str_to_select, "tril")
 
 
 def binary_from_string(string):
+    """Return the BinaryOp that a string names.
+
+    The string is a name in ``gb.binary``, such as ``"plus"`` or ``"numpy.mod"``, or a
+    symbol, such as ``"+"``, ``"*"`` or ``">="``. Add a data type in brackets for a typed
+    operator. ``A.ewise_mult(B, "+")`` looks up its operator here.
+
+    >>> gb.binary.from_string("+[int]") is gb.binary.plus[int]
+    True
+    """
     return _from_string(string, binary, _str_to_binary, "+[int]")
 
 
 def monoid_from_string(string):
+    """Return the Monoid that a string names.
+
+    The string is a name in ``gb.monoid``, such as ``"min"``, or a symbol, such as ``"+"``,
+    ``"*"`` or ``"|"``. Add a data type in brackets for a typed operator.
+
+    >>> gb.monoid.from_string("+[float]") is gb.monoid.plus[float]
+    True
+    """
     return _from_string(string, monoid, _str_to_monoid, "+[int]")
 
 
 def semiring_from_string(string):
+    """Return the Semiring that a string names.
+
+    The string is a name in ``gb.semiring``, such as ``"plus_times"``, or a monoid and a
+    binary operator with a period between them, as names or symbols: ``"min.plus"`` or
+    ``"min.+"``. Add a data type in brackets for a typed operator. ``A.mxm(B, "min.+")``
+    looks up its operator here.
+
+    >>> gb.semiring.from_string("min.+") is gb.semiring.min_plus
+    True
+    """
     split = string.split(".")
     # A semiring name, such as "plus_times" or "ss.min_secondi"
     if len(split) == 1 or (len(split) == 2 and split[0].strip().lower() == "ss"):
@@ -506,6 +562,14 @@ def semiring_from_string(string):
 
 
 def op_from_string(string):
+    """Return the operator that a string names.
+
+    This tries ``from_string`` of ``gb.unary``, ``binary``, ``monoid``, ``semiring``,
+    ``indexunary``, ``select`` and ``agg``, in this order, and returns the first match.
+
+    >>> gb.op.from_string("+") is gb.binary.plus
+    True
+    """
     for func in [
         # Note: order matters here
         unary_from_string,
@@ -540,6 +604,15 @@ _str_to_agg = {
 
 
 def aggregator_from_string(string):
+    """Return the Aggregator that a string names.
+
+    The string is a name in ``gb.agg``, such as ``"count"``, or a symbol: ``"+"`` (sum),
+    ``"*"`` (prod), ``"&"`` (all) or ``"|"`` (any). Add a data type in brackets for a typed
+    aggregator. ``A.reduce_rowwise("count")`` looks up its aggregator here.
+
+    >>> gb.agg.from_string("+[int]") is gb.agg.sum[int]
+    True
+    """
     return _from_string(string, agg, _str_to_agg, "sum[int]")
 
 
