@@ -3152,6 +3152,25 @@ def test_get(v):
 
 
 @pytest.mark.skipif("not suitesparse")
+@pytest.mark.parametrize("change", ["set", "delete", "both"])
+def test_ss_serialize_after_change(change):
+    """The data was damaged if an imported Vector was changed, and not used before it was saved."""
+    n = 100
+    values = np.arange(1.0, n + 1)
+    v = Vector.ss.import_sparse(size=100 * n, indices=100 * np.arange(n), values=values)
+    expected = {100 * i: i + 1 for i in range(n)}
+    if change != "delete":
+        v[7] = 9
+        expected[7] = 9
+    if change != "set":
+        del v[0]
+        del expected[0]
+    w = Vector.ss.deserialize(v.ss.serialize())
+    assert w.to_dict() == expected
+    assert v.isequal(w, check_dtype=True)
+
+
+@pytest.mark.skipif("not suitesparse")
 def test_ss_serialize(v):
     for compression, level, nthreads in itertools.product(
         [None, "none", "default", "lz4", "lz4hc", "zstd"], [None, 1, 5, 9], [None, -1, 1, 10]
