@@ -504,7 +504,9 @@ class Scalar(BaseType):
                     # Cast value so we don't raise given explicit dup with dtype
                     new_scalar.value = new_scalar.dtype.np_type.type(self.value)
                 else:
-                    new_scalar.value = self.value
+                    # The Scalar, not its Python value, so GraphBLAS casts it: a Python
+                    # number would have to fit ``dtype`` (``_check_stored_number``)
+                    new_scalar.value = self
         return new_scalar
 
     def wait(self, how="materialize"):

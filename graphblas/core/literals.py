@@ -220,14 +220,58 @@ def _gives_another_type(op, dtype):
 def _literal_store_dtype(dtype, value):
     """Return the dtype to make literal ``value`` a Scalar of, to store it as ``dtype``.
 
-    For a UDT, that is ``dtype``. A Python int on its own is INT64, so one out
-    of INT64's range (the top half of UINT64) is made ``dtype``:
-    ``uint64_vec[0] = 2**64 - 1`` works, and a type that cannot hold it raises.
-    ``None`` lets ``Scalar.from_value`` choose.
+    For a UDT, that is ``dtype``. A Python number must convert into a built-in
+    ``dtype`` as numpy converts it (:func:`_check_stored_number`). A Python int
+    on its own is INT64, so one out of INT64's range (the top half of UINT64)
+    is made ``dtype``: ``uint64_vec[0] = 2**64 - 1`` works. ``None`` lets
+    ``Scalar.from_value`` choose.
     """
-    if dtype._is_udt or type(value) is int and not -(2**63) <= value < 2**63:
+    if dtype._is_udt:
+        return dtype
+    if type(value) is list or type(value) is tuple:
+        _check_stored_numbers(dtype, value)  # values for several elements, as in v[I] = [...]
+    else:
+        _check_stored_number(dtype, value)
+    if type(value) is int and not -(2**63) <= value < 2**63:
         return dtype
     return None
+
+
+# The kinds of numpy dtype that may not hold a Python number of each type
+_KINDS_TO_CHECK = {int: "iu", float: "iu", complex: "iuf"}
+
+
+def _check_stored_number(dtype, value):
+    """Raise as numpy does if Python number ``value`` does not convert into built-in ``dtype``.
+
+    A Python number stored into an object, as in ``v[i] = x`` or ``s.value = x``, converts as
+    numpy 2 and the constructors (``from_coo``) convert it. For an integer type, an int out of
+    range raises ``OverflowError``, and a float truncates and must then be in range. A complex
+    number raises ``TypeError`` for an integer or float type. GraphBLAS's cast would wrap,
+    saturate or drop the imaginary part.
+
+    A numpy scalar and a Scalar have types of their own, which GraphBLAS casts, as ``dup`` does.
+    A C scalar (``is_cscalar=True``) takes its value through cffi, which raises for these too,
+    and also for any float stored into an integer type.
+    """
+    if type(value) is int and 0 <= value < 128:
+        return  # fits every type
+    np_type = dtype.np_type
+    if np_type.kind in _KINDS_TO_CHECK.get(type(value), ()):
+        np_type.type(value)
+
+
+def _check_stored_numbers(dtype, values):
+    """Run :func:`_check_stored_number` on each item of list or tuple ``values``, nested or not."""
+    if set(map(type, values)) <= {bool, int, float}:
+        if dtype.np_type.kind in "iu":
+            np.array(values, dtype.np_type)  # the same check, much faster for a long list
+        return
+    for value in values:
+        if type(value) is list or type(value) is tuple:
+            _check_stored_numbers(dtype, value)
+        else:
+            _check_stored_number(dtype, value)
 
 
 def _literal_type(dtype, value, *, exact=False):
