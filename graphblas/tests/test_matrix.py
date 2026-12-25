@@ -4622,6 +4622,32 @@ def test_to_dense_from_dense():
         Matrix.from_dense(1)
 
 
+def test_from_dense_nan_missing_value():
+    """A NaN ``missing_value`` leaves the NaNs missing, although NaN is not equal to itself."""
+    x = np.array([[1.0, np.nan, 0.0], [np.nan, 4.0, np.nan]])
+    expected = Matrix.from_coo([0, 0, 1], [0, 2, 1], [1.0, 0.0, 4.0], nrows=2, ncols=3)
+    nans = [np.nan, np.float32("nan"), complex("nan"), np.array(np.nan), Scalar.from_value(np.nan)]
+    for nan in nans:
+        assert Matrix.from_dense(x, missing_value=nan).isequal(expected, check_dtype=True)
+    # The NaNs are found before the cast to dtype
+    for dtype in [np.float32, int, bool]:
+        A = Matrix.from_dense(x, missing_value=np.nan, dtype=dtype)
+        assert A.isequal(expected.dup(dtype), check_dtype=True)
+    # Values without a NaN are all kept, with their dtype
+    for values in [[[1, 2]], [[True, False]], [[1.5, 2.5]]]:
+        A = Matrix.from_dense(values, missing_value=np.nan)
+        assert A.isequal(Matrix.from_dense(values), check_dtype=True)
+    # Strings and objects are cast to dtype first
+    for values in [[["1", "nan"]], np.array([[1, np.nan]], object)]:
+        A = Matrix.from_dense(values, missing_value=np.nan, dtype=float)
+        assert A.isequal(Matrix.from_coo([0], [0], [1.0], ncols=2), check_dtype=True)
+    with pytest.raises(TypeError, match="each value is an array"):
+        Matrix.from_dense([[[1, np.nan]]], missing_value=np.nan, dtype="FP64[2]")
+    with pytest.raises(ValueError, match="A 2d array or scalar is required"):
+        Matrix.from_dense([1.0, np.nan], missing_value=np.nan)
+    assert np.isnan(x).sum() == 3  # the input is not modified
+
+
 @pytest.mark.skipif("not suitesparse")
 def test_ss_sort(A):
     A[3, 0] = 9

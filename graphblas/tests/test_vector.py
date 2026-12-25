@@ -3305,6 +3305,19 @@ def test_to_dense_from_dense():
         Vector.from_dense(1)
 
 
+def test_from_dense_nan_missing_value():
+    """A NaN ``missing_value`` leaves the NaNs missing, although NaN is not equal to itself."""
+    x = np.array([1.0, np.nan, 0.0, np.nan, 4.0, np.nan])
+    expected = Vector.from_coo([0, 2, 4], [1.0, 0.0, 4.0], size=6)
+    assert Vector.from_dense(x, missing_value=np.nan).isequal(expected, check_dtype=True)
+    v = Vector.from_dense(x, missing_value=np.nan, dtype=int)  # found before the cast
+    assert v.isequal(expected.dup(int), check_dtype=True)
+    v = Vector.from_dense([1, 2], missing_value=np.nan)
+    assert v.isequal(Vector.from_dense([1, 2]), check_dtype=True)
+    with pytest.raises(TypeError, match="may not be NaN for values of dtype <U1"):
+        Vector.from_dense(np.array(["a", "b"]), missing_value=np.nan)
+
+
 @pytest.mark.skipif("not suitesparse")
 def test_ss_sort(v):
     # For equal values, indices are guaranteed to be sorted
