@@ -2419,6 +2419,23 @@ def test_udt_abs_of_complex_leaves_is_real():
 
 
 @pytest.mark.skipif("not supports_udfs")
+def test_udt_abs_of_packed_complex_record():
+    """The result can have no C type although the operand has one.
+
+    ``{complex64, float64}`` has C's layout. ``{float32, float64}`` does not, since
+    numpy does not pad it, so ``abs`` runs without the JIT.
+    """
+    rec = np.dtype([("abs_z", np.complex64), ("abs_d", np.float64)])
+    v = Vector(rec, size=2)
+    v[0] = (3 + 4j, -1.5)
+    v[1] = (-2j, 2.5)
+    result = v.apply(unary.abs).new()
+    assert result.dtype.np_type == [("abs_z", np.float32), ("abs_d", np.float64)]
+    assert result.to_coo()[1].tolist() == [(5.0, 1.5), (2.0, 2.5)]
+    assert unary.abs[rec].jit_c_source is None
+
+
+@pytest.mark.skipif("not supports_udfs")
 @pytest.mark.slow
 def test_udt_jit_typedef():
     """Registering a UDT sets GxB_JIT_C_NAME and GxB_JIT_C_DEFINITION."""
