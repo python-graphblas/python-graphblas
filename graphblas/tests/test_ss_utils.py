@@ -371,6 +371,52 @@ def test_about_attribute_assignment_raises():
     assert dict(about) == {k: about[k] for k in about}
 
 
+def test_nthreads_default():
+    """Setting nthreads to None, 0 or negative gives the default, not one thread."""
+    from graphblas.core.ss.context import default_nthreads
+    from graphblas.core.ss.descriptor import get_descriptor
+
+    config = gb.ss.config
+    prev = config["nthreads"]
+    other = default_nthreads + 2
+    try:
+        for val in [None, 0, -1]:
+            config["nthreads"] = other
+            config["nthreads"] = val
+            assert config["nthreads"] == default_nthreads
+        config["nthreads"] = other
+        context = gb.ss.Context(engage=False)
+        for val in [None, 0, -1]:
+            context["nthreads"] = other
+            context["nthreads"] = val
+            assert context["nthreads"] == default_nthreads
+        for val in [0, -1]:
+            assert gb.ss.Context(nthreads=val, engage=False)["nthreads"] == default_nthreads
+            assert get_descriptor(nthreads=val)._context["nthreads"] == default_nthreads
+        # None sets nothing here, so these use the current setting
+        assert gb.ss.Context(nthreads=None, engage=False)["nthreads"] == other
+        assert get_descriptor(nthreads=None) is None
+    finally:
+        config["nthreads"] = prev
+
+
+_NTHREADS_DEFAULT_PROBE = """
+import graphblas as gb
+
+print(f"package: {gb.__file__}")
+gb.ss.config["nthreads"] = 7
+gb.ss.config["nthreads"] = None
+assert gb.ss.config["nthreads"] == 3, gb.ss.config["nthreads"]
+print("done")
+"""
+
+
+@pytest.mark.slow
+@pytest.mark.skipif("not gb.ss.about['openmp']")
+def test_nthreads_default_from_openmp():
+    _run_probe(_NTHREADS_DEFAULT_PROBE, OMP_NUM_THREADS="3")
+
+
 def test_context_attribute_assignment_raises():
     context = gb.ss.Context(engage=False)
     with pytest.raises(AttributeError, match="item assignment"):
