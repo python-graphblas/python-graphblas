@@ -118,6 +118,23 @@ def test_bool_config_from_environment():
     assert lines.get("parsed") == "False False", report
 
 
+@pytest.mark.parametrize(
+    ("version", "bundled", "last"),
+    [((10, 5, 2), True, "omp"), ((10, 5, 2), False, "workqueue"), ((10, 5, 3), True, "workqueue")],
+)
+def test_put_numba_omp_last(monkeypatch, tmp_path, version, bundled, last):
+    # Only a macOS wheel (delocate's .dylibs) from before 10.5.3 bundles a libomp that numba's
+    # "omp" layer cannot share
+    config = pytest.importorskip("numba").config
+    monkeypatch.setattr(config, "THREADING_LAYER_PRIORITY", ["tbb", "omp", "workqueue"])
+    if bundled:
+        (tmp_path / ".dylibs").mkdir()
+        (tmp_path / ".dylibs" / "libomp.dylib").touch()
+    gb._put_numba_omp_last(tmp_path, version)
+    assert config.THREADING_LAYER_PRIORITY[-1] == last
+    assert sorted(config.THREADING_LAYER_PRIORITY) == ["omp", "tbb", "workqueue"]
+
+
 def test_bad_libget():
     with pytest.raises(AttributeError, match="GrB_bad_name"):
         gb.core.base.libget("GrB_bad_name")
