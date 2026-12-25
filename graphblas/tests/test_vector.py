@@ -3207,6 +3207,15 @@ def test_ss_serialize(v):
 
 
 @pytest.mark.skipif("not suitesparse")
+def test_ss_serialize_every_builtin_dtype():
+    for name, dtype in vars(dtypes).items():
+        if type(dtype) is dtypes.DataType and not dtype._is_udt and name != "_INDEX":
+            A = Vector(dtype, 3)
+            B = Vector.ss.deserialize(A.ss.serialize())
+            assert B.isequal(A, check_dtype=True)
+
+
+@pytest.mark.skipif("not suitesparse")
 def test_ss_config(v):
     d = {}
     for key in v.ss.config:
