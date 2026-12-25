@@ -222,6 +222,10 @@ The result type depends on what the function returns:
   have the element's shape or a shape that broadcasts to it: a ``(1,)`` array fills every
   value of a ``(6,)`` element.
 
+The function of a SelectOp returns whether to keep the element, so it may return anything
+that ``bool`` accepts. An array must have exactly one element: ``x > 0`` on an ``INT8[3]``
+UDT raises, and ``(x > 0).any()`` or ``(x > 0).all()`` works. ``None`` counts as False.
+
 An array field of a record takes an array the same way. It also takes a tuple or list,
 but only when the field is one-dimensional and the tuple has exactly its length; a tuple
 does not broadcast.

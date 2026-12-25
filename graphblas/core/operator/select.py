@@ -7,7 +7,12 @@ from .base import OpBase, ParameterizedUdf, TypedOpBase, _call_op
 from .indexunary import IndexUnaryOp, TypedBuiltinIndexUnaryOp
 
 if _has_numba:
-    from .udf import _compile_udf_for_udt, _finalize_udt_op, _get_udt_wrapper
+    from .udf import (
+        _compile_udf_for_udt,
+        _finalize_udt_op,
+        _get_udt_wrapper,
+        _select_func_for_bool,
+    )
 
 
 _VALUE_OPS = {"valueeq", "valuene", "valuelt", "valuele", "valuegt", "valuege"}
@@ -277,6 +282,8 @@ class SelectOp(OpBase):
         _compile_udf_for_udt(
             numba_func, sig, op_kind="select", op_name=self.name, dtypes=(dtype, dtype2)
         )
+        numba_ret_type = numba_func.overloads[sig].signature.return_type
+        numba_func = _select_func_for_bool(numba_func, numba_ret_type, self.name, dtype, dtype2)
         select_wrapper, wrapper_sig = _get_udt_wrapper(
             numba_func, BOOL, dtype, dtype2, include_indexes=True
         )

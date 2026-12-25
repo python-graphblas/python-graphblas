@@ -2215,6 +2215,130 @@ def test_udt_return_type_errors_array_udt():
             lifted[raw]
 
 
+@pytest.mark.skipif("not supports_udfs")
+@pytest.mark.slow
+def test_select_udf_must_give_a_single_value():
+    """A select's function raises if it returns an array, or uses one as a condition.
+
+    Numba raises for ``bool`` of such an array while GraphBLAS runs, where nobody sees it, and
+    the select then kept elements by whatever was in the memory for the result.
+    """
+    a2 = dtypes.register_anonymous(np.dtype((np.int16, (2,))), "_SelectArray2")
+    rec = dtypes.register_anonymous(
+        np.dtype([("a", np.int64), ("p", np.float32, (2,))]), "_SelectRecordWithArray"
+    )
+    v = Vector.from_coo([0, 1, 2], [[0, 0], [5, 0], [3, 3]], dtype=a2, size=4)
+    A = v.diag()
+    r = Vector.from_coo([0, 1], [(0, [0, 0]), (1, [5, 5])], dtype=rec, size=3)
+    three = gb.Scalar.from_value(3)
+
+    def sum_gt(x, i, j, t):
+        return x[0] + x[1] > t
+
+    def both_gt(x, i, j, t):
+        return x[0] > t and x[1] > t
+
+    def first_gt(x, i, j, t):
+        return 1 if x[0] > t else 0
+
+    def make_sum_gt(k):
+        def inner(x, i, j, t):
+            return x[0] + x[1] > t + k
+
+        return inner
+
+    def anon(func, **kwargs):
+        return select.register_anonymous(func, is_udt=True, **kwargs)
+
+    # Comparing with the element [3, 3] as thunk gives two bools
+    returned = r"returned an array of shape \(2,\).*single value.*Scalar\.from_value"
+    condition = "uses an array, not a single value, as a condition.*Scalar.from_value"
+    select.register_new("_sum_gt", sum_gt, is_udt=True)
+    select.register_new("_sum_gt_lazy", sum_gt, is_udt=True, lazy=True)
+    index_op = indexunary.register_anonymous(sum_gt, is_udt=True)
+    try:
+        for sel, expected, match in [
+            (anon(sum_gt), [1, 2], returned),
+            (select._sum_gt, [1, 2], returned),
+            (select._sum_gt_lazy, [1, 2], returned),
+            (anon(make_sum_gt, parameterized=True)(2), [2], returned),
+            (type(select.tril)._from_indexunary(index_op), [1, 2], returned),
+            (anon(both_gt), [], condition),
+            (anon(first_gt), [1], condition),
+        ]:
+            for x in [v, A]:
+                with pytest.raises(UdfParseError, match=match):
+                    x.select(sel, [3, 3]).new()
+            # The failure leaves nothing behind, and the op works with a number as thunk
+            assert a2 not in sel
+            assert not sel._udt_types
+            assert v.select(sel, three).new().to_coo(values=False)[0].tolist() == expected
+            assert A.select(sel, three).new().to_coo(values=False)[0].tolist() == expected
+            with pytest.raises(UdfParseError, match=match):
+                v.select(sel, [3, 3]).new()
+    finally:
+        for name in ["_sum_gt", "_sum_gt_lazy"]:
+            delattr(select, name)
+            delattr(indexunary, name)
+
+    # The message suggests a Scalar only if the thunk is an array
+    for x, func in [
+        (v, lambda x, i, j, t: x > t),
+        (v, lambda x, i, j, t: x),
+        (v, lambda x, i, j, t: x if i > 0 else None),
+        (r, lambda x, i, j, t: x["p"]),
+        (r, lambda x, i, j, t: x["p"] > t),
+        (Vector.from_coo([0, 1], [1, 2]), lambda x, i, j, t: np.array([x, t]) > 1),
+    ]:
+        with pytest.raises(UdfParseError, match=r"returned an array of shape \(2,\)") as exc_info:
+            x.select(anon(func), three).new()
+        assert "Scalar" not in str(exc_info.value)
+
+
+@pytest.mark.skipif("not supports_udfs")
+@pytest.mark.slow
+def test_select_udf_returns_what_bool_accepts():
+    """A select keeps an element if ``bool`` of what its function returns is True."""
+    a1 = dtypes.register_anonymous(np.dtype((np.int16, (1,))), "_SelectArray1")
+    a2 = dtypes.register_anonymous(np.dtype((np.int16, (2,))), "_SelectArray2")
+    v1 = Vector.from_coo([0, 1, 2], [[0], [5], [-3]], dtype=a1, size=4)
+    v2 = Vector.from_coo([0, 1, 2], [[0, 0], [5, 0], [-3, 3]], dtype=a2, size=4)
+    three = gb.Scalar.from_value(3)
+
+    def maybe_none(x, i, j, t):
+        if x[0] > t:
+            return True
+
+    def raises_for_ones(x, i, j, t):
+        if x[0] == 1:
+            raise ValueError("not this one")
+        return x[:1] > t
+
+    def kept(x, func, thunk=three):
+        op = select.register_anonymous(func, is_udt=True)
+        return x.select(op, thunk).new().to_coo(values=False)[0].tolist()
+
+    for x in [v1, v2]:
+        assert kept(x, lambda x, i, j, t: x[0]) == [1, 2]
+        assert kept(x, lambda x, i, j, t: x[0] * 0.5) == [1, 2]
+        assert kept(x, lambda x, i, j, t: x[0] * 1j) == [1, 2]
+        assert kept(x, lambda x, i, j, t: np.bool_(x[0] > t)) == [1]
+        assert kept(x, lambda x, i, j, t: i) == [1, 2]
+        assert kept(x, lambda x, i, j, t: None) == []
+        assert kept(x, lambda x, i, j, t: (x > t).any()) == [1]
+        # An array with one element
+        assert kept(x, lambda x, i, j, t: x[:1] > t) == [1]
+        assert kept(x, lambda x, i, j, t: np.array(x[0] > t)) == [1]
+        # None on one path. This also read memory that was never written.
+        assert kept(x, maybe_none) == [1]
+        assert kept(x, lambda x, i, j, t: x[:1] > t if i > 0 else None) == [1]
+        # The check calls the function on sample values, and ignores what it raises itself
+        assert kept(x, raises_for_ones) == [1]
+    assert kept(v1, lambda x, i, j, t: x) == [1, 2]
+    assert kept(v1, lambda x, i, j, t: x > t, 3) == [1]
+    assert kept(v1, lambda x, i, j, t: x > 0 and x > t, 3) == [1]
+
+
 @pytest.fixture(scope="module")
 def record_udt():
     return dtypes.register_anonymous(
