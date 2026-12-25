@@ -10,6 +10,7 @@ have the semirings of ``_avoid_dot_product``. 9.3.1 has all of these bugs but th
 =====================  =======================================================  ========
 Function               What goes wrong without it                               Fixed in
 =====================  =======================================================  ========
+mask_without_floats    ``w(v.V) << u`` updates w where v is -0.0                not yet
 _accum_in_two_steps    ``w(m.S, accum) << v`` crashes if v has every entry and  10.0.5
                        w and m are sparse
 _apply_mask_to_sparse  ``(A @ B).new(mask=M.S)`` loses entries if few of its    10.3.1
@@ -51,7 +52,9 @@ import math
 from suitesparse_graphblas import lib as ss_lib
 
 from .. import backend
+from ..dtypes import BOOL
 from ..select import valuene
+from ..unary import identity
 from . import ffi
 from .descriptor import lookup as descriptor_lookup
 from .expr import _ALL_INDICES
@@ -74,6 +77,8 @@ def avoid_bugs(output, expr, mask, accum, replace, opts):
     """
     args = expr.args
     method = expr.method_name
+    if mask is not None:
+        mask = mask_without_floats(mask)
     if _is_empty_result(method, args):
         _check_types(output, expr)
         output._update(expr.construct_output(), mask, accum, replace, opts=opts)
@@ -139,6 +144,19 @@ def avoid_bugs(output, expr, mask, accum, replace, opts):
         if opts is None:
             return None, None, None
     return args, mask, opts
+
+
+def mask_without_floats(mask):
+    """Return ``mask``, or a BOOL copy of it if it is a value mask of real or complex floats.
+
+    SuiteSparse:GraphBLAS looks at the bytes of the values, so -0.0 counts as true. But if it needs
+    the mask stored by the other dimension, it makes a copy, where -0.0 is false. One call may do
+    both. -0.0 is easy to get: ``-v`` and ``v.apply(unary.conj)`` have it where v is 0.
+    """
+    dtype = mask.parent.dtype
+    if mask.value and dtype.np_type.kind in "fc" and not dtype._is_udt:
+        return type(mask)(_cast(mask.parent, BOOL))
+    return mask
 
 
 def prepare_to_remove(x, *indices):
@@ -464,11 +482,16 @@ def _cast_inputs(output, op, args, mask):
 
 def _cast(x, dtype):
     """Return a copy of ``x`` with another type, stored by row if ``x`` is, or by column."""
+    from .base import call
+
     parent = _get_matrix(x)
     copy = type(parent)(dtype, *parent.shape)
     if x.ndim == 2:
+        parent.wait()  # its format cannot be read while another thread does this
         _set_option(copy, ss_lib.GxB_FORMAT, _get_option(parent, ss_lib.GxB_FORMAT))
-    copy[...] = parent
+    # Faster for a small object than ``copy[...] = parent``
+    cfunc_name = "GrB_Vector_apply" if x.ndim == 1 else "GrB_Matrix_apply"
+    call(cfunc_name, [copy, None, None, identity[dtype], parent, None])
     return copy if parent is x else copy.T
 
 
