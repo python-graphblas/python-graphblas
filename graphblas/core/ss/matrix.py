@@ -177,6 +177,14 @@ def head(matrix, n=10, dtype=None, *, sort=False):
     return np.array(rows, np.uint64), np.array(cols, np.uint64), np.array(vals, dtype.np_type)
 
 
+def _check_orderable(dtype):
+    """Raise if values of ``dtype`` are arrays: numpy would sort the numbers inside each one."""
+    if dtype.np_type.subdtype is not None:
+        raise TypeError(
+            f'"smallest" and "largest" need values with an order; those of {dtype.name} are arrays'
+        )
+
+
 def _concat_mn(tiles, *, is_matrix=None):
     """Argument checking for ``Matrix.ss.concat`` and returns number of tiles in each dimension."""
     from ..matrix import Matrix, TransposedMatrix
@@ -4184,8 +4192,8 @@ class ss:
             How to compress the values:
             - first : take the values furthest to the left (or top)
             - last : take the values furthest to the right (or bottom)
-            - smallest : take the smallest values (if tied, may take any)
-            - largest : take the largest values (if tied, may take any)
+            - smallest : take the smallest values (if tied, those with the smallest index)
+            - largest : take the largest values (if tied, those with the smallest index)
             - random : take values randomly with equal probability and without replacement
               Chosen values may not be ordered randomly
         k : int, optional
@@ -4199,8 +4207,9 @@ class ss:
         reverse : bool, default False
             Reverse the values in each row (or column) when True
         asindex : bool, default False
-            Return the column (or row) index of the value when True.  If there are ties
-            for "smallest" and "largest", then any valid index may be returned.
+            Return the column (or row) index of the value when True.  For "smallest" and
+            "largest", tied values give their indices in ascending order (or in descending
+            order if ``reverse`` is True).  The indices are UINT64.
 
         **THIS API IS EXPERIMENTAL AND MAY CHANGE**
 
@@ -4222,6 +4231,9 @@ class ss:
             raise ValueError(
                 '`how` argument must be one of: "first", "last", "smallest", "largest", "random"'
             )
+        dtype = self._parent.dtype
+        if how in {"smallest", "largest"}:
+            _check_orderable(dtype)
         info = self.export(fmt, sort=True)
         values = info["values"]
         orig_indptr = info["indptr"]
@@ -4231,9 +4243,7 @@ class ss:
             nval = N
         if info["is_iso"]:
             if how in {"smallest", "largest"} or how == "random" and not asindex:
-                # order of smallest/largest doesn't matter
                 how = "first"
-                reverse = False
             if not asindex:
                 how = "finished"
                 values_need_trimmed = False
@@ -4262,8 +4272,16 @@ class ss:
                 else:
                     reverse = not reverse
         elif how in {"smallest", "largest"}:
-            if asindex:
-                values = argsort_values(orig_indptr, info[indices_name], values)
+            # Sort from smallest to largest. For "largest", this is reversed below, so sort
+            # ties by descending index.
+            if dtype._is_udt:
+                # Numba cannot sort records or text, so sort in numpy by row, then by rank
+                step = -1 if how == "largest" else 1
+                ranks = np.argsort(np.argsort(values[::step], kind="stable"))[::step]
+                positions = np.lexsort([ranks, indptr_to_indices(orig_indptr)])
+                values = (info[indices_name] if asindex else values)[positions]
+            elif asindex:
+                values = argsort_values(orig_indptr, info[indices_name], values, how == "largest")
             else:
                 values = sort_values(orig_indptr, values)
             if how == "largest":
@@ -4276,6 +4294,8 @@ class ss:
         if reverse:
             values = reverse_values(new_indptr, values)
         newinfo = dict(info, indptr=new_indptr)
+        if asindex:
+            newinfo["dtype"] = UINT64  # the info of a UDT has its dtype
         newinfo["values"] = values
         newinfo[indices_name] = new_indices
         newinfo[nkey] = nval
@@ -4500,12 +4520,15 @@ def one_at_a_time(kernel):
 
 @one_at_a_time
 @njit(parallel=True)
-def argsort_values(indptr, indices, values):  # pragma: no cover (numba)
+def argsort_values(indptr, indices, values, reverse_ties):  # pragma: no cover (numba)
     rv = np.empty(indptr[-1], dtype=np.uint64)
     for i in prange(indptr.size - 1):
-        rv[indptr[i] : indptr[i + 1]] = indices[
-            np.int64(indptr[i]) + np.argsort(values[indptr[i] : indptr[i + 1]])
-        ]
+        row = values[indptr[i] : indptr[i + 1]]
+        if reverse_ties:
+            order = row.size - 1 - np.argsort(row[::-1], kind="mergesort")
+        else:
+            order = np.argsort(row, kind="mergesort")
+        rv[indptr[i] : indptr[i + 1]] = indices[np.int64(indptr[i]) + order]
     return rv
 
 

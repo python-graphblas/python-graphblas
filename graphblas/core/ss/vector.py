@@ -1492,6 +1492,8 @@ class ss:
         how = how.lower()
         if k < 0:
             raise ValueError("negative k is not allowed")
+        if how in {"largest", "smallest"}:
+            _check_orderable(self._parent.dtype)
         do_sort = how in {"first", "last"}
         info = self._parent.ss.export("sparse", sort=do_sort)
         if how == "random":
@@ -1532,14 +1534,15 @@ class ss:
             How to compress the values:
             - first : take the values nearest the beginning
             - last : take the values nearest the end
-            - smallest : take the smallest values (if tied, may take any)
-            - largest : take the largest values (if tied, may take any)
+            - smallest : take the smallest values (if tied, those with the smallest index)
+            - largest : take the largest values (if tied, those with the smallest index)
             - random : take values randomly with equal probability and without replacement
         reverse : bool, default False
             Reverse the values when True
         asindex : bool, default False
-            Return the index of the value when True.  If there are ties for
-            "smallest" and "largest", then any valid index may be returned.
+            Return the index of the value when True.  For "smallest" and "largest", tied
+            values give their indices in ascending order (or in descending order if
+            ``reverse`` is True).  The indices are UINT64.
         size : int, optional
             The size of the returned Vector.  If not specified, then the Vector
             will be "compacted" to the smallest size that doesn't lose values.
@@ -1552,19 +1555,18 @@ class ss:
             raise ValueError(
                 '`how` argument must be one of: "first", "last", "smallest", "largest", "random"'
             )
+        if how in {"smallest", "largest"}:
+            _check_orderable(self._parent.dtype)
         if size is None and self._parent._nvals == 0 or size == 0:
             if asindex:
                 return gb.Vector(UINT64, size=0, name=name)
             return gb.Vector(self._parent.dtype, size=0, name=name)
-        do_sort = how in {"first", "last"}
-        info = self._parent.ss.export("sparse", sort=do_sort)
+        info = self._parent.ss.export("sparse", sort=how != "random")
         if size is None:
             size = info["indices"].size
         if info["is_iso"]:
             if how in {"smallest", "largest"} or how == "random" and not asindex:
-                # order of smallest/largest/random doesn't matter
                 how = "first"
-                reverse = False
             if not asindex:
                 how = "finished"
                 reverse = False
@@ -1593,14 +1595,21 @@ class ss:
                 reverse = not reverse
             else:
                 slc = slice(size)
-                stop = size
+                stop = size - 1
             if asindex:
-                if size < values.size:
-                    idx = np.argpartition(values, stop)[slc]
-                    choices = idx[np.argsort(values[idx])]
+                indices = info["indices"]
+                if size < values.size and not self._parent.dtype._is_udt:
+                    # Leave out what cannot be chosen, but keep every tie (and NaN)
+                    cutoff = np.partition(values, stop)[stop]
+                    keep = ~(values < cutoff if how == "largest" else values > cutoff)
+                    indices = indices[keep]
+                    values = values[keep]
+                if how == "largest":
+                    # This is reversed below, so sort ties by descending index
+                    choices = values.size - 1 - np.argsort(values[::-1], kind="stable")
                 else:
-                    choices = np.argsort(values)
-                values = info["indices"][choices]
+                    choices = np.argsort(values, kind="stable")
+                values = indices[choices[slc]]
             else:
                 if size < values.size:
                     values = np.partition(values, stop)[slc]
@@ -1617,10 +1626,12 @@ class ss:
         newinfo = dict(
             info,
             values=values,
-            indices=np.arange(size, dtype=np.uint64),
+            indices=np.arange(min(size, info["indices"].size), dtype=np.uint64),
             sorted_index=True,
             size=size,
         )
+        if asindex:
+            newinfo["dtype"] = UINT64  # the info of a UDT has its dtype
         return self.import_sparse(
             **newinfo,
             take_ownership=True,
@@ -1873,5 +1884,5 @@ def random_choice(n, k):  # pragma: no cover (numba)
 # Imported last, so this module can be the first one imported: core.scalar imports
 # core.vector, which needs `ss` from here, and matrix.py leads to core.scalar too.
 from ..scalar import Scalar, _as_scalar  # noqa: E402 isort:skip
-from .matrix import _concat_mn  # noqa: E402 isort:skip
+from .matrix import _check_orderable, _concat_mn  # noqa: E402 isort:skip
 from .prefix_scan import prefix_scan  # noqa: E402 isort:skip
