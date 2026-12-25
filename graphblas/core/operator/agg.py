@@ -665,11 +665,9 @@ def _ptp_finalize(max, min, opts):
 
 def _clamped(expr, opts):
     # E[x**2] - E[x]**2 can round below 0, and its sqrt would be NaN. Clamp with a masked
-    # assign rather than binary.max, which is fmax and would turn a NaN variance into 0. A
-    # complex variance has no order to clamp by.
+    # assign rather than binary.max, which is fmax and would turn a NaN variance into 0.
     val = expr.new(**opts)
-    if val.dtype.np_type.kind != "c":
-        val(select.valuelt(val, 0).new(**opts).S, **opts) << 0
+    val(select.valuelt(val, 0).new(**opts).S, **opts) << 0
     return unary.identity(val)
 
 

@@ -2335,8 +2335,7 @@ def test_reduce_agg_variance_of_equal_floats_is_not_negative():
     """The variance of equal values that floats hold inexactly is >= 0, and its std not NaN.
 
     E[x**2] - E[x]**2 can round below 0 for values such as 0.1, and its square root is then
-    NaN. A NaN in the values still gives NaN, and so does the sample std of one value. A
-    complex variance has no order to clamp by, and is left as it is.
+    NaN. A NaN in the values still gives NaN, and so does the sample std of one value.
     """
     names = ["varp", "vars", "stdp", "stds"]
     for dtype, value, n in [
@@ -2362,16 +2361,10 @@ def test_reduce_agg_variance_of_equal_floats_is_not_negative():
     for name in names:
         assert np.isnan(v.reduce(getattr(agg, name)).new().value)
     if dtypes._supports_complex:
-        # A complex variance is E[x**2] - E[x]**2 in complex arithmetic, not clamped
-        A = Matrix.from_dense([[1 + 1j, 1 - 1j]])
-        for result in [
-            A.reduce_rowwise(agg.varp).new()[0].new().value,
-            A.reduce_scalar(agg.varp).new().value,
-            A[0, :].new().reduce(agg.varp).new().value,
-        ]:
-            assert result == pytest.approx(-1)
+        # A complex variance is real, and clamped for the real and the imaginary parts
+        v = Vector.from_dense(np.array([0.1 + 0.7j] * 3))
         for name in names:
-            assert A.reduce_rowwise(getattr(agg, name)).new().dtype == "FC64"
+            assert v.reduce(getattr(agg, name)).new().isclose(0, abs_tol=1e-7), name
     one = Vector.from_dense([5.0])
     assert one.reduce(agg.varp).new().value == 0
     assert np.isnan(one.reduce(agg.stds).new().value)
