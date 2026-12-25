@@ -194,6 +194,13 @@ class Scalar(BaseType):
     def __array__(self, dtype=None, *, copy=None):
         if dtype is None:
             dtype = self.dtype.np_type
+        if self._is_empty and np.dtype(dtype) != object:
+            # np.array(None, dtype) would be NaN for a float and False for a bool, the same
+            # as a stored value, so an empty Scalar raises as ``float(s)`` does
+            raise TypeError(
+                "An empty Scalar has no value for a numpy array. Check `s.is_empty` first, "
+                "or use np.asarray(s, dtype=object) to get array(None, dtype=object)."
+            )
         return np.array(self.value, dtype=dtype)
 
     def __sizeof__(self):

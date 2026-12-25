@@ -102,6 +102,10 @@ Here are common attributes that can be accessed on the Scalar object.
     >>> s.ndim
     0
 
+An empty Scalar, such as ``gb.Scalar(float)``, has a ``value`` of ``None`` and is false in a
+boolean context. It has no value for numpy, so ``np.asarray(s)`` and ``float(s)`` raise
+``TypeError``.
+
 Opaque Objects
 --------------
 
