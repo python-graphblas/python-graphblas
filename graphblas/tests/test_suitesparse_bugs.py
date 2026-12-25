@@ -1476,3 +1476,5 @@ def test_workaround_uses_the_options(monkeypatch):
     assert "GrB_mxv" in seen  # it counts the work
     assert "GrB_Matrix_wait" in seen
     assert {name: found for name, found in seen.items() if found != {nthreads}} == {}
+    C(A.V, nthreads=nthreads) << 1
+    assert seen["GrB_Matrix_apply"] == {nthreads}

@@ -281,7 +281,7 @@ def _assign_literal(output, value, mask, accum, replace, opts):
     per iteration.
     """
     if mask is not None:
-        mask = mask_without_floats(_check_mask(mask, output, strict_kind=True))
+        mask = _check_mask(mask, output, strict_kind=True)
     if accum is None and (mask is None or mask.complement and mask.value):
         # When every element is assigned, SuiteSparse:GraphBLAS 10.5.3 subtracts unfinished
         # deletions from the new nvals. A complemented value mask may select every element.
@@ -292,6 +292,8 @@ def _assign_literal(output, value, mask, accum, replace, opts):
         output_replace=replace,
         **opts,
     )
+    if mask is not None:
+        mask = call_in_context(desc, mask_without_floats, mask)
     args = [output, mask, accum, value]
     for size in output.shape:
         args += [_ALL_INDICES, size]
