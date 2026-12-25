@@ -579,7 +579,7 @@ class Monoid(OpBase):
         if _has_numba:
             for name in _BUILTIN_UDT_MONOIDS:
                 mon = getattr(monoid, name, None)
-                if mon is not None:
+                if mon is not None:  # pragma: no branch (safety)
                     mon._udt_types = {}
                     mon._udt_ops = {}
         cls._initialized = True
