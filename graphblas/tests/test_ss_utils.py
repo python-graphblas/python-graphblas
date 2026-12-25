@@ -1,4 +1,5 @@
 import ctypes
+import itertools
 import os
 import subprocess
 import sys
@@ -12,6 +13,7 @@ from numpy.testing import assert_array_equal
 import graphblas as gb
 from graphblas import Matrix, Vector, backend
 from graphblas.core import _supports_udfs as supports_udfs
+from graphblas.core.ss import matrix as ss_matrix
 from graphblas.core.utils import _distinct_buffers, values_to_numpy_buffer
 from graphblas.exceptions import InvalidValue
 
@@ -550,6 +552,41 @@ def test_distinct_buffers():
         assert_array_equal(copy, orig)
 
 
+@pytest.mark.parametrize("indptr", [[0], [0, 0], [0, 3], [0, 0, 3, 3, 5, 5], [0, 4, 4, 9, 9, 9]])
+def test_index_kernels(indptr):
+    """The kernels that work row by row give what a loop over the rows gives."""
+    indptr = np.array(indptr, np.uint64)
+    values = np.arange(indptr[-1]) * 10
+    rows = [values[start:stop].tolist() for start, stop in itertools.pairwise(indptr)]
+    indices = ss_matrix.indptr_to_indices(indptr)
+    assert indices.tolist() == [i for i, row in enumerate(rows) for _ in row]
+    assert_array_equal(ss_matrix._coo_indptr(indices, len(rows), "rows", "nrows"), indptr)
+    assert ss_matrix.reverse_values(indptr, values).tolist() == [x for r in rows for x in r[::-1]]
+    for k in [None, 0, 1, 2, 10]:
+        kept = [row[:k] for row in rows]
+        new_indptr, col_indices, N = ss_matrix.compact_indices(indptr, k)
+        assert new_indptr.dtype == col_indices.dtype == np.uint64
+        assert new_indptr.tolist() == np.cumsum([0, *map(len, kept)]).tolist()
+        assert col_indices.tolist() == [j for row in kept for j in range(len(row))]
+        assert N == max(map(len, kept), default=0)
+        compacted = ss_matrix.compact_values(indptr, new_indptr, values)
+        assert compacted.tolist() == [x for row in kept for x in row]
+
+
+def test_ss_import_coo_2d_indices():
+    rows = np.array([[0, 0], [1, 2]])
+    for cols in [[[0, 1], [1, 2]], [[0, 1], [0, 2]]]:
+        A = Matrix.ss.import_coo(
+            rows, np.array(cols), np.arange(4), nrows=3, ncols=3, sorted_rows=True, sorted_cols=True
+        )
+        assert A.isequal(Matrix.from_coo(rows.ravel(), np.ravel(cols), np.arange(4)))
+
+
+def test_ss_compactify_negative_k():
+    with pytest.raises(ValueError, match="negative k is not allowed"):
+        Matrix(int, 2, 3).ss.compactify("first", -1)
+
+
 def test_ownable_copy_of_nested_subarray_values_is_made_once():
     # Values whose record dtype nests subarrays are viewed with the flattened
     # dtype before the copy (see ``values_to_numpy_buffer``). Regression: the
@@ -655,6 +692,42 @@ def test_import_with_libc_allocator():
     # With ``memory_manager="c"`` GraphBLAS frees with libc's ``free``, so not
     # even the copy that ``take_ownership=False`` makes may come from NumPy
     _run_probe(_LIBC_ALLOCATOR_PROBE, PYTHONMALLOC="debug")
+
+
+# Run in a subprocess: a regression aborts the process, and numba picks its
+# threading layer only once.
+_KERNELS_IN_THREADS_PROBE = """
+from concurrent.futures import ThreadPoolExecutor
+
+import numba
+import numpy as np
+
+import graphblas as gb
+
+print("package: " + gb.__file__)
+A = gb.Matrix.from_dense(np.random.default_rng(0).permutation(90_000).reshape(300, 300))
+A.wait()
+
+
+def run(_):
+    for _ in range(10):
+        A.ss.selectk("first", 3)
+        largest = A.ss.compactify("largest", 3)
+    return largest
+
+
+expected = np.sort(A.to_dense())[:, :-4:-1]
+with ThreadPoolExecutor(4) as pool:
+    for largest in pool.map(run, range(4)):
+        np.testing.assert_array_equal(largest.to_dense(), expected)
+assert numba.threading_layer() == "workqueue"
+print("done")
+"""
+
+
+@pytest.mark.skipif("not supports_udfs")
+def test_parallel_kernels_in_several_threads():
+    _run_probe(_KERNELS_IN_THREADS_PROBE, NUMBA_THREADING_LAYER="workqueue")
 
 
 # Run in a subprocess: a regression frees an array twice, which aborts the
