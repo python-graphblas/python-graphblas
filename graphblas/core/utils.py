@@ -50,8 +50,10 @@ def _module_attr_error(module_name, key, names):
     import sys
 
     msg = f"module {module_name!r} has no attribute {key!r}"
+    if key.startswith("_"):  # such as ``__wrapped__``, which inspect and pytest look for
+        return AttributeError(msg)
     ss = sys.modules.get(f"{module_name}.ss")
-    if ss is not None and not key.startswith("_") and key in vars(ss):
+    if ss is not None and key in vars(ss):
         return AttributeError(f"{msg}. Did you mean 'ss.{key}'?")
     candidates = [name for name in names if not name.startswith("_")]
     matches = difflib.get_close_matches(key, candidates, n=3)

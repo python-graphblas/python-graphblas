@@ -1385,6 +1385,27 @@ def test_apply_indexunary(A):
     assert pickle.loads(pickle.dumps(indexunary.tril[int])) is indexunary.tril[int]
 
 
+def test_indexunary_helpers(A):
+    # These give an apply, where the select helpers of the same names give a select
+    for expr, expected in [
+        (indexunary.value(A > 3), A.apply(indexunary.valuegt, 3)),
+        (indexunary.value(A == 3), A.apply(indexunary.valueeq, 3)),
+        (indexunary.row(A <= 2), A.apply(indexunary.rowle, 2)),
+        (indexunary.row(A < 2.5), A.apply(indexunary.rowle, 2)),
+        (indexunary.row(A >= 3), A.apply(indexunary.rowgt, 2)),
+        (indexunary.column(A > 2), A.apply(indexunary.colgt, 2)),
+        (indexunary.column(A.T < 3), A.T.apply(indexunary.colle, 2)),
+    ]:
+        assert expr.dtype == dtypes.BOOL
+        assert expr.new().isequal(expected.new(), check_dtype=True)
+    for ns in [indexunary, select]:
+        for expr in [A, abs(A), A | A]:
+            with pytest.raises(TypeError, match="Expected a comparison"):
+                ns.value(expr)
+        with pytest.raises(ValueError, match="Unknown or unregistered .* method: roweq"):
+            ns.row(A == 3)
+
+
 @autocompute
 def test_select_by_a_transposed_comparison():
     """``A.select(A.T == x)`` keeps the entries where ``A.T == x``, as a computed mask does.
