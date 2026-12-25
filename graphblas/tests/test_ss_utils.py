@@ -15,7 +15,7 @@ from graphblas import Matrix, Vector, backend
 from graphblas.core import _supports_udfs as supports_udfs
 from graphblas.core.ss import matrix as ss_matrix
 from graphblas.core.utils import _distinct_buffers, values_to_numpy_buffer
-from graphblas.exceptions import InvalidValue
+from graphblas.exceptions import DomainMismatch, InvalidValue
 
 if backend != "suitesparse":
     pytest.skip("gb.ss and A.ss only available with suitesparse backend", allow_module_level=True)
@@ -1002,3 +1002,95 @@ def test_indexbinaryop_needs_suitesparse_9_4(monkeypatch):
     )
     with pytest.raises(RuntimeError, match=match):
         gb.indexbinary.ss.register_new("plus_theta", cdef, "FP64", "FP64", "FP64", "FP64")
+
+
+@pytest.mark.parametrize("name", [None, "_DeserializeNamed"])
+@pytest.mark.parametrize("cls", [Matrix, Vector])
+def test_deserialize_udt_with_another_c_name(cls, name):
+    """A UDT object deserializes where its dtype has another C name, as in another process."""
+    np_type = np.dtype([("dsa", np.int64), ("dsb", np.float64)])
+    registry = gb.core.dtypes._registry
+    try:
+        if name is None:
+            old = gb.dtypes.register_anonymous(np_type)
+        else:
+            old = gb.dtypes.register_new(name, np_type)
+        x = cls(old, *[3] * cls.ndim)
+        x[(1, 1) if cls is Matrix else 1] = (7, 2.5)
+        x.ss.config.update(bitmap_switch=0.25, sparsity_control="bitmap")
+        if cls is Matrix:
+            x.ss.config.update(hyper_switch=0.5, format="by_col")
+        data = x.ss.serialize()
+        # Forget the dtype, so that it gets a new C name
+        del registry[np_type]
+        for dtype in [None, np_type]:
+            y = cls.ss.deserialize(data, dtype=dtype, name="y")
+            new = gb.dtypes.lookup_dtype(np_type)
+            assert new.jit_c_name != old.jit_c_name
+            assert y.dtype is new
+            assert (y.name, y.shape) == ("y", x.shape)
+            assert dict(y.ss.config) == dict(x.ss.config)
+            assert y.to_coo()[-1].tolist() == [(7, 2.5)]
+            # It is of the new type in GraphBLAS too
+            z = cls(new, *x.shape)
+            z << y
+            assert z.to_coo()[-1].tolist() == [(7, 2.5)]
+    finally:
+        # Forget both types, by every key, so that no later test finds half of one
+        for key in [key for key, val in registry.items() if val.np_type == np_type]:
+            del registry[key]
+        if name is not None:
+            delattr(gb.dtypes, name)
+
+
+@pytest.mark.parametrize("cls", [Matrix, Vector])
+def test_deserialize_udt_whose_name_is_unknown(cls):
+    """``dtype=`` is trusted when the data holds only a name that is not registered here.
+
+    That is all the data holds for a dtype whose description is too long.
+    """
+    np_type = np.dtype([("dse" * 60, np.int64)])
+    registry = gb.core.dtypes._registry
+
+    def forget():
+        for key in [key for key, val in registry.items() if val.np_type == np_type]:
+            del registry[key]
+
+    x = cls(gb.dtypes.register_new("_DeserializeLong", np_type), *[3] * cls.ndim)
+    x[(1, 1) if cls is Matrix else 1] = (7,)
+    data = x.ss.serialize()
+    delattr(gb.dtypes, "_DeserializeLong")
+    forget()
+    try:
+        y = cls.ss.deserialize(data, dtype=np_type)
+        assert y.dtype is gb.dtypes.lookup_dtype(np_type)
+        assert y.dtype is not x.dtype
+        assert y.shape == x.shape
+        assert y.to_coo()[-1].tolist() == [(7,)]
+        # Its size is still checked
+        with pytest.raises(DomainMismatch):
+            cls.ss.deserialize(data, dtype="INT64[2]")
+    finally:
+        forget()
+
+
+@pytest.mark.parametrize("cls", [Matrix, Vector])
+def test_deserialize_udt_as_another_dtype(cls):
+    """``dtype=`` of another layout raises, since SuiteSparse would misread the bytes."""
+    fields = [("dsc", np.int64), ("dsd", np.float64)]
+    dtype = gb.dtypes.register_anonymous(np.dtype(fields))
+    x = cls(dtype, *[3] * cls.ndim)
+    x[(1, 1) if cls is Matrix else 1] = (7, 2.5)
+    data = x.ss.serialize()
+    for same in [dtype, np.dtype(fields, align=True)]:
+        y = cls.ss.deserialize(data, dtype=same)
+        assert y.dtype is dtype
+        assert y.to_coo()[-1].tolist() == [(7, 2.5)]
+    for other in [np.dtype(fields[::-1]), np.dtype("S16"), "FP64[2]", "INT8[2]"]:
+        with pytest.raises(DomainMismatch, match=f"{cls.__name__} deserialize: the data holds"):
+            cls.ss.deserialize(data, dtype=other)
+    # Neither a built-in type nor a UDT is read as the other
+    with pytest.raises(DomainMismatch):
+        cls.ss.deserialize(data, dtype=int)
+    with pytest.raises(DomainMismatch):
+        cls.ss.deserialize(cls(int, *x.shape).ss.serialize(), dtype=dtype)

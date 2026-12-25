@@ -37,7 +37,15 @@ from ..utils import (
     values_to_numpy_buffer,
     wrapdoc,
 )
-from ._utils import _pack_securely, _resolve_serialized_dtype, _unclaim_taken, njit, prange
+from ._utils import (
+    _pack_securely,
+    _resolve_serialized_dtype,
+    _retype,
+    _serialized_udt,
+    _unclaim_taken,
+    njit,
+    prange,
+)
 from .config import BaseConfig
 from .descriptor import get_descriptor
 
@@ -4483,11 +4491,15 @@ class ss:
             dtype = _resolve_serialized_dtype(data_obj, data.nbytes, "Matrix")
         else:
             dtype = lookup_dtype(dtype)
+        type_carg = dtype._carg
+        if dtype._is_udt:
+            gb_type = _serialized_udt(dtype, data_obj, data.nbytes, "Matrix")
+            type_carg = gb_type[0]
         desc = get_descriptor(**opts)
         gb_obj = ffi_new("GrB_Matrix*")
         check_status_carg(
             lib.GxB_Matrix_deserialize(
-                gb_obj, dtype._carg, data_obj, data.nbytes, NULL if desc is None else desc._carg
+                gb_obj, type_carg, data_obj, data.nbytes, NULL if desc is None else desc._carg
             ),
             "Matrix",
             gb_obj[0],
@@ -4495,6 +4507,8 @@ class ss:
         rv = gb.Matrix._from_obj(gb_obj, dtype, -1, -1, name=name)
         rv._nrows = rv.nrows
         rv._ncols = rv.ncols
+        if type_carg != dtype._carg:
+            rv = _retype(rv, name)
         return rv
 
 

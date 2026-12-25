@@ -1,12 +1,11 @@
 import hashlib
-import itertools
 import re
 
 from suitesparse_graphblas.utils import unclaim_buffer
 
-from ...exceptions import _error_code_lookup
+from ...exceptions import DomainMismatch, _error_code_lookup, check_status_carg
 from .. import _has_numba, ffi, lib
-from ..dtypes import _string_to_dtype
+from ..dtypes import _dtype_to_string, _string_to_dtype
 
 
 def _unclaim_taken(*arrays_and_pointers):
@@ -59,15 +58,25 @@ def _resolve_serialized_dtype(data_obj, data_nbytes, obj_kind):
 
     ``obj_kind`` is ``"Matrix"`` or ``"Vector"``, for error messages.
     """
-    cname = ffi.new(f"char[{lib.GxB_MAX_NAME_LEN}]")
-    info = lib.GxB_deserialize_type_name(cname, data_obj, data_nbytes)
-    if info != lib.GrB_SUCCESS:
-        raise _error_code_lookup[info](f"{obj_kind} deserialize failed to get the dtype name")
-    if dtype_name := b"".join(itertools.takewhile(b"\x00".__ne__, cname)).decode():
+    if dtype_name := ffi.string(_serialized_c_name(data_obj, data_nbytes, obj_kind)).decode():
         try:
             return _string_to_dtype(_DTYPE_OF_C_NAME.get(dtype_name, dtype_name))
         except (ValueError, TypeError, SyntaxError):
             pass
+    return _string_to_dtype(_serialized_name(data_obj, data_nbytes, obj_kind))
+
+
+def _serialized_c_name(data_obj, data_nbytes, obj_kind):
+    """Return the C name of a serialized Matrix's or Vector's type, as a ``char[]``."""
+    cname = ffi.new(f"char[{lib.GxB_MAX_NAME_LEN}]")
+    info = lib.GxB_deserialize_type_name(cname, data_obj, data_nbytes)
+    if info != lib.GrB_SUCCESS:
+        raise _error_code_lookup[info](f"{obj_kind} deserialize failed to get the dtype name")
+    return cname
+
+
+def _serialized_name(data_obj, data_nbytes, obj_kind):
+    """Return the ``GrB_NAME`` of a serialized object, where ``serialize`` describes a UDT."""
     dtype_size = ffi.new("size_t*")
     info = lib.GxB_Serialized_get_SIZE(data_obj, dtype_size, lib.GrB_NAME, data_nbytes)
     if info != lib.GrB_SUCCESS:  # pragma: no cover (safety)
@@ -76,7 +85,48 @@ def _resolve_serialized_dtype(data_obj, data_nbytes, obj_kind):
     info = lib.GxB_Serialized_get_String(data_obj, dtype_char, lib.GrB_NAME, data_nbytes)
     if info != lib.GrB_SUCCESS:  # pragma: no cover (safety)
         raise _error_code_lookup[info](f"{obj_kind} deserialize failed to get the name")
-    return _string_to_dtype(ffi.string(dtype_char).decode())
+    return ffi.string(dtype_char).decode()
+
+
+def _serialized_udt(dtype, data_obj, data_nbytes, obj_kind):
+    """Return the ``GrB_Type*`` to deserialize a UDT into: that of ``dtype``, or a temporary one.
+
+    SuiteSparse deserializes a UDT only into a type of the C name in the data. ``dtype`` can
+    have another C name here than it had in the process that serialized the object. Then this
+    returns a new type of that name, which is freed when collected, and the caller must pass
+    the object to :func:`_retype`.
+
+    SuiteSparse checks nothing else but the size, so this raises DomainMismatch if the data
+    names another dtype. The data has only a registered name, or none, for a UDT whose string
+    is too long to store.
+    """
+    name = _serialized_name(data_obj, data_nbytes, obj_kind)
+    if name and name != _dtype_to_string(dtype):
+        # Another string can still name this dtype: an aligned record equals a plain one
+        try:
+            data_dtype = _string_to_dtype(name)
+        except (ValueError, TypeError, SyntaxError):
+            data_dtype = dtype  # A name not registered here, so trust the caller's dtype
+        if data_dtype is not dtype:
+            raise DomainMismatch(
+                f"{obj_kind} deserialize: the data holds {name}, not {dtype} ({dtype.np_type})"
+            )
+    c_name = _serialized_c_name(data_obj, data_nbytes, obj_kind)
+    if ffi.string(c_name).decode() == (dtype.jit_c_name or ""):
+        return dtype.gb_obj
+    gb_type = ffi.new("GrB_Type*")
+    info = lib.GxB_Type_new(gb_type, dtype.np_type.itemsize, c_name, ffi.NULL)
+    check_status_carg(info, "Type", gb_type[0])
+    return ffi.gc(gb_type, lib.GrB_Type_free)
+
+
+def _retype(x, name):
+    """Move the arrays and settings of ``x`` to a new object whose GrB_Type is ``x.dtype``'s."""
+    settings = {key: val for key, val in x.ss.config.items() if key != "sparsity_status"}
+    info = x.ss.export(give_ownership=True, raw=True)
+    rv = type(x).ss.import_any(take_ownership=True, name=name, **info)
+    rv.ss.config.update(settings)
+    return rv
 
 
 def _jit_c_source(name, funcname, jit_c_definition, types=()):
