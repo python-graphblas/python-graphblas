@@ -1481,7 +1481,8 @@ class ss:
                Chosen values may not be ordered randomly
             - "first": choose the first k elements
             - "last": choose the last k elements
-            - "largest": choose the k largest elements.  If tied, any may be chosen.
+            - "largest": choose the k largest elements (a top-k).  If tied, any may be
+              chosen; to break ties by index, see ``Vector.ss.sort``.
             - "smallest": choose the k smallest elements.  If tied, any may be chosen.
         k : int
             The number of elements to choose
@@ -1494,16 +1495,18 @@ class ss:
             raise ValueError("negative k is not allowed")
         do_sort = how in {"first", "last"}
         info = self._parent.ss.export("sparse", sort=do_sort)
+        nvals = self._parent._nvals
+        k = min(k, nvals)
         if how == "random":
-            choices = random_choice(self._parent._nvals, k)
+            choices = random_choice(nvals, k)
         elif how == "first" or info["is_iso"] and how in {"largest", "smallest"}:
             choices = slice(None, k)
         elif how == "last":
-            choices = slice(-k, None)
+            choices = slice(nvals - k, None)
         elif how == "largest":
-            choices = np.argpartition(info["values"], -k)[-k:]  # not sorted
+            choices = np.argpartition(info["values"], nvals - k - 1)[nvals - k :]  # not sorted
         elif how == "smallest":
-            choices = np.argpartition(info["values"], k)[:k]  # not sorted
+            choices = np.argpartition(info["values"], k - 1)[:k]  # not sorted
         else:
             raise ValueError(
                 '`how` argument must be one of: "random", "first", "last", "largest", "smallest"'
@@ -1524,7 +1527,8 @@ class ss:
     def compactify(self, how="first", size=None, *, reverse=False, asindex=False, name=None):
         """Shift all values to the beginning so all values are contiguous.
 
-        This returns a new Vector.
+        This returns a new Vector. With ``how="largest"`` and ``size=k``, it is a top-k: the
+        k largest values, largest first, or with ``asindex=True`` their indices.
 
         Parameters
         ----------
