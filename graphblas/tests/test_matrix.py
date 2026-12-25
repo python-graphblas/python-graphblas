@@ -4624,6 +4624,45 @@ def test_to_dcsr_from_dcsc(A):
         Matrix.from_dcsc([], [], [], [], dtype=int)
 
 
+@pytest.mark.parametrize("n", [0, 3])
+def test_empty_one_vector_dcsr_dcsc(n):
+    """An empty Matrix with one row (or column) can be built from its own exports."""
+    A = Matrix(int, 1, n)
+    shape = {"nrows": 1, "ncols": n}
+    assert Matrix.from_dcsr(*A.to_dcsr(), **shape).isequal(A, check_dtype=True)
+    assert Matrix.from_dicts(A.to_dicts(), int, **shape).isequal(A, check_dtype=True)
+    A = Matrix(int, n, 1)
+    shape = {"nrows": n, "ncols": 1, "order": "columnwise"}
+    assert Matrix.from_dicts(A.to_dicts("columnwise"), int, **shape).isequal(A, check_dtype=True)
+    assert Matrix.from_dcsc(*A.to_dcsc(), nrows=n, ncols=1).isequal(A, check_dtype=True)
+
+
+@pytest.mark.skipif("not suitesparse")
+@pytest.mark.parametrize("secure", [False, True])
+@pytest.mark.parametrize("fmt", ["hypercsr", "hypercsc"])
+def test_ss_empty_one_vector_hyper_import(fmt, secure):
+    from graphblas.core import ffi
+
+    A = Matrix(int, 1, 3) if fmt == "hypercsr" else Matrix(int, 3, 1)
+    imported = Matrix.ss.import_any(**A.ss.export(fmt), secure_import=secure)
+    packed = A.dup()
+    packed.ss.pack_any(**packed.ss.unpack(fmt), secure_import=secure)
+    for B in [imported, packed]:
+        assert B.isequal(A, check_dtype=True)
+        # isequal does not notice an invalid Matrix, such as one without room for its vector
+        assert lib.GxB_Matrix_fprint(B.gb_obj[0], b"B", lib.GxB_SILENT, ffi.NULL) == 0
+    order = "rowwise" if fmt == "hypercsr" else "columnwise"
+    assert A.ss.compactify("first", 2, order=order).nvals == 0
+    # Arrays that are too short for a vector that is not empty still raise
+    info = {"nrows": 1, "ncols": 1, "col_indices" if fmt == "hypercsr" else "row_indices": [0]}
+    hyperlist = "rows" if fmt == "hypercsr" else "cols"
+    import_ = getattr(Matrix.ss, f"import_{fmt}")
+    with pytest.raises(InvalidValue):
+        import_(indptr=[0, 1], values=[5], nvec=1, dtype=int, **{hyperlist: []}, **info)
+    with pytest.raises(InvalidValue):
+        import_(indptr=[0], values=[5], dtype=int, **{hyperlist: [0]}, **info)
+
+
 @autocompute
 def test_as_vector(A):
     with pytest.raises(ValueError, match="Matrix must have a single column"):
