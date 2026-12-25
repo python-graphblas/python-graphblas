@@ -1,4 +1,5 @@
 import collections
+import threading
 
 from ..dtypes import DataType
 from . import base, lib
@@ -31,6 +32,12 @@ def gbstr(arg):
     return name
 
 
+# The Recorders that were started and not stopped yet. The last one is ``base._prev_recorder``,
+# which also records in contexts (threads, or cells of a notebook) that did not start one.
+_running = []
+_lock = threading.Lock()
+
+
 class Recorder:
     """Record GraphBLAS C calls.
 
@@ -47,42 +54,54 @@ class Recorder:
     Currently, only one recorder will record at a time within a context.
     """
 
-    __slots__ = "data", "_token", "max_rows", "_prev_recorder", "__weakref__"
+    __slots__ = "data", "_token", "max_rows", "_is_running", "__weakref__"
 
     def __init__(self, *, start=True, max_rows=20):
         self.data = []
         self._token = None
-        self._prev_recorder = None
+        self._is_running = False
         self.max_rows = max_rows
         if start:
             self.start()
 
     def record(self, cfunc_name, args, *, exc=None):
+        if not self._is_running:
+            # It was stopped in another context, or a moment ago
+            if (rec := _find_running()) is not None:
+                rec.record(cfunc_name, args, exc=exc)
+            return
         if not hasattr(lib, cfunc_name):
             cfunc_name = f"GxB_{cfunc_name[4:]}"
         val = f'{cfunc_name}({", ".join(gbstr(x) for x in args)});'
         if exc is not None:
             val += f" /* ERROR: {type(exc).__name__} */"
         self.data.append(val)
-        base._prev_recorder = self
 
     def record_raw(self, text):
+        if not self._is_running:
+            if (rec := _find_running()) is not None:
+                rec.record_raw(text)
+            return
         self.data.append(text)
-        base._prev_recorder = self
 
     def start(self):
-        if self._token is None:
-            self._prev_recorder = _recorder.get(base._prev_recorder)
-            self._token = _recorder.set(self)
-        base._prev_recorder = self
+        with _lock:
+            if self._is_running:
+                _running.remove(self)
+            else:
+                _drop_stopped()
+                self._token = _recorder.set(self)
+                self._is_running = True
+            _running.append(self)
+            base._prev_recorder = self
 
     def stop(self):
-        if self._token is not None:
-            _recorder.reset(self._token)
-            self._token = None
-        if base._prev_recorder is self or base._prev_recorder is None:
-            base._prev_recorder = _recorder.get(self._prev_recorder)
-        self._prev_recorder = None
+        with _lock:
+            if self._is_running:
+                _running.remove(self)
+                base._prev_recorder = _running[-1] if _running else None
+                self._is_running = False  # last, since ``record`` may then turn to the other one
+            _drop_stopped()
 
     def clear(self):
         self.data.clear()
@@ -99,7 +118,7 @@ class Recorder:
 
     @property
     def is_recording(self):
-        return self._token is not None and _recorder.get(base._prev_recorder) is self
+        return self._is_running and _recorder.get(base._prev_recorder) is self
 
     def _repr_base_(self):
         from .formatting import CSS_STYLE
@@ -176,6 +195,25 @@ class Recorder:
         lines.append("-" * len(lines[0]))
         lines.extend(self._get_repr_lines(indent="  "))
         return "\n".join(lines)
+
+
+def _find_running():
+    """Return the Recorder that records in this context now, or None."""
+    _drop_stopped()
+    rec = _recorder.get(None)
+    return rec if rec is not None and rec._is_running else base._prev_recorder
+
+
+def _drop_stopped():
+    """Remove Recorders from this context that were stopped, also those stopped before an inner one.
+
+    One that was started in another context stays there until its next call, but records no more.
+    """
+    while (rec := _recorder.get(None)) is not None and not rec._is_running:
+        try:
+            _recorder.reset(rec._token)
+        except (ValueError, RuntimeError):  # this context is a copy of the one with the token
+            break
 
 
 skip_record = Recorder(start=False)
