@@ -3,7 +3,7 @@ from operator import getitem
 
 import numpy as np
 
-from ... import agg, backend, binary, indexunary, monoid, semiring, unary
+from ... import agg, backend, binary, indexunary, monoid, select, semiring, unary
 from ...dtypes import BOOL, INT64, lookup_dtype
 from ...exceptions import UdfParseError
 from .. import _supports_udfs
@@ -289,7 +289,11 @@ class TypedAggregator:
             results = []
             mask = updater.kwargs.get("mask")
             for cur_agg in agg._composite:
-                cur_agg = cur_agg[self.type]  # Hopefully works well enough
+                # Count in INT64, as `agg.count` does, and compute the other parts in the
+                # result type: typed by the input type, an INT8 count or sum would wrap at 128.
+                # Complex values keep their type: a real one would drop the imaginary part.
+                dtype = self.type if self.type.np_type.kind == "c" else self.return_type
+                cur_agg = get_typed_op(cur_agg, dtype)
                 arg = expr.construct_output(cur_agg.return_type)
                 results.append(cur_agg._new(arg(mask=mask, **opts), expr, in_composite=True))
             final_expr = agg._finalize(*results, opts)
@@ -313,6 +317,10 @@ class TypedAggregator:
             return agg._custom(self, updater, expr, opts, in_composite=in_composite)
 
         semiring = get_typed_op(agg._semiring, self.type, agg._initdtype)
+        if self.return_type.np_type.kind in "fc" and semiring.return_type.np_type.kind in "biu":
+            # A float result of integer values (hypot): compute in the result type, as numpy
+            # does, since the square of a large integer wraps
+            semiring = get_typed_op(agg._semiring, self.return_type, agg._initdtype)
         if expr.cfunc_name == "GrB_Matrix_reduce_Aggregator":
             # Matrix -> Vector
             A = expr.args[0]
@@ -346,8 +354,9 @@ class TypedAggregator:
                 # SuiteSparse computes `v @ init` below as one dot product, on one thread.  For
                 # an expensive multiplier, such as `pow`, an apply and a reduce on every
                 # thread are faster: 8 ms instead of 83 ms for `sum_of_squares` on 1e7
-                # entries.  For a cheap one, such as `isne`, the one pass of `v @ init` is as
-                # fast.
+                # entries.  For a cheap one, such as `first`, they are faster unless the JIT is
+                # on: `count_nonzero` of 5e6 entries takes 2.5 ms instead of 15 ms with the JIT
+                # at "run", and 3 ms instead of 1 ms with it on.
                 binop = semiring.binaryop
                 x = binop(agg._initval, v) if agg._switch else binop(v, agg._initval)
                 step1 = x.new(**opts).reduce(semiring.monoid).new(**opts)._as_vector()
@@ -431,11 +440,24 @@ agg.count = Aggregator(
     any_dtype=INT64,
     from_nvals=lambda n: n,
 )
+
+
+# The comparison is with a 0 of the values' type, and the count is in INT64
 agg.count_nonzero = Aggregator(
-    "count_nonzero", semiring=semiring.plus_isne, semiring2=semiring.plus_first
+    "count_nonzero",
+    applybegin=lambda x: binary.ne(x, 0),
+    semiring=semiring.plus_first,
+    semiring2=semiring.plus_first,
+    any_dtype=INT64,
+    vector_apply=True,
 )
 agg.count_zero = Aggregator(
-    "count_zero", semiring=semiring.plus_iseq, semiring2=semiring.plus_first
+    "count_zero",
+    applybegin=lambda x: binary.eq(x, 0),
+    semiring=semiring.plus_first,
+    semiring2=semiring.plus_first,
+    any_dtype=INT64,
+    vector_apply=True,
 )
 agg.sum_of_squares = Aggregator(
     "sum_of_squares",
@@ -576,22 +598,33 @@ def _ptp_finalize(max, min, opts):
     return binary.minus(max & min)
 
 
+def _clamped(expr, opts):
+    # E[x**2] - E[x]**2 can round below 0, and its sqrt would be NaN. Clamp with a masked
+    # assign rather than binary.max, which is fmax and would turn a NaN variance into 0. A
+    # complex variance has no order to clamp by.
+    val = expr.new(**opts)
+    if val.dtype.np_type.kind != "c":
+        val(select.valuelt(val, 0).new(**opts).S, **opts) << 0
+    return unary.identity(val)
+
+
 def _varp_finalize(c, x, x2, opts):
     # <x2> / n - (<x> / n)**2
     left = binary.truediv(x2 & c).new(**opts)
     right = binary.truediv(x & c).new(**opts)
     right(**opts) << binary.pow(right, 2)
-    return binary.minus(left & right)
+    return _clamped(binary.minus(left & right), opts)
 
 
 def _vars_finalize(c, x, x2, opts):
-    # <x2> / (n-1) - <x>**2 / (n * (n-1))
-    x(**opts) << binary.pow(x, 2)
+    # <x2> / (n-1) - (<x> / n) * <x> / (n-1)
+    # (<x>**2 can overflow where <x2> does not, above all in FP32)
     right = binary.truediv(x & c).new(**opts)
+    right(**opts) << binary.times(right & x)
     c(**opts) << binary.minus(c, 1)
     right(**opts) << binary.truediv(right & c)
     left = binary.truediv(x2 & c).new(**opts)
-    return binary.minus(left & right)
+    return _clamped(binary.minus(left & right), opts)
 
 
 def _stdp_finalize(c, x, x2, opts):
