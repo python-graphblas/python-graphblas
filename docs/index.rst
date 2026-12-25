@@ -8,7 +8,10 @@ python-graphblas documentation
 `SuiteSparse:GraphBLAS <https://github.com/DrTimothyAldenDavis/GraphBLAS>`_ library
 for performing graph analytics in the language of linear algebra.
 
-Licensed under the `Apache 2.0 license <https://www.apache.org/licenses/LICENSE-2.0>`_.
+python-graphblas is licensed under the
+`Apache 2.0 license <https://www.apache.org/licenses/LICENSE-2.0>`_, and all of its dependencies
+are permissively licensed, including SuiteSparse:GraphBLAS (Apache 2.0, not GPL like some other
+SuiteSparse packages).
 
 .. toctree::
    :maxdepth: 2
