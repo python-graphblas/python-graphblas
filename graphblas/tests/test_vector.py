@@ -249,6 +249,67 @@ def test_ss_export_full_of_a_vector_that_is_not_full(method):
     assert v.isequal(Vector.from_coo([1], [2.0], size=3))
 
 
+@pytest.mark.parametrize(
+    ("dtype", "value"),
+    [
+        *itertools.product(["BOOL", "UINT8", "INT64", "FP32"], [True, 200, 1.5]),
+        ("INT64", -1),
+        ("FP32", -0.0),
+        ("FP32", float("nan")),
+    ],
+)
+@pytest.mark.parametrize("mask_kind", [None, "S", "V", "~S", "~V"])
+@pytest.mark.parametrize("accum", [None, "plus"])
+def test_update_with_a_python_number_equals_setitem(dtype, value, mask_kind, accum):
+    # w(mask) << x makes its own GraphBLAS call, which must be the one w(mask)[...] = x makes
+    v = Vector.from_coo([0, 2, 4], [1, 0, 1], dtype=dtype, size=6)
+    m = Vector.from_coo([1, 2, 3, 5], [True, False, True, True], size=6)
+    C = Matrix.from_coo([0, 1], [1, 2], [1, 0], dtype=dtype, nrows=3, ncols=3)
+    M = Matrix.from_coo([0, 1, 2], [0, 2, 1], [True, False, True], nrows=3, ncols=3)
+    for x, y in [(v, m), (C, M)]:
+        mask = {None: None, "S": y.S, "V": y.V, "~S": ~y.S, "~V": ~y.V}[mask_kind]
+        for replace in [False, True] if mask is not None else [False]:
+            result, expected = x.dup(name="x"), x.dup(name="x")
+            with gb.Recorder() as rec:
+                result(mask=mask, accum=accum, replace=replace) << value
+                expected(mask=mask, accum=accum, replace=replace)[...] = value
+            calls = [c for c in rec if "_wait(" not in c]  # to finish deletions
+            if not Scalar.from_value(5).is_cscalar:
+                # scripts/bizarro_scalars.sh makes [...] pass a GrB_Scalar instead
+                assert len(calls) == 2
+                assert calls[0] == calls[1]
+            assert result.isequal(expected, check_dtype=True) or np.isnan(value)
+
+
+def test_update_with_a_python_number_errors():
+    v = Vector(int, 3)
+    with pytest.raises(TypeError, match="Mask object must be type Vector"):
+        v(Matrix(bool, 3, 3).S) << 1
+    with pytest.raises(TypeError, match="Mask object must be type Matrix"):
+        Matrix(int, 3, 3)(Vector(bool, 3).S) << 1
+    with pytest.raises(DimensionMismatch):
+        v(Vector(bool, 4).S) << 1
+    with pytest.raises(TypeError, match="input_mask"):
+        v(input_mask=v.S) << 1
+    u = Vector(dtypes.UINT64, 2)
+    u << 2**64 - 1  # beyond INT64
+    assert u.get(0) == 2**64 - 1
+
+
+def test_fill_with_a_python_number_after_delete():
+    """An unfinished deletion does not make ``nvals`` too small after every element is set."""
+    v = Vector.from_coo([0, 1, 2], 5, size=99)
+    C = Matrix.from_coo([0, 1, 2], [0, 1, 2], 5, nrows=99, ncols=99)
+    for x, index in [(v, 2), (C, (2, 2))]:
+        all_false = type(x).from_scalar(False, *x.shape)
+        for mask in [None, ~all_false.V]:
+            y = x.dup()
+            del y[index]
+            y(mask=mask) << 1
+            assert y.isequal(type(x).from_scalar(1, *x.shape))
+            assert y.nvals == math.prod(x.shape)
+
+
 def test_from_coo_default_values():
     u = Vector.from_coo([1, 3])
     v = Vector.from_coo([1, 3], [1.0, 1.0])
