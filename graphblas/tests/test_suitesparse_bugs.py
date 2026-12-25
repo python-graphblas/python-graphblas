@@ -35,6 +35,197 @@ from .conftest import op_items
 suitesparse = backend == "suitesparse"
 
 
+@pytest.mark.parametrize("dtype", ["FP32", "FP64", "FC32", "FC64"])
+def test_negative_zero_in_value_mask(dtype):
+    """-0.0 in a value mask is false, as 0.0 is, and NaN is true.
+
+    Without the workaround, -0.0 is true in most of these updates if the mask is a Vector, or a
+    Matrix stored by row or by column as the output is.
+    """
+    if dtype not in vars(dtypes):
+        pytest.skip("no complex dtypes")
+    values = np.array([-0.0, 0.0, 1, np.nan, -2, -0.0, 0.0, 3, -0.0])
+    if dtype[1] == "C":
+        values = np.array(
+            [
+                complex(-0.0, 0.0),
+                complex(0.0, -0.0),
+                complex(-0.0, 1.0),
+                complex(np.nan, -0.0),
+                complex(1.0, -0.0),
+                complex(-0.0, -0.0),
+                0,
+                complex(0.0, np.nan),
+                complex(-0.0, -0.0),
+            ]
+        )
+    n = len(values)
+    v = Vector.from_coo(range(n), values, dtype)
+    is_true = Vector.from_coo(range(n), [False, False, True, True, True, False, False, True, False])
+    rows, cols = np.divmod(np.arange(0, n * n, 2), n)  # every other element
+    A = Matrix.from_coo(rows, cols, values[(rows + cols) % n], dtype, nrows=n, ncols=n)
+    A_is_true = Matrix.from_coo(rows, cols, is_true.to_dense()[(rows + cols) % n], nrows=n, ncols=n)
+    B = Matrix.from_coo(rows, cols, 1 + rows, nrows=n, ncols=n)
+    u = B[0, :].new()
+    other = Vector.from_coo([0, 1, 2], [True, False, True], size=n)
+    C = Matrix.from_coo(rows, (cols + 1) % n, 7, nrows=n, ncols=n)
+
+    both = [  # updates of a Vector or a Matrix
+        lambda y, m, x: y(m) << 1,
+        lambda y, m, x: y(~m, replace=True) << 1,
+        lambda y, m, x: y(m, binary.plus) << 1,
+        lambda y, m, x: y(m) << x,
+        lambda y, m, x: y(~m) << x.apply(unary.ainv),
+        lambda y, m, x: y(m, binary.plus, replace=True) << x.select("==", 1),
+        lambda y, m, x: y(m) << binary.plus(x | x),
+        lambda y, m, x: y(~m, binary.plus) << binary.times(x & x),
+        lambda y, m, x: y(m.new().S) << x,
+        lambda y, m, x: y(m.new(complement=True).S) << x,
+        lambda y, m, x: y(m).__delitem__(...),
+        lambda y, m, x: y << y.dup(mask=m),
+        lambda y, m, x: y << x.select(m),
+        lambda y, m, x: y << x.select(~m),
+    ]
+    vector_updates = [
+        lambda y, m, x: y(m).__setitem__(5, 3),
+        lambda y, m, x: y(m).__setitem__(2, 3),
+        lambda y, m, x: y(m).__setitem__(slice(0, 6), 3),
+        lambda y, m, x: y[:](m) << x,
+        lambda y, m, x: y(m & other.V) << x,
+        lambda y, m, x: y(m | other.V) << x,
+        lambda y, m, x: y(~m & other.V) << x,
+        lambda y, m, x: y(m | ~other.S) << x,
+        lambda y, m, x: y(m) << semiring.plus_times(B @ x),
+        lambda y, m, x: y(~m) << semiring.plus_times(x @ B),
+        lambda y, m, x: y(m) << B.reduce_rowwise(monoid.plus),
+        lambda y, m, x: y(m) << B.reduce_rowwise(agg.mean),
+        lambda y, m, x: y(m) << B[1, :],
+        lambda y, m, x: y(input_mask=m) << x[:],
+        lambda y, m, x: y << x[::-1].new(input_mask=m),
+    ]
+    matrix_updates = [
+        lambda y, m, x: y(m).__setitem__((0, 0), 3),
+        lambda y, m, x: y(m).__setitem__((0, 2), 3),
+        lambda y, m, x: y(m).__setitem__((slice(0, 5), [2, 1, 0]), 3),
+        lambda y, m, x: y(m) << semiring.plus_times(x @ x),
+        lambda y, m, x: y(~m) << semiring.plus_times(x @ x.T),
+        lambda y, m, x: y(m) << x.T,
+        lambda y, m, x: y(m) << x[::-1, :],
+        lambda y, m, x: y(m) << u.outer(u),
+    ]
+    row_updates = [  # the mask is a Vector and the output a Matrix
+        lambda y, m, x: y(m).__setitem__((1, slice(None)), x),
+        lambda y, m, x: y(m).__setitem__((slice(None), 1), x),
+        lambda y, m, x: y[1, :](m) << 3,
+        lambda y, m, x: y[:, 1](~m) << 3,
+        lambda y, m, x: y.setdiag(x, mask=m),
+    ]
+    by_column = [Matrix.from_csc(*x.to_csc(), nrows=n) for x in [C, A, A_is_true]]
+    cases = [
+        (both + vector_updates, C[1, :].new(), v, is_true, u),
+        (both + matrix_updates, C, A, A_is_true, B),
+        (both + matrix_updates, by_column[0], A, A_is_true, B),
+        (both + matrix_updates, C, *by_column[1:], B),
+        (row_updates, C, v, is_true, u),
+        (row_updates, by_column[0], v, is_true, u),
+        # Every value is -0.0, and stored once
+        (both, C, B.apply(binary.second, right=-0.0).new(dtype), binary.ne(B & B).new(), B),
+    ]
+    for updates, output, mask, bool_mask, x in cases:
+        for i, update in enumerate(updates):
+            result, expected = output.dup(), output.dup()
+            update(result, mask.V, x)
+            update(expected, bool_mask.V, x)
+            assert result.isequal(expected), i
+
+
+def test_negative_zero_in_value_mask_that_is_an_operand():
+    """A value mask with -0.0 can also be the output, or an input."""
+    indices = [10, 50, 90]
+    v = Vector.from_coo(indices, [-0.0, 0.0, 2.0], size=100)
+    w = v.dup()
+    w(w.V) << w.apply(unary.ainv)
+    assert_array_equal(w.to_coo()[1], [0, 0, -2])
+    assert_array_equal(np.signbit(w.to_coo()[1]), [True, False, True])
+    w = v.dup()
+    w(w.V, replace=True) << binary.plus(w | w)
+    assert w.isequal(Vector.from_coo([90], 4.0, size=100))
+    w = v.dup()
+    w(~w.V) << 5
+    assert w[90].new() == 2
+    assert w.reduce().new() == 99 * 5 + 2
+    w = Vector(float, 100)
+    w(v.V) << v
+    assert w.isequal(Vector.from_coo([90], 2.0, size=100))
+    w = Vector(float, 100)
+    w[::2] = 1
+    v = Vector.from_coo([10], [-0.0], size=100)
+    w(v.V) << v
+    assert w[10].new() == 1
+
+
+def test_value_mask_with_floats_is_cast():
+    """The copy of a value mask is an ordinary call. Other masks are used as they are."""
+    v = Vector.from_coo([0, 1], [0.0, 1.0], name="v")
+    w = Vector(int, 2, name="w")
+
+    def get_calls(update, mask):
+        with gb.Recorder() as rec:
+            update(mask)
+        return [call for call in rec.data if not call.startswith("GrB_Scalar_")]  # 1 may be one
+
+    for update in [lambda m: w(m) << 1, lambda m: w(m) << v]:
+        new, apply, assign = get_calls(update, v.V)
+        name = new.split("&")[1].split(",")[0]
+        assert apply == f"GrB_Vector_apply({name}, NULL, NULL, GrB_IDENTITY_BOOL, v, NULL);"
+        assert f"(w, {name}, NULL, " in assign
+        for mask in [v.S, ~v.S, v.dup(int).V, v.dup(bool).V]:
+            assert len(get_calls(update, mask)) == 1
+        # GraphBLAS has no value mask of a user-defined type, not even of one that is a float
+        for dtype in [np.float16, np.dtype([("x", np.float64)])]:
+            u = Vector(dtype, 2)
+            assert len(get_calls(update, u.S)) == 1
+            with pytest.raises(DomainMismatch):
+                update(u.V)
+
+
+def test_value_mask_with_floats_that_is_an_operand_is_copied_once():
+    """Other workarounds copy a mask that is also an input or the output. A cast is enough."""
+    v = Vector.from_coo([1], [-0.0], size=3)  # see _ignores_mask_value
+    w = Vector(float, 3)
+    A = Matrix.from_coo([0, 1], [0, 1], [-0.0, 2.0], nrows=3, ncols=3)  # see _copy_output
+    A.wait()
+    B = A.dup()
+    for update in [
+        lambda: w(v.V) << v,
+        lambda: w(v.V) << binary.second(v | v),
+        lambda: w(~v.V) << v,
+        lambda: A(A.V, replace=True) << binary.plus(A & B),
+    ]:
+        with gb.Recorder() as rec:
+            update()
+        assert sum("_new(" in call or "_dup(" in call for call in rec.data) == 1
+    assert w.isequal(Vector.from_coo([1], [-0.0], size=3))
+    assert A.isequal(Matrix.from_coo([1], [1], [4.0], nrows=3, ncols=3))
+
+
+def test_negative_zero_in_value_mask_that_is_a_view():
+    """The mask can be a Vector as a Matrix, or a Matrix as a Vector."""
+    v = Vector.from_coo([0, 1, 2], [-0.0, 0.0, 2.0], size=4)
+    A = Matrix(int, 4, 1)
+    A(v._as_matrix().V) << 1
+    assert A.isequal(Matrix.from_coo([2], [0], [1], nrows=4, ncols=1))
+    A(~v._as_matrix().V) << A.apply(unary.ainv)
+    assert A.isequal(Matrix.from_coo([2], [0], [1], nrows=4, ncols=1))
+    w = Vector(int, 4)
+    w(~A.dup(float).apply(unary.ainv).new()._as_vector().V) << 1
+    assert w.isequal(Vector.from_coo([0, 1, 3], [1, 1, 1], size=4))
+    w(v._as_matrix()._as_vector().V, replace=True) << 2
+    assert w.isequal(Vector.from_coo([2], [2], size=4))
+    with pytest.raises(AttributeError):
+        A.T.V
+
+
 def test_ewise_into_iso_output():
     """An element-wise update into an output whose values are all equal gives every result."""
     x = np.array([1.0, 2, 3, 4])
