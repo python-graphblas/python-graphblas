@@ -41,6 +41,32 @@ def test_bad_init():
         gb.init(**params)
 
 
+def test_automatic_init_after_init():
+    """An automatic init that finds graphblas initialized leaves it as it is.
+
+    A thread that saw graphblas uninitialized calls ``_init`` as ``__getattr__`` does, and
+    another thread's ``gb.init`` may finish first, with other parameters; that is no error.
+    """
+    params = dict(gb._init_params)
+    assert not params["automatic"]  # conftest calls gb.init
+    gb._init("suitesparse", None, automatic=True)
+    assert gb._init_params == params
+
+
+def test_attribute_read_during_init(monkeypatch):
+    """A graphblas attribute read while this thread initializes does not initialize again.
+
+    Such a read calls ``_init`` from inside the initialization, before ``_init_params`` is
+    set; the init lock is reentrant, so the call gets in, and it must return at once.
+    """
+    monkeypatch.setattr(gb, "_init_params", None)
+    monkeypatch.setattr(gb, "_initializing", True)
+    lib = gb.core.lib
+    assert gb.__getattr__("dtypes") is sys.modules["graphblas.dtypes"]
+    assert gb._init_params is None
+    assert gb.core.lib is lib
+
+
 def test_jit_c_control_config():
     """``_jit_c_control_config`` checks and lowercases ``config["jit_c_control"]`` for init."""
     import yaml
@@ -171,6 +197,83 @@ def test_packages():
 
 def test_index_max():
     assert gb.MAX_SIZE == 2**60  # True for all current backends
+
+
+def test_module_pickles_by_name():
+    """The graphblas module pickles by name, as cloudpickle pickles any importable module.
+
+    Its class is a subclass of ModuleType (see graphblas._Module), and cloudpickle and dill
+    choose their module reducer by the exact type.
+    """
+    import pickle
+
+    assert pickle.loads(pickle.dumps(gb)) is gb
+    cloudpickle = pytest.importorskip("cloudpickle")
+    assert cloudpickle.loads(cloudpickle.dumps(gb)) is gb  # pragma: no cover (no cloudpickle in CI)
+
+
+_FIRST_USE_SCRIPT = """
+import threading
+import graphblas as gb
+
+uses = {
+    "binary": lambda: gb.binary.plus["INT64"],
+    "semiring": lambda: gb.semiring.plus_times["INT64"],
+    "monoid": lambda: gb.monoid.plus["INT64"],
+    "unary": lambda: __import__("graphblas").unary.abs["INT64"],
+    "select": lambda: gb.select.tril,
+    "agg": lambda: gb.agg.sum,
+    "op": lambda: gb.op.plus,
+    "indexunary": lambda: gb.indexunary.rowindex,
+    "Matrix": lambda: gb.Matrix(int, 2, 2),
+    "Vector": lambda: gb.Vector(int, 2),
+    "Scalar": lambda: gb.Scalar.from_value(1),
+    "dtypes": lambda: gb.dtypes.INT64,
+    "exceptions": lambda: gb.exceptions.DimensionMismatch,
+}
+names = list(uses) * 3
+barrier = threading.Barrier(len(names))
+errors = []
+
+
+def use(name):
+    barrier.wait()
+    try:
+        uses[name]()
+    except Exception as exc:
+        errors.append(f"{name}: {type(exc).__name__}: {exc}")
+
+
+threads = [threading.Thread(target=use, args=(name,)) for name in names]
+for t in threads:
+    t.start()
+for t in threads:
+    t.join()
+print(errors)
+"""
+
+
+@pytest.mark.slow
+def test_threads_first_use():
+    """Threads that first touch graphblas at once all succeed, in fresh processes.
+
+    This catches GraphBLAS initialized twice, an operator namespace read before the import
+    of graphblas.core.operator has filled it, and _DeadlockError from two threads entering
+    that import cycle through different modules.
+    """
+    path = [str(pathlib.Path(gb.__file__).parents[1]), os.environ.get("PYTHONPATH")]
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join(filter(None, path)))
+    for _ in range(3):
+        result = subprocess.run(
+            [sys.executable, "-c", _FIRST_USE_SCRIPT],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            env=env,
+            check=False,
+        )
+        assert result.returncode == 0, result.stderr[-2000:]
+        assert result.stdout.strip() == "[]", result.stdout[-2000:]
 
 
 def test_config_attribute_assignment_raises():

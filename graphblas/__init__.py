@@ -1,4 +1,5 @@
 import sys as _sys
+import threading as _threading
 from importlib import import_module as _import_module
 
 
@@ -80,6 +81,11 @@ del get_config
 # special-attribute access, so it never triggers initialization.
 backend = None
 _init_params = None
+# Serializes initialization. Held only around C calls, assignments and imports that cannot
+# wait for a graphblas module: a thread inside an import that reads ``core.lib`` waits
+# here, and a thread holding this lock while it waits for that import would never be woken.
+_init_lock = _threading.RLock()
+_initializing = False  # True while the thread that holds _init_lock initializes
 _SPECIAL_ATTRS = {
     "MAX_SIZE",  # The maximum size of Vector and Matrix dimensions (GrB_INDEX_MAX + 1)
     "Matrix",
@@ -102,6 +108,17 @@ _SPECIAL_ATTRS = {
     "unary",
     "viz",
 }
+# The special names whose import does not reach graphblas.core.operator, and those whose
+# import also reaches graphblas.core.matrix (see _load)
+_OFF_CYCLE = {"MAX_SIZE", "core", "dtypes", "exceptions"}
+_COLLECTIONS = {"Matrix", "Recorder", "Scalar", "Vector", "io", "ss", "viz"}
+# The operator namespaces, which graphblas.core.operator fills as it is imported. They are
+# attributes of graphblas only once it has (see _load and core.operator._publish_namespaces).
+_NAMESPACES = {"agg", "binary", "indexbinary", "indexunary", "monoid", "op", "select", "semiring",
+               "unary"}  # fmt: skip
+# True once graphblas.core.operator has filled them, which it already has when graphblas is
+# reloaded
+_namespaces_ready = "graphblas.core.operator" in _sys.modules
 
 
 def __getattr__(name):
@@ -114,12 +131,7 @@ def __getattr__(name):
             raise AttributeError(
                 f'module {__name__!r} only has attribute "ss" when backend is "suitesparse"'
             )
-        if name not in globals():
-            if f"graphblas.{name}" in _sys.modules:
-                globals()[name] = _sys.modules[f"graphblas.{name}"]
-            else:
-                _load(name)
-        return globals()[name]
+        return _load(name)
     if name == "_autoinit":
         if _init_params is None:
             _init("suitesparse", None, automatic=True)
@@ -160,35 +172,25 @@ def init(backend="suitesparse", blocking=False):
 
 
 def _init(backend_arg, blocking, automatic=False):
-    global _init_params, backend
+    if (error := _init_locked(backend_arg, blocking, automatic)) is not None:
+        # Raised here, outside _init_lock: importing graphblas.exceptions reads core.lib
+        from .exceptions import GraphblasException
+
+        raise GraphblasException(error)
+
+
+def _init_locked(backend_arg, blocking, automatic):
+    """Initialize once, however many threads call at once; return an error message or None."""
+    global _init_params, _initializing, backend
 
     passed_params = {"backend": backend_arg, "blocking": blocking, "automatic": automatic}
-    if _init_params is not None:
-        if blocking is None:
-            passed_params["blocking"] = _init_params["blocking"]
-        if _init_params != passed_params:
-            from .exceptions import GraphblasException
-
-            if _init_params.get("automatic"):
-                raise GraphblasException(
-                    "graphblas objects accessed prior to manual initialization"
-                )
-            raise GraphblasException(
-                "graphblas initialized multiple times with different init parameters"
-            )
-        # Already initialized with these parameters; nothing more to do
-        return
-
-    if backend_arg == "suitesparse":
-        # Checked before anything is initialized, so a bad value changes nothing
-        jit_c_control = _jit_c_control_config()
-    backend = backend_arg
-    if backend in {"suitesparse", "suitesparse-vanilla"}:
+    if backend_arg in {"suitesparse", "suitesparse-vanilla"}:
+        # Imported before taking _init_lock (see there). None of these reads core.lib.
         try:
             from suitesparse_graphblas import ffi, initialize, is_initialized, lib
         except ImportError:  # pragma: no cover (import)
             raise ImportError(
-                f"suitesparse_graphblas is required for {backend!r} backend. "
+                f"suitesparse_graphblas is required for {backend_arg!r} backend. "
                 "It may be installed with pip or conda:\n\n"
                 "    $ pip install suitesparse-graphblas\n"
                 "    $ conda install -c conda-forge python-suitesparse-graphblas\n\n"
@@ -199,53 +201,86 @@ def _init(backend_arg, blocking, automatic=False):
                 "    $ pip install python-graphblas[suitesparse]\n"
                 "    $ pip install python-graphblas[default]"
             ) from None
-
-        if is_initialized():
-            mode = ffi.new("int32_t*")
-            if lib.GxB_Global_Option_get_INT32(lib.GxB_MODE, mode) != 0:
-                raise RuntimeError("Could not get GraphBLAS mode")  # pragma: no cover (safety)
-            is_blocking = mode[0] == lib.GrB_BLOCKING
+        # Not ``from . import core``, which asks __getattr__ for "core" and so calls _init
+        core = _import_module(".core", __name__)
+        if backend_arg == "suitesparse":
+            from .core.ss.jit_config import _set_jit_c_control_at_init
+    with _init_lock:
+        if _init_params is not None:
+            if automatic:
+                # Another thread initialized after this one saw _init_params unset
+                return None
             if blocking is None:
-                passed_params["blocking"] = is_blocking
-            elif is_blocking != blocking:
-                raise RuntimeError(
-                    f"GraphBLAS has already been initialized with `blocking={is_blocking}`"
+                passed_params["blocking"] = _init_params["blocking"]
+            if _init_params != passed_params:
+                if _init_params.get("automatic"):
+                    return "graphblas objects accessed prior to manual initialization"
+                return "graphblas initialized multiple times with different init parameters"
+            # Already initialized with these parameters; nothing more to do
+            return None
+
+        if _initializing:
+            # Called again by the initialization below (an RLock lets this thread in), as
+            # it was before _init_params was set last: core.lib is set by then
+            return None
+        _initializing = True
+        try:
+            if backend_arg == "suitesparse":
+                # Checked before anything is initialized, so a bad value changes nothing
+                jit_c_control = _jit_c_control_config()
+            backend = backend_arg
+            if backend in {"suitesparse", "suitesparse-vanilla"}:
+                if is_initialized():
+                    mode = ffi.new("int32_t*")
+                    if lib.GxB_Global_Option_get_INT32(lib.GxB_MODE, mode) != 0:
+                        raise RuntimeError("Could not get GraphBLAS mode")  # pragma: no cover
+                    is_blocking = mode[0] == lib.GrB_BLOCKING
+                    if blocking is None:
+                        passed_params["blocking"] = is_blocking
+                    elif is_blocking != blocking:
+                        raise RuntimeError(
+                            f"GraphBLAS has already been initialized with `blocking={is_blocking}`"
+                        )
+                else:
+                    if blocking is None:
+                        blocking = False
+                        passed_params["blocking"] = blocking
+                    initialize(blocking=blocking, memory_manager="numpy")
+                if backend == "suitesparse-vanilla":
+                    # Exclude functions that start with GxB
+
+                    class Lib:
+                        pass
+
+                    orig_lib = lib
+                    lib = Lib()
+                    for key, val in vars(orig_lib).items():
+                        # TODO: handle GxB objects
+                        if (
+                            callable(val)
+                            and key.startswith("GxB")
+                            or "FC32" in key
+                            or "FC64" in key
+                        ):
+                            continue
+                        setattr(lib, key, getattr(orig_lib, key))
+                    for key in ["GxB_BACKWARDS", "GxB_STRIDE"]:
+                        delattr(lib, key)
+            else:
+                raise ValueError(
+                    "Bad backend name.  Must be "
+                    f'"suitesparse" or "suitesparse-vanilla".  Got: {backend}'
                 )
-        else:
-            if blocking is None:
-                blocking = False
-                passed_params["blocking"] = blocking
-            initialize(blocking=blocking, memory_manager="numpy")
-        if backend == "suitesparse-vanilla":
-            # Exclude functions that start with GxB
-
-            class Lib:
-                pass
-
-            orig_lib = lib
-            lib = Lib()
-            for key, val in vars(orig_lib).items():
-                # TODO: handle GxB objects
-                if callable(val) and key.startswith("GxB") or "FC32" in key or "FC64" in key:
-                    continue
-                setattr(lib, key, getattr(orig_lib, key))
-            for key in ["GxB_BACKWARDS", "GxB_STRIDE"]:
-                delattr(lib, key)
-    else:
-        raise ValueError(
-            f'Bad backend name.  Must be "suitesparse" or "suitesparse-vanilla".  Got: {backend}'
-        )
-    _init_params = passed_params
-
-    from . import core
-
-    core.ffi = ffi
-    core.lib = lib
-    core.NULL = ffi.NULL
-    if backend == "suitesparse":
-        from .core.ss.jit_config import _set_jit_c_control_at_init
-
-        _set_jit_c_control_at_init(jit_c_control)
+            core.ffi = ffi
+            core.lib = lib
+            core.NULL = ffi.NULL
+            if backend == "suitesparse":
+                _set_jit_c_control_at_init(jit_c_control)
+            # Last: another thread that sees _init_params set uses core.lib without the lock
+            _init_params = passed_params
+        finally:
+            _initializing = False
+    return None
 
 
 _TRUE_STRINGS = frozenset({"true", "yes", "on", "1"})
@@ -310,16 +345,56 @@ _STANDARD_OPERATOR_NAMES = set()
 
 
 def _load(name):
+    """Import and return the special attribute ``name``.
+
+    Two groups of modules import each other: the operator namespaces (graphblas.binary,
+    graphblas.unary, ...) with graphblas.core.operator, and graphblas.core.matrix with
+    vector, scalar, infix and recorder. Python raises _DeadlockError when two threads enter
+    such a cycle through different modules at once. So a name whose import reaches a cycle
+    first imports the module that pulls in all of it, graphblas.core.operator (and then
+    graphblas.core.matrix): one thread imports the cycle, and the others wait for it
+    before they hold any module of it. import_module waits for a module another thread is
+    importing, and returns this thread's own unfinished module during the cycle, where a
+    lookup in sys.modules would hand other threads unfinished modules too.
+    """
+    if name in globals():  # another thread finished this load since __getattr__ was called
+        return globals()[name]
+    if name not in _OFF_CYCLE:
+        _import_module(".core.operator", __name__)
+        if name in _COLLECTIONS:
+            _import_module(".core.matrix", __name__)
     if name in {"Matrix", "Vector", "Scalar", "Recorder"}:
         module = _import_module(f".core.{name.lower()}", __name__)
-        globals()[name] = getattr(module, name)
+        rv = globals()[name] = getattr(module, name)
     elif name == "MAX_SIZE":
         from .core import lib
 
-        globals()[name] = lib.GrB_INDEX_MAX + 1
+        rv = globals()[name] = lib.GrB_INDEX_MAX + 1
     else:
-        # Everything else is a module
-        globals()[name] = _import_module(f".{name}", __name__)
+        # A module. The import system sets the attribute when its import finishes, except
+        # for a namespace before it is filled (see _Module).
+        rv = _import_module(f".{name}", __name__)
+    return rv
+
+
+class _Module(type(_threading)):
+    def __setattr__(self, name, value):
+        # The import system makes each operator namespace an attribute as soon as its own
+        # module is imported, while the import of graphblas.core.operator that fills it
+        # is still running; another thread reading it then would see it half filled. So
+        # a namespace becomes an attribute only when core.operator publishes it.
+        d = self.__dict__  # read with get: a reload, such as IPython's, may have cleared it
+        if name in d.get("_NAMESPACES", ()) and not d.get("_namespaces_ready", True):
+            return
+        super().__setattr__(name, value)
+
+    def __reduce__(self):
+        # cloudpickle and dill pickle a module by its name, but choose that by the exact
+        # type, which is no longer ModuleType
+        return _import_module, (self.__name__,)
+
+
+_sys.modules[__name__].__class__ = _Module
 
 
 __all__ = [key for key in __dir__() if not key.startswith("_")]
