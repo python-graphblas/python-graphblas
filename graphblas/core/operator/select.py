@@ -1,8 +1,12 @@
 import inspect
+import math
 
-from ... import select
+import numpy as np
+
+from ... import indexunary, select
 from ...dtypes import BOOL, UINT64
 from .. import _has_numba
+from ..utils import output_type
 from .base import OpBase, ParameterizedUdf, TypedOpBase, _call_op
 from .indexunary import IndexUnaryOp, TypedBuiltinIndexUnaryOp
 
@@ -16,6 +20,52 @@ if _has_numba:
 
 
 _VALUE_OPS = {"valueeq", "valuene", "valuelt", "valuele", "valuegt", "valuege"}
+_POSITIONAL_OPS = {"tril", "triu", "diag", "offdiag", "rowle", "rowgt", "colle", "colgt"}
+# An index and a difference of two indices lie within +-2**60 (SuiteSparse:GraphBLAS's
+# largest dimension), so a bound clamped to +-2**62 keeps the same elements.
+_POSITIONAL_LIMIT = 2**62
+
+
+def _positional_thunk(op, thunk):
+    """Return ``thunk`` for a built-in positional ``op`` as an int that compares exactly.
+
+    GraphBLAS casts the thunk of ``tril``, ``rowle`` and the like to INT64 by C's rules, so
+    ``triu`` with 0.5 would act as with 0, NaN as 0, and a UINT64 of 2**63 or more as a
+    negative number. Its arithmetic on the indices also overflows near INT64's ends.
+
+    The int returned keeps the elements that the exact comparison keeps: ``j - i >= 0.5``
+    (``triu``) is ``j - i >= 1``, ``i <= -0.5`` (``rowle``) is ``i <= -1``, a fraction is on
+    no diagonal, and nothing equals NaN. A lazy Scalar expression is computed first. A thunk
+    that compares exactly already, or that is not a real number, is returned unchanged, and
+    so is the thunk of any other op.
+    """
+    parent = getattr(op, "parent", op)
+    name = getattr(parent, "name", None)
+    limit = _POSITIONAL_LIMIT
+    if name not in _POSITIONAL_OPS or type(thunk) is int and -limit <= thunk <= limit:
+        return thunk  # an int thunk is the common case, and exact
+    if parent is not getattr(select, name) and parent is not getattr(indexunary, name):
+        return thunk  # pragma: no cover (a user's op of the same name)
+    from ..scalar import Scalar
+
+    value = thunk
+    if output_type(thunk) is Scalar:
+        if type(thunk) is not Scalar:
+            thunk = thunk.new(name="s_thunk")
+        value = thunk.value
+    if isinstance(value, np.generic):
+        value = value.item()
+    if type(value) is float:
+        if value != value:  # NaN: only offdiag (``!=``) keeps an element, and it keeps all
+            value = -limit if name in {"tril", "rowle", "colle"} else limit
+        elif name in {"diag", "offdiag"} and not value.is_integer():
+            value = limit  # no diagonal
+        elif math.isfinite(value):
+            # j - i >= t is j - i >= ceil(t); x <= t is x <= floor(t); x > t is x > floor(t)
+            value = math.ceil(value) if name == "triu" else math.floor(value)
+    elif type(value) is not int or -limit <= value <= limit:
+        return thunk
+    return max(-limit, min(limit, value))
 
 
 def _value_select_in_own_type(op, dtype, thunk, given):
