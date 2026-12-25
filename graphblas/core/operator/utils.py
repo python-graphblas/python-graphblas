@@ -65,7 +65,7 @@ except Exception:  # pragma: no cover (debug)
     raise
 
 
-def get_typed_op(op, dtype, dtype2=None, *, is_left_scalar=False, is_right_scalar=False, kind=None):
+def get_typed_op(op, dtype, dtype2=None, *, kind=None):
     if isinstance(op, OpBase):
         # UDTs always get compiled
         if op._is_udt:
@@ -95,19 +95,10 @@ def get_typed_op(op, dtype, dtype2=None, *, is_left_scalar=False, is_right_scala
                 return op[_monoid_pair_type(op.binaryop.name, dtype, dtype2)]
             return op._compile_udt(dtype, dtype2)
         # Generic case: two built-in types, or one UDT twice
-        return op[
-            unify(dtype, dtype2, is_left_scalar=is_left_scalar, is_right_scalar=is_right_scalar)
-        ]
+        return op[unify(dtype, dtype2)]
     if isinstance(op, ParameterizedUdf):
         op = op()  # Use default parameters of parameterized UDFs
-        return get_typed_op(
-            op,
-            dtype,
-            dtype2,
-            is_left_scalar=is_left_scalar,
-            is_right_scalar=is_right_scalar,
-            kind=kind,
-        )
+        return get_typed_op(op, dtype, dtype2, kind=kind)
     if isinstance(op, TypedOpBase):
         return op
 
@@ -157,14 +148,7 @@ def get_typed_op(op, dtype, dtype2=None, *, is_left_scalar=False, is_right_scala
                 '"unary", "binary", "monoid", "semiring", "indexunary", "select", '
                 'or "binary|aggregator".'
             )
-        return get_typed_op(
-            op,
-            dtype,
-            dtype2,
-            is_left_scalar=is_left_scalar,
-            is_right_scalar=is_right_scalar,
-            kind=kind,
-        )
+        return get_typed_op(op, dtype, dtype2, kind=kind)
     if isinstance(op, FunctionType):
         if kind == "unary":
             op = UnaryOp.register_anonymous(op, is_udt=True)
@@ -173,14 +157,7 @@ def get_typed_op(op, dtype, dtype2=None, *, is_left_scalar=False, is_right_scala
             op = BinaryOp.register_anonymous(op, is_udt=True)
             return op._compile_udt(dtype, dtype2)
     if isinstance(op, BuiltinFunctionType) and op in _builtin_to_op:
-        return get_typed_op(
-            _builtin_to_op[op],
-            dtype,
-            dtype2,
-            is_left_scalar=is_left_scalar,
-            is_right_scalar=is_right_scalar,
-            kind=kind,
-        )
+        return get_typed_op(_builtin_to_op[op], dtype, dtype2, kind=kind)
     raise TypeError(f"Unable to get typed operator from object with type {type(op)}")
 
 
@@ -198,14 +175,7 @@ def _get_typed_op_from_exprs(op, left, right, *, kind=None):
         right_dtype = right_op.type2
     else:
         right_dtype = right.dtype
-    return get_typed_op(
-        op,
-        left_dtype,
-        right_dtype,
-        is_left_scalar=left._is_scalar,
-        is_right_scalar=right._is_scalar,
-        kind=kind,
-    )
+    return get_typed_op(op, left_dtype, right_dtype, kind=kind)
 
 
 def get_semiring(monoid, binaryop, name=None):
