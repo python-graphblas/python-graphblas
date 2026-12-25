@@ -1,6 +1,6 @@
 # All items are dynamically added by classes in operator.py
 # This module acts as a container of BinaryOp instances
-from ..core import _supports_udfs
+from ..core import _numba_missing, _supports_udfs
 
 _delayed = {}
 _delayed_commutes_to = {
@@ -48,10 +48,7 @@ def __getattr__(key):
         globals()["ss"] = ss
         return ss
     if not _supports_udfs and key in _udfs:
-        raise AttributeError(
-            f"module {__name__!r} unable to compile UDF for {key!r}; "
-            "install numba for UDF support"
-        )
+        raise AttributeError(_numba_missing(f"{__name__}.{key}"))
     from ..core.utils import _module_attr_error
 
     raise _module_attr_error(__name__, key, __dir__())

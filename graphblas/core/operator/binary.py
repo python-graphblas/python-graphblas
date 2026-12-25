@@ -23,7 +23,7 @@ from ...dtypes import (
     lookup_dtype,
 )
 from ...exceptions import UdfParseError, check_status_carg
-from .. import _has_numba, _supports_udfs, ffi, lib
+from .. import _has_numba, _numba_hint, _supports_udfs, ffi, lib
 from ..dtypes import _sample_values
 from ..expr import InfixExprBase
 
@@ -713,7 +713,8 @@ class BinaryOp(OpBase):
                 self.name, py_op, dtype, dtype2
             )
         elif self._numba_func is None:
-            raise KeyError(f"{self.name} does not work with {dtypes} types")
+            hint = _numba_hint(*dtypes)
+            raise KeyError(f"{self.name} does not work with {dtypes} types{hint}")
         else:
             numba_func = self._numba_func
             sig = (dtype.numba_type, dtype2.numba_type)

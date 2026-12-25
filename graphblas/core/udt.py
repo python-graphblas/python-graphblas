@@ -31,7 +31,7 @@ from operator import mul
 import numpy as np
 
 from ..exceptions import DomainMismatch
-from . import _has_numba, ffi, utils
+from . import _has_numba, _numba_missing, ffi, utils
 from .dtypes import _nats_in_leaf_units, _registry, _view_if_same_layout, lookup_dtype
 from .utils import output_type
 
@@ -441,14 +441,15 @@ def _store_cast_op(result_dtype, output_dtype, *, is_value=False):
     """
     if result_dtype is output_dtype or not (result_dtype._is_udt or output_dtype._is_udt):
         return None
-    reason = "UDTs do not cast"
-    if _has_numba and result_dtype._is_udt and output_dtype._is_udt:
-        if (reason := _udt_cast_error(result_dtype, output_dtype)) is None:
+    if not (result_dtype._is_udt and output_dtype._is_udt):
+        reason = "a UDT casts only to another UDT"
+    elif (reason := _udt_cast_error(result_dtype, output_dtype)) is None:
+        if not _has_numba:
+            reason = _numba_missing("casting between UDTs")
+        else:
             from .operator.unary import _udt_cast_op
 
             return _udt_cast_op(result_dtype, output_dtype)
-    elif _has_numba:
-        reason = "a UDT casts only to another UDT"
     if is_value:
         raise DomainMismatch(
             f"cannot store a value of type {result_dtype} in an object of type "

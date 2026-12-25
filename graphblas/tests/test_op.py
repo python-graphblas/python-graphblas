@@ -202,7 +202,7 @@ def test_unaryop_udf_no_support():
     def plus_one(x):  # pragma: no cover (numba)
         return x + 1
 
-    with pytest.raises(RuntimeError, match="UnaryOp.register_new.* unavailable"):
+    with pytest.raises(RuntimeError, match=r"UnaryOp.register_new\(...\) needs numba"):
         unary.register_new("plus_one", plus_one)
 
 
@@ -5483,9 +5483,23 @@ def test_udt_store_casts_need_numba(monkeypatch):
     v = Vector(i8s, size=1)
     v[0] = [1, 2]
     monkeypatch.setattr(gb.core.udt, "_has_numba", False)
-    for out in [Vector(f64s, size=1), Vector(dtypes.FP64, size=1)]:
-        with pytest.raises(DomainMismatch, match=r"_NoNumbaCastI8 in an object .*: UDTs do not"):
-            out << v
+    for out, reason in [
+        (f64s, "casting between UDTs needs numba"),
+        (dtypes.FP64, "a UDT casts only to another UDT"),
+    ]:
+        with pytest.raises(DomainMismatch, match=f"_NoNumbaCastI8 in an object .*: {reason}"):
+            Vector(out, size=1) << v
+
+
+def test_op_on_a_udt_says_it_may_need_numba(monkeypatch):
+    """Without Numba, an error that an op does not work with a UDT says to install it."""
+    udt = dtypes.register_anonymous(np.dtype([("nh_x", np.int64)]), "_NumbaHint")
+    monkeypatch.setattr(gb.core, "_has_numba", False)
+    for bad_op in [agg.mean, binary.lt, unary.sqrt, monoid.land, semiring.lor_land]:
+        with pytest.raises(KeyError, match="_NumbaHint.* usually needs numba"):
+            bad_op[udt]
+    with pytest.raises(KeyError, match="does not work with BOOL'$"):
+        binary.bor[bool]
 
 
 @pytest.mark.skipif("not supports_udfs")

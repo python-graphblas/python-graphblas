@@ -58,11 +58,11 @@ dependencies = [
   "numpy >=2.0",
   "donfig >=0.8.1",
   "pyyaml >=6.0.1",
-  # These should be optional once PEP 771 is accepted and supported:
+  # This should be optional once PEP 771 is accepted and supported:
   # https://peps.python.org/pep-0771/ (still draft as of 2026-03)
   # Use e.g. "python-graphblas[suitesparse]" or "python-graphblas[default]" instead
   "suitesparse-graphblas >=9.3.1.0",
-  "numba >=0.61; python_version<'3.16'", # make optional where numba is not supported
+  # numba, which UDFs and UDTs need, is optional: the "numba" extra, also in "default"
 ]
 
 [project.urls]
@@ -95,7 +95,13 @@ datashade = [ # datashade requires numba
   "datashader >=0.16.1",
   "hvplot >=0.10",
 ]
-test = ["python-graphblas[suitesparse,pandas,scipy]", "packaging >=21", "pytest >=6.2"]
+test = [
+  "python-graphblas[suitesparse,pandas,scipy]",
+  # Most UDF and UDT tests need numba, which `dependencies` no longer brings
+  "python-graphblas[numba]; python_version<'3.16'",
+  "packaging >=21",
+  "pytest >=6.2",
+]
 default = [
   "python-graphblas[suitesparse,pandas,scipy]",
   "python-graphblas[numba]; python_version<'3.16'", # make optional where numba is not supported

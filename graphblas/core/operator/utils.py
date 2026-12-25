@@ -14,6 +14,7 @@ from ... import (
     unary,
 )
 from ...dtypes import UINT64, lookup_dtype, unify
+from .. import _numba_hint
 from ..expr import InfixExprBase
 from ..udt import _monoid_pair_type
 from .base import (
@@ -84,7 +85,8 @@ def get_typed_op(op, dtype, dtype2=None, *, is_left_scalar=False, is_right_scala
             if op.is_positional:
                 return op[UINT64]
             if op._udt_types is None:
-                raise KeyError(f"{op.name} does not work with ({dtype}, {dtype2})")
+                hint = _numba_hint(dtype, dtype2)
+                raise KeyError(f"{op.name} does not work with ({dtype}, {dtype2}){hint}")
             if isinstance(op, Monoid):
                 # A Monoid has one type, but used element-wise it acts as its
                 # BinaryOp, which accepts the two types: ``v.ewise_mult(w, monoid.plus)``
