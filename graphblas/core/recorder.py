@@ -13,6 +13,8 @@ def gbstr(arg):
     """Convert arg to a string as an argument in a GraphBLAS call."""
     if arg is None:
         return "NULL"
+    if isinstance(arg, (int, float)):
+        return repr(arg)
     if isinstance(arg, TypedOpBase):
         name = arg.gb_name
     elif isinstance(arg, Mask):
