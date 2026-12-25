@@ -4,7 +4,12 @@ import numpy as np
 
 from ..dtypes import _INDEX, lookup_dtype
 from . import ffi, lib
-from .dtypes import _nats_in_leaf_units, _view_if_same_layout
+from .dtypes import (
+    _ml_dtypes_np_type,
+    _ml_dtypes_storage_type,
+    _nats_in_leaf_units,
+    _view_if_same_layout,
+)
 
 try:
     from suitesparse_graphblas.utils import can_unclaim_buffer, empty
@@ -205,6 +210,11 @@ def values_to_numpy_buffer(
             return _ownable_array(array, np_type, copy=copy, order=order), dtype
         # https://numpy.org/doc/stable/release/2.0.0-notes.html#new-copy-keyword-meaning-for-array-and-asarray-constructors
         array = np.array(array, np_type, copy=copy or None, order=order)
+    elif (storage := _ml_dtypes_storage_type(getattr(array, "dtype", None))) is not None:
+        # GraphBLAS has no bfloat16, int4 and such: convert to a built-in type that is exact
+        if subarray_after is not None and array.ndim > subarray_after:
+            storage = lookup_dtype(np.dtype((storage.np_type, array.shape[subarray_after:])))
+        return values_to_numpy_buffer(array, storage, copy=copy, ownable=ownable, order=order)
     else:
         is_input_np = isinstance(array, np.ndarray)
         if ownable and is_input_np and not array.dtype.hasobject:
@@ -215,6 +225,11 @@ def values_to_numpy_buffer(
         else:
             # https://numpy.org/doc/stable/release/2.0.0-notes.html#new-copy-keyword-meaning-for-array-and-asarray-constructors
             array = np.array(array, copy=copy or None, order=order)
+            # A list of bfloat16, say; an array of them was converted above
+            if not is_input_np and _ml_dtypes_storage_type(array.dtype) is not None:
+                return values_to_numpy_buffer(
+                    array, ownable=ownable, order=order, subarray_after=subarray_after
+                )
         if array.dtype.hasobject:
             raise ValueError("object dtype for values is not allowed")
         dtype = lookup_dtype(array.dtype)
@@ -273,7 +288,9 @@ def check_values_size(values, dtype, count, is_iso, *, indptr=None, indices=None
 
 def normalize_values(self, values, dtype, shape=None, is_iso=False):
     """Expand and/or update dtype of values array."""
-    if dtype is not None:
+    if (np_type := _ml_dtypes_np_type(dtype)) is not None:
+        values = values.astype(np_type)  # GraphBLAS has no such type, so numpy converts to it
+    elif dtype is not None:
         dtype = lookup_dtype(dtype)
         if dtype != self.dtype:
             values = values.astype(dtype.np_type)  # copies

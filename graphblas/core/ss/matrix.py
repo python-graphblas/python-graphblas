@@ -6,7 +6,7 @@ from suitesparse_graphblas.utils import claim_buffer, claim_buffer_2d
 import graphblas as gb
 
 from ... import binary, monoid
-from ...dtypes import _INDEX, BOOL, INT64, UINT64, lookup_dtype
+from ...dtypes import _INDEX, BOOL, INT64, UINT64, _ml_dtypes_np_type, lookup_dtype
 from ...exceptions import (
     IndexOutOfBound,
     InvalidValue,
@@ -126,12 +126,10 @@ def head(matrix, n=10, dtype=None, *, sort=False):
         return matrix.to_coo(dtype, sort=sort)
     if sort:
         matrix.wait()
-    if dtype is None:
-        dtype = matrix.dtype
-    else:
-        dtype = lookup_dtype(dtype)
+    if (np_type := _ml_dtypes_np_type(dtype)) is None:
+        np_type = (matrix.dtype if dtype is None else lookup_dtype(dtype)).np_type
     rows, cols, vals = zip(*itertools.islice(matrix.ss.iteritems(), n), strict=True)
-    return np.array(rows, np.uint64), np.array(cols, np.uint64), np.array(vals, dtype.np_type)
+    return np.array(rows, np.uint64), np.array(cols, np.uint64), np.array(vals, np_type)
 
 
 def _concat_mn(tiles, *, is_matrix=None):

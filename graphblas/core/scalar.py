@@ -7,6 +7,7 @@ from ..dtypes import _INDEX, FP64, _index_dtypes, lookup_dtype, unify
 from ..exceptions import EmptyObject, check_status
 from . import _has_numba, _supports_udfs, automethods, ffi, lib, utils
 from .base import BaseExpression, BaseType, _is_recording, call
+from .dtypes import _ml_dtypes_storage_type
 from .expr import AmbiguousAssignOrExtract
 from .literals import (
     _SINGLE_PRECISION,
@@ -576,7 +577,7 @@ class Scalar(BaseType):
         if dtype is None:
             if typ is Scalar:
                 dtype = value.dtype
-            else:
+            elif (dtype := _ml_dtypes_storage_type(getattr(value, "dtype", None))) is None:
                 try:
                     dtype = lookup_dtype(type(value), value)
                 except ValueError:

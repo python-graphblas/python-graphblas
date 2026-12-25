@@ -17,6 +17,7 @@ matplotlib
 # For linting
 pre-commit
 # For testing
+ml_dtypes
 packaging
 pytest-cov
 # For debugging

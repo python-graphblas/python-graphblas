@@ -38,6 +38,11 @@ try:
 except ImportError:  # pragma: no cover (import)
     fmm = None
 
+try:
+    import ml_dtypes
+except ImportError:  # optional
+    ml_dtypes = None
+
 suitesparse = gb.backend == "suitesparse"
 
 
@@ -741,3 +746,20 @@ def test_from_pydata_sparse_gcxs_duplicates(axis, dtype):
     assert A.nvals == 3
     np.testing.assert_array_equal(A.to_dense(fill_value=0), s.todense())
     np.testing.assert_array_equal(s.indices, indices)
+
+
+@pytest.mark.skipif("not sparse or not ml_dtypes")
+def test_from_pydata_sparse_ml_dtypes():
+    """A pydata sparse array of bfloat16 values makes an FP32 object.
+
+    pydata sparse cannot make a GCXS array of bfloat16 (Numba cannot type it), so only
+    COO and DOK arrays are tried.
+    """
+    data = np.array([1.5, -2], ml_dtypes.bfloat16)
+    s = sparse.COO(np.array([[0, 1], [1, 0]]), data, shape=(2, 2))
+    expected = Matrix.from_coo([0, 1], [1, 0], [1.5, -2], dtypes.FP32)
+    assert gb.io.from_pydata_sparse(s).isequal(expected, check_dtype=True)
+    assert gb.io.from_pydata_sparse(s.asformat("dok")).isequal(expected, check_dtype=True)
+    s = sparse.COO(np.array([[0, 2]]), data, shape=(3,))
+    expected = Vector.from_coo([0, 2], [1.5, -2], dtypes.FP32, size=3)
+    assert gb.io.from_pydata_sparse(s).isequal(expected, check_dtype=True)
