@@ -735,6 +735,142 @@ def test_delete_from_object_that_becomes_full(n, dtype):
                 assert_array_equal(y.to_coo()[-1], values[:-1])
 
 
+def test_assign_rows_without_entries():
+    """A row that is assigned without entries has no sum, nor has a column stored by column.
+
+    Without the workaround, this test may crash the process instead of failing.
+    """
+    n = 100
+    empty = Vector(int, n)
+    rows = [Vector.from_dict(row, int, size=n) for row in [{1: 5, 3: 6}, {}, {0: 9, 7: 20}, {}]]
+    ones = Vector.from_scalar(1, n)
+    by_row = Matrix.from_csr([0] * (n + 1), [], [], dtype=int, ncols=n)
+    by_col = Matrix.from_csc([0] * (n + 1), [], [], dtype=int, nrows=n)
+
+    def check(A, sums):
+        """Check A, and A.T stored by column."""
+        assert A.reduce_rowwise(monoid.plus).new().to_dict() == sums
+        assert A.reduce_rowwise(agg.count).new().nvals == len(sums)
+        assert A.mxv(ones, semiring.plus_times).new().to_dict() == sums
+        assert A.mxm(ones._as_matrix(), semiring.plus_times).new().nvals == len(sums)
+        assert set(A.to_coo()[0].tolist()) == set(sums)
+
+    def set_rows(A, rows):
+        for i, row in enumerate(rows):
+            A[i, :] << row
+
+    A = by_row.dup()
+    set_rows(A, rows)
+    check(A, {0: 11, 2: 29})
+    set_rows(A, rows[::-1])  # these rows were set before
+    check(A, {1: 29, 3: 11})
+    A = by_col.dup()
+    for j, col in enumerate(rows):
+        A[:, j] << col
+    check(A.T, {0: 11, 2: 29})
+    A = by_row.dup()
+    set_rows(A, [empty] * 3)
+    check(A, {})
+
+    # Assign or delete a row with an empty Scalar
+    empty_scalar = Scalar(int, is_cscalar=False)  # pragma: is_grbscalar
+    for clear in [
+        lambda A: A[1, :].update(empty_scalar),
+        lambda A: A[[1], :].update(empty_scalar),
+        lambda A: A.__delitem__(([1], slice(None))),
+    ]:
+        A = by_row.dup()
+        A[0, :] << rows[0]
+        clear(A)
+        A[2, :] << rows[2]
+        check(A, {0: 11, 2: 29})
+
+    # More rows at once. The last block has more entries than rows
+    blocks = [
+        ([0, 2, 3], {5: 1, 7: 2, 8: 3}),
+        ([1, 2, 4], {6: 1, 7: 2, 9: 3}),
+        ([0, 0, 0, 1, 3, 4], {5: 6, 6: 4, 8: 5, 9: 6}),
+    ]
+    for block_rows, sums in blocks:
+        k = len(block_rows)
+        B = Matrix.from_coo(block_rows, range(k), range(1, k + 1), nrows=5, ncols=n)
+        B_by_col = Matrix.from_csc(*B.to_csc(), nrows=5)
+        for value in [B, B_by_col, B.T.new().T]:
+            for index in [slice(5, 10), [5, 6, 7, 8, 9]]:
+                A = by_row.dup()
+                A[4, 0] = 7
+                A[index, :] << value
+                check(A, {4: 7, **sums})
+                A = by_col.dup()
+                A[0, 4] = 7
+                A[:, index] << value.T
+                check(A.T, {4: 7, **sums})
+
+    # If a column is repeated, only the last one counts, so the entry in the first one is ignored
+    cols = [0, *range(n)]
+    A = by_row.dup()
+    A[0, :] << rows[0]
+    A[1, cols] << Vector.from_coo([0], [7], size=n + 1)
+    A[2:4, cols] << Matrix.from_coo([0, 1], [0, 9], [7, 8], nrows=2, ncols=n + 1)
+    check(A, {0: 11, 3: 8})
+    A = by_col.dup()
+    A[:, 0] << rows[0]
+    A[cols, 1] << Vector.from_coo([0], [7], size=n + 1)
+    A[cols, 2:4] << Matrix.from_coo([0, 9], [0, 1], [7, 8], nrows=n + 1, ncols=2)
+    check(A.T, {0: 11, 3: 8})
+
+    # A transposed value
+    for k in [1, 3]:
+        A = by_row.dup()
+        A[0, :] << rows[0]
+        A[1 : k + 1, :] << Matrix(int, n, k).T
+        A[k + 1, :] << rows[2]
+        check(A, {0: 11, k + 1: 29})
+        A = by_col.dup()
+        A[:, 0] << rows[0]
+        A[:, 1 : k + 1] << Matrix(int, k, n).T
+        A[:, k + 1] << rows[2]
+        check(A.T, {0: 11, k + 1: 29})
+
+    # GraphBLAS ignores these masks, since they select every element
+    all_false = Matrix.from_scalar(False, n, n)
+    for assign in [
+        lambda A: A[1, :](~all_false[1, :].new().V) << empty,
+        lambda A: A(~all_false.V)[1, :] << empty,
+        lambda A: A(~all_false.V)[[1], :] << empty_scalar,
+        lambda A: A(~all_false.V)[1:2, :] << by_row[1:2, :].new(),
+        lambda A: A(~all_false.V)[1:2, :] << Matrix(int, n, 1).T,
+    ]:
+        A = by_row.dup()
+        A[0, :] << rows[0]
+        assign(A)
+        A[2, :] << rows[2]
+        check(A, {0: 11, 2: 29})
+
+    # Other types
+    dtype = dtypes.register_anonymous(np.dtype([("x", np.int64), ("y", np.int64)]))
+    A = Matrix(dtype, n, n)
+    A[0, 1] = (1, 2)
+    A[1, :] << Vector(dtype, n)
+    A[2, :] << A[0, :].new()
+    assert A.reduce_rowwise(agg.count).new().to_dict() == {0: 1, 2: 1}
+
+
+def test_delete_the_only_element_of_a_row():
+    """A row with a single column has no sum after its element is deleted.
+
+    Without the workaround, this test fails in SuiteSparse:GraphBLAS 9.3.1, even though there is
+    no element to delete.
+    """
+    for A, reduce in [
+        (Matrix.from_csr([0] * 41, [], [], dtype=int, ncols=1), "reduce_rowwise"),
+        (Matrix.from_csc([0] * 41, [], [], dtype=int, nrows=1), "reduce_columnwise"),
+    ]:
+        del A[0, 0]
+        for op in [monoid.plus, agg.count]:
+            assert getattr(A, reduce)(op).new().nvals == 0
+
+
 @pytest.mark.parametrize("dtypes", [("FP64", "INT64"), ("BOOL", "FP64"), ("FP32", "INT8")])
 @pytest.mark.parametrize("name", ["plus_times", "min_plus", "plus_first", "plus_second"])
 def test_accum_product_of_mixed_types(dtypes, name):

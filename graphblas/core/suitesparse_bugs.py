@@ -38,6 +38,8 @@ _replace_ignored_udts  ``A.reduce_rowwise(agg.count)`` crashes if A has every   
 _avoid_hash_method     ``w(m.S) << v @ A`` never returns if m is bitmap and a   not yet
                        row of A has more than 256 entries
 _fills_output          ``del w[0]; w[:] = 1`` leaves out an entry              not yet
+_avoid_empty_rows      ``A[1, :] << v; A.reduce_rowwise()`` is wrong or         not yet
+                       crashes if v is empty, and A is empty after row 0
 prepare_to_remove      ``w[1] = 1; del w[1]`` crashes if w[1] was the only     not yet
                        element missing from w
 =====================  =======================================================  ========
@@ -132,6 +134,8 @@ def avoid_bugs(output, expr, mask, accum, replace, opts):
             prepare_to_remove(output, *(0 if i is _ALL_INDICES else i.array[0] for i in args[1::2]))
         elif _fills_output(output, expr, mask):
             output.wait()
+        elif output.ndim == 2 and _has_no_mask(mask):
+            mask = _avoid_empty_rows(output, expr)
     if (method in _SUMS or method == "outer") and _may_never_return(
         output, method, args, mask, opts
     ):
@@ -179,7 +183,11 @@ def _remove_element(x, handle, indices):
     if memory[0] >= 4 * math.prod(x.shape):
         empty = type(x)(x.dtype, *(1 for _ in indices))
         index_args = [arg for i in indices for arg in (ffi.new("GrB_Index*", i), 1)]
-        assign(handle, ffi.NULL, ffi.NULL, empty.gb_obj[0], *index_args, ffi.NULL)
+        mask = desc = ffi.NULL
+        if x.ndim == 2 and 1 in x.shape:  # the element is a whole row; see _avoid_empty_rows
+            no_mask = type(x)(bool, *x.shape)
+            mask, desc = no_mask.gb_obj[0], ss_lib.GrB_DESC_SC
+        assign(handle, mask, ffi.NULL, empty.gb_obj[0], *index_args, desc)
 
 
 def _removes_one_element(expr):
@@ -521,6 +529,76 @@ def _fills_output(output, expr, mask):
             )
         )
     )
+
+
+def _avoid_empty_rows(output, expr):
+    """Return a mask that selects everything if ``expr`` may append rows without entries.
+
+    A hypersparse Matrix has a list of the rows that have entries (or columns, if it is stored by
+    column). For an assign to the rows right after the last one in the list, SuiteSparse:GraphBLAS
+    appends all of them to the list, also those without entries. A later sum over such a row, as in
+    ``reduce_rowwise`` or ``mxv``, uses entries of the next row, or reads past the end of an array.
+
+    If there is a mask, it uses another method, which is right. That is slower for rows that have
+    entries, so return None for them. The complement of an empty mask selects everything, and needs
+    no memory for the rows, of which a hypersparse Matrix may have very many.
+
+    A value that is wider than the output has repeated indices, as in ``C[0, [0, 0, 1]] << v``. Only
+    the last of them counts, so a row of the output may be empty even if that of the value is not.
+    """
+    value = expr.args[0]
+    ndim = getattr(value, "ndim", 0)  # a C scalar of a UDT has no ndim
+    if ndim == 1:
+        # This is quick, so check it first
+        if value._nvals > 0 and value.shape <= _get_mask_shape(output, expr):
+            return None
+    elif ndim == 0 and not (expr.cfunc_name.endswith("assign_Scalar") and value._is_empty):
+        return None
+    if _get_option(output, ss_lib.GxB_SPARSITY_STATUS) in {ss_lib.GxB_BITMAP, ss_lib.GxB_FULL}:
+        return None  # these formats have no list; the call may still change the others
+    if ndim != 1:
+        is_by_row = _get_option(output, ss_lib.GxB_FORMAT) == ss_lib.GxB_BY_ROW
+        if expr.args[1 if is_by_row else 3] is _ALL_INDICES:
+            return None  # there is nothing to append to
+        if ndim == 2:
+            if expr.at and not value._is_transposed:
+                value = value.T  # for ``C(~M.V)[i, :] << v``, the value is v as a column
+            width, output_width = (x.shape[1 if is_by_row else 0] for x in (value, output))
+            if width < output_width:
+                return None  # only whole rows are appended
+            if width == output_width and not _has_empty_rows(value, is_by_row):
+                return None
+    return ~type(value if ndim == 1 else output)(bool, *_get_mask_shape(output, expr)).S
+
+
+def _has_empty_rows(x, is_by_row):
+    """Whether ``x`` has a row without entries, or a column if not ``is_by_row``."""
+    from .vector import Vector
+
+    size, width = x.shape if is_by_row else x.shape[::-1]
+    nvals = x._nvals
+    if nvals < size:
+        return True
+    if nvals > (size - 1) * width:
+        return False  # there are too many entries for fewer rows
+    # Multiply by a full Vector, which gives an entry for each row that has one. Call GraphBLAS
+    # directly, since this is done for each assign in a loop. If a call fails, we return True.
+    result = Vector(bool, size)
+    ones = Vector(bool, width)
+    handle = ones.gb_obj[0]
+    null = ffi.NULL
+    ss_lib.GrB_Vector_assign_BOOL(handle, null, null, True, ss_lib.GrB_ALL, width, null)
+    desc = ss_lib.GrB_DESC_T0 if is_by_row == x._is_transposed else null
+    ss_lib.GrB_mxv(
+        result.gb_obj[0],
+        null,
+        null,
+        ss_lib.GxB_ANY_PAIR_BOOL,
+        _get_matrix(x).gb_obj[0],
+        handle,
+        desc,
+    )
+    return result._nvals < size
 
 
 def _avoid_dot_product(opts):
