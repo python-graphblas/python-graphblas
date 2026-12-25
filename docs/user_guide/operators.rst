@@ -326,6 +326,10 @@ Calling an aggregator with a collection will perform a reduction to scalar opera
 Specifying ``rowwise=True`` or ``columnwise=True`` allows performing Matrix to
 Vector reduction rather than a full reduction to scalar.
 
+On complex values, ``L2norm``, ``hypot``, ``root_mean_square``, ``varp``, ``vars``, ``stdp`` and
+``stds`` return a real value, as numpy does: ``L2norm`` of ``[3+4j]`` is 5. They use
+``abs(x)**2``. ``sum_of_squares`` adds ``x**2``, so there it is not the square of ``L2norm``.
+
 Operator Type Specialization
 ----------------------------
 
