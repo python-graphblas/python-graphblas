@@ -898,7 +898,8 @@ def test_serialize_one_object_in_threads():
 
 
 @pytest.mark.parametrize("kind", ["Vector", "Matrix"])
-def test_serialize_names_object_once(monkeypatch, kind):
+@pytest.mark.parametrize("long_name", [False, True])
+def test_serialize_names_object_once(monkeypatch, kind, long_name):
     """Another thread may be reading the name while it serializes the same object."""
     from graphblas.core.ss import _utils
 
@@ -917,9 +918,20 @@ def test_serialize_names_object_once(monkeypatch, kind):
             return set_string
 
     monkeypatch.setattr(_utils, "lib", Lib())
-    udt = gb.dtypes.register_anonymous([("x", np.int64), ("y", np.float64)])
+    if long_name:
+        # The name of the record is too long for the blob, which gets the registered name instead
+        record = np.dtype([("x", np.int64), ("y" * 1000, np.float64)])
+        udt = gb.dtypes.register_new(f"LongUDT{kind}", record)
+    else:
+        udt = gb.dtypes.register_anonymous([("x", np.int64), ("y", np.float64)])
     x = gb.Vector(udt, 3) if kind == "Vector" else gb.Matrix(udt, 3, 3)
+    x << (1, 2.0)
     blob = x.ss.serialize()
     assert len(names) == 1
+    if long_name:
+        assert names == [udt.name.encode()]
     assert (x.ss.serialize() == blob).all()
     assert len(names) == 1
+    new = type(x).ss.deserialize(blob)
+    assert new.dtype == udt
+    assert new.to_coo()[-1].tolist() == x.to_coo()[-1].tolist()
