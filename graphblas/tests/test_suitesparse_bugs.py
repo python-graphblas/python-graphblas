@@ -22,6 +22,7 @@ from graphblas import (
     indexbinary,
     indexunary,
     monoid,
+    select,
     semiring,
     unary,
 )
@@ -556,6 +557,92 @@ def test_ewise_mult_with_accum_and_turned_mask():
             D(mask, binary.plus) << A.T.ewise_mult(A.T, binary.times)
             assert D.nvals == 10
             assert D.isequal(expected.T.new())
+
+
+def test_ewise_add_with_operand_as_mask():
+    """The mask and both operands are the same object, so each value was read only once."""
+    dtype_pairs = itertools.product(["INT8", "INT64"], ["INT8", "FP64"])
+    ops = [(dtype, binary.second[op_dtype]) for dtype, op_dtype in dtype_pairs]
+    if supports_udfs:
+        op = binary.register_anonymous(lambda x, y: 10 * x + y, is_udt=True)
+        ops.append(("INT64", op["INT64", "FP64"]))
+    # With few entries, the objects are sparse or hypersparse
+    A = Matrix.from_coo([1, 1, 90], [5, 70, 6], [1, 2, 3], nrows=100, ncols=100)
+    v = Vector.from_coo([10, 50, 90], [1, 2, 3], size=100)
+    for x, (dtype, op) in itertools.product([v, A], ops):
+        x = x.dup(dtype)
+        expected = op(x & x).new()
+        assert op(x | x).new(mask=x.S).isequal(expected, check_dtype=True)
+        assert op(x | x, left_default=0, right_default=0).new(mask=x.S).isequal(expected)
+
+        # The accumulator adds the output and the result of the expression, which is the output
+        expected = expected.dup(dtype)
+        for expr in [
+            lambda y: y.apply(unary.identity),
+            lambda y: y.apply(binary.first, right=1),
+            lambda y: y.select(select.rowgt, -2),
+        ]:
+            for replace in [False, True]:
+                y = x.dup()
+                y(y.S, op, replace=replace) << expr(y)
+                assert y.isequal(expected, check_dtype=True)
+
+
+@pytest.mark.parametrize("dtype", [bool, int, float])
+def test_reduce_after_all_elements_are_deleted(dtype):
+    """The value of the deleted elements was returned instead of the identity of the monoid."""
+    op = monoid.lor if dtype is bool else monoid.plus
+    # Half of the elements are present, so SuiteSparse:GraphBLAS uses bitmap
+    v = Vector(dtype, 1000)
+    v[::2] = 1
+    A = Matrix(dtype, 1000, 1)
+    A[::2, 0] = 1
+    v.wait()
+    A.wait()
+    for i in range(0, 1000, 2):
+        del v[i]
+        del A[i, 0]
+    for expr in [
+        v.reduce(op, allow_empty=False),
+        A.reduce_scalar(op, allow_empty=False),
+        A.T.reduce_scalar(op, allow_empty=False),
+    ]:
+        assert expr.new().value == 0
+        for is_cscalar in [False, True]:
+            s = Scalar.from_value(0, dtype, is_cscalar=is_cscalar)
+            s(op.binaryop) << expr
+            assert s.value == 0
+    assert v.reduce(op).new().is_empty
+    assert A.reduce_scalar(op).new().is_empty
+
+
+@pytest.mark.parametrize("dtype", [bool, int])
+@pytest.mark.parametrize("value", [0, 1])
+@pytest.mark.parametrize("is_built", [True, False])
+def test_copy_one_entry_under_its_own_mask(dtype, value, is_built):
+    """The value of the only entry was not used for the mask."""
+    # Half of the elements of w and C are present, so SuiteSparse:GraphBLAS uses bitmap. They must
+    # be stored as one value, which a scalar assign does on both backends
+    w = Vector(dtype, 1000)
+    w[::2] = value
+    C = Matrix(dtype, 100, 1)
+    C[::2, 0] = value
+    if is_built:
+        v = Vector.from_coo([1], [value], dtype, size=1000)
+        A = Matrix.from_coo([1], [0], [value], dtype, nrows=100, ncols=1)
+    else:  # Before 10.5, only an object that had other entries before was wrong
+        v = Vector.from_coo([1, 3], [value, 1 - value], dtype, size=1000)
+        A = Matrix.from_coo([1, 3], [0, 0], [value, 1 - value], dtype, nrows=100, ncols=1)
+        del v[3]
+        del A[3, 0]
+    for output, x, index in [(w, v, 1), (C, A, (1, 0))]:
+        expected = output.dup()
+        if value:
+            expected[index] = value
+        for expr in [x, x.apply(unary.identity), x.select(select.rowgt, -2)]:
+            result = output.dup()
+            result(x.V) << expr
+            assert result.isequal(expected, check_dtype=True)
 
 
 @pytest.mark.skipif("not suitesparse")

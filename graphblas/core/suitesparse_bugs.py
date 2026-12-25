@@ -29,6 +29,12 @@ _copy_output           ``C(M.S, replace=True) << C.ewise_mult(B)`` corrupts C   
                        if few of its rows have entries
 _turn_mask             ``C(M.S, accum) << A.ewise_mult(B)`` is wrong or        not yet
                        crashes if M is stored by column and C by row
+_reads_mask_once       ``w(v.S) << binary.second(v | v)`` is wrong if few       not yet
+                       elements of v have entries
+_ignores_mask_value    ``w(v.V) << v`` adds an entry to w if v has exactly      not yet
+                       one, which is False or 0
+_without_old_values    ``v.reduce(allow_empty=False)`` is not 0 if equal        not yet
+                       elements of v were set and all were deleted
 _avoid_dot_product     ``semiring.ss.min_firsti`` and others that return an     not yet
                        index are wrong if few rows of an operand have entries
 _cast_inputs           ``w(plus) << A @ v`` is wrong if A and v have            10.0.0
@@ -136,12 +142,23 @@ def avoid_bugs(output, expr, mask, accum, replace, opts):
             output.wait()
         elif output.ndim == 2 and _has_no_mask(mask):
             mask = _avoid_empty_rows(output, expr)
+    elif method in {"reduce", "reduce_scalar"} and expr._is_cscalar:
+        args = _without_old_values(args)
     if (method in _SUMS or method == "outer") and _may_never_return(
         output, method, args, mask, opts
     ):
         opts = _avoid_hash_method(output, expr, mask, accum, replace, opts)
         if opts is None:
             return None, None, None
+    if (
+        mask is not None
+        and (mask.parent is args[0] or mask.parent is args[-1])  # the mask is also an input
+        and (
+            _reads_mask_once(output, method, args, mask, accum)
+            or _ignores_mask_value(method, mask, accum)
+        )
+    ):
+        mask = type(mask)(mask.parent.dup())
     return args, mask, opts
 
 
@@ -507,6 +524,53 @@ def _turn_mask(output, mask):
     copy = mask.parent.dup()
     _set_option(copy, ss_lib.GxB_FORMAT, orientation)
     return type(mask)(copy)
+
+
+def _reads_mask_once(output, method, args, mask, accum):
+    """Whether an element-wise add may have the same object as its mask and as both operands.
+
+    SuiteSparse:GraphBLAS then reads each value once, and gives it to the operator as both inputs.
+    This goes wrong for ``second``, since it does not read the first input of ``second``, and for an
+    operator of two types. A copy as the mask avoids it.
+
+    An accumulator does an element-wise add of the output and the result of the expression. That
+    result can be the output again, if ``apply`` or ``select`` returns its input unchanged.
+
+    Call this only if the mask is also an input.
+    """
+    if method in {"ewise_add", "ewise_union"}:
+        # The arguments are x and y, or x, left_default, y and right_default
+        return args[0] is args[len(args) // 2]
+    return accum is not None and method in {"apply", "select"} and mask.parent is output
+
+
+def _ignores_mask_value(method, mask, accum):
+    """Whether the update may copy the only entry of an object under its own value mask.
+
+    SuiteSparse:GraphBLAS may treat an object with one entry as iso, and then as a structural mask,
+    although it has not looked at the value. For a bitmap output that is empty, or whose entries
+    all have that value, ``w(v.V) << v`` then copies the entry even if it is False or 0. Versions
+    before 9.4 instead lose an entry that is True. A copy as the mask avoids both.
+
+    Call this only if the mask is also an input.
+    """
+    return (
+        mask.value
+        and accum is None
+        and method in {"__setitem__", "apply", "select"}
+        and mask.parent._nvals == 1
+    )
+
+
+def _without_old_values(args):
+    """Return the input of a reduction to a C scalar, or a new object if it has no entries.
+
+    If all entries of a bitmap object had the same value and were deleted, SuiteSparse:GraphBLAS
+    returns that value instead of the identity of the monoid. A result that can be empty, which is
+    a GrB_Scalar, does not have the bug.
+    """
+    x = _get_matrix(args[0])
+    return args if x._nvals else [type(x)(x.dtype, *x.shape)]
 
 
 def _fills_output(output, expr, mask):
