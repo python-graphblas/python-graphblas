@@ -475,6 +475,68 @@ agg.exists = Aggregator(
     from_nvals=lambda n: 1,
 )
 
+
+def _logaddexp(agg, updater, expr, opts, *, in_composite, exp, log):
+    """Reduce as ``c + log(sum(exp(x - c)))``, with ``c`` the largest value.
+
+    ``scipy.special.logsumexp`` does the same. Without ``c``, ``exp(x)`` is infinite past
+    709 (1023 for ``exp2``) and 0 below -745 (-1074). ``c`` is 0 if the largest value is not
+    finite, and for complex values, which have no largest.
+
+    Rows or columns share one ``c``, which is much faster than one ``c`` for each. If some lie
+    so far below others that their sums underflow, ``_logaddexp_by_group`` computes them all.
+    """
+    x = expr.args[0]
+    dtype = agg.return_type
+    reduce_name = expr.method_name
+    is_to_vector = expr.cfunc_name == "GrB_Matrix_reduce_Aggregator"
+    if is_to_vector and x._is_transposed:
+        x = x._matrix
+        is_rowwise = reduce_name == "reduce_rowwise"
+        reduce_name = "reduce_columnwise" if is_rowwise else "reduce_rowwise"
+    largest = None
+    if dtype.np_type.kind != "c":
+        reduce_all = x.reduce if x.ndim == 1 else x.reduce_scalar
+        largest = reduce_all(monoid.max).new(dtype, **opts).value
+    is_finite = largest is not None and np.isfinite(largest)
+    c = largest if is_finite else 0.0
+    y = x.apply(binary.minus[dtype], right=c).new(**opts)
+    y(**opts) << exp(y)
+    total = getattr(y, reduce_name)(monoid.plus).new(**opts)
+    if is_to_vector:
+        # A double loses precision below 1e-308, so sums of 1e-260 or more are accurate
+        if largest is None or is_finite and total.reduce(monoid.min).new(**opts).value >= 1e-260:
+            total(**opts) << log(total)
+            updater << binary.plus(total, c)
+        else:
+            updater << _logaddexp_by_group(expr, x, reduce_name, dtype, opts, exp=exp, log=log)
+        return updater.parent if in_composite else None
+    result = expr._new_vector(dtype, size=1)
+    if not total.is_empty:
+        result[0] = total
+        result(**opts) << log(result)
+        result(**opts) << binary.plus(result, c)
+    if in_composite:
+        return result
+    _store_element(updater, result[0], opts)
+    return None
+
+
+def _logaddexp_by_group(expr, x, reduce_name, dtype, opts, *, exp, log):
+    """Reduce rows or columns of Matrix ``x`` as ``_logaddexp`` does, each with its own ``c``."""
+    c = getattr(x, reduce_name)(monoid.max).new(dtype, **opts)
+    # A mask of the finite entries, complemented, would also write 0 into every empty row or
+    # column, and a hypersparse Matrix can have 2**60 of them.
+    not_finite = unary.lnot(unary.isfinite(c).new(**opts)).new(**opts)
+    c(mask=not_finite.V, **opts) << 0.0
+    D = _scaling_diag(expr, unary.ainv(c).new(**opts), opts)
+    y = semiring.any_plus(D @ x if reduce_name == "reduce_rowwise" else x @ D).new(dtype, **opts)
+    y(**opts) << exp(y)
+    total = getattr(y, reduce_name)(monoid.plus).new(**opts)
+    total(**opts) << log(total)
+    return binary.plus(total & c).new(**opts)
+
+
 # Semiring and finalize
 agg.hypot = Aggregator(
     "hypot",
@@ -487,21 +549,15 @@ agg.hypot = Aggregator(
 agg.logaddexp = Aggregator(
     "logaddexp",
     initval=np.e,
-    semiring=semiring.plus_pow,
-    switch=True,
-    semiring2=semiring.plus_first,
-    finalize=unary.log,
-    vector_apply=True,
+    custom=partial(_logaddexp, exp=unary.exp, log=unary.log),
+    types=[semiring.plus_pow, unary.log],
 )
-# 2.0, not 2, so that `pow` is FP64 on integers too: `pow(2, -1)` in INT64 is 0
+# 2.0, not 2, so that the result is FP64 on integers too
 agg.logaddexp2 = Aggregator(
     "logaddexp2",
     initval=2.0,
-    semiring=semiring.plus_pow,
-    switch=True,
-    semiring2=semiring.plus_first,
-    finalize=unary.log2,
-    vector_apply=True,
+    custom=partial(_logaddexp, exp=unary.exp2, log=unary.log2),
+    types=[semiring.plus_pow, unary.log2],
 )
 # Alternatives
 # logaddexp = Aggregator('logaddexp', monoid=semiring.numpy.logaddexp)
