@@ -11,7 +11,7 @@ from .mask import Mask, _check_mask
 from .operator import UNKNOWN_OPCLASS, binary_from_string, find_opclass, get_typed_op
 from .suitesparse_bugs import avoid_bugs
 from .udt import _fused_store_expr, _scalar_accum_operand, _store_cast_op
-from .utils import _Pointer, libget, output_type
+from .utils import _name_bad_index, _Pointer, libget, output_type
 
 _recorder = ContextVar("recorder")
 _prev_recorder = None
@@ -54,6 +54,8 @@ def call(cfunc_name, args):
         rec = _recorder.get(_prev_recorder)
         if rec is not None:
             rec.record(cfunc_name, args, exc=exc)
+        if "_build_" in cfunc_name:
+            _name_bad_index(exc, args)
         raise
     rec = _recorder.get(_prev_recorder)
     if rec is not None:

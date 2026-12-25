@@ -29,6 +29,8 @@ def from_scipy_sparse(A, *, dup_op=None, name=None):
     :class:`~graphblas.Matrix`
 
     """
+    if A.ndim != 2:
+        raise ValueError(f"A must have 2 dimensions, not {A.ndim}")
     nrows, ncols = A.shape
     dtype = lookup_dtype(A.dtype)
     if A.format in {"csr", "csc"} and not A.has_canonical_format:
