@@ -139,9 +139,10 @@ def _check_repeats(A, indptr, indices):
     SuiteSparse checks this in an import, but in a row that is not sorted it finds only
     repeats that are next to each other. So sort such rows, then check again.
     """
-    indices = np.ravel(indices)
+    indptr = np.ravel(indptr)
+    indices = np.ravel(indices)[: indptr[-1]]  # GraphBLAS does not read what comes after
     starts_row = np.zeros(indices.size + 1, bool)
-    starts_row[np.ravel(indptr)] = True
+    starts_row[indptr] = True
     if not (starts_row[1:-1] | (indices[1:] > indices[:-1])).all():
         if backend == "suitesparse":
             A.wait()
