@@ -3370,6 +3370,39 @@ def test_subarray_dtype_values_in_another_array_dtype():
                 get(dtype="FP64[2]")
 
 
+# Without SuiteSparse, building a UDT uses dup_op=binary.any, which needs Numba.
+@pytest.mark.skipif("not suitesparse and not supports_udfs")
+def test_record_values_in_another_record_dtype():
+    """Fields convert by name, as in a store. numpy's astype would go by position."""
+    values = np.array([(1, 2.5), (3, -4.5)], dtype=[("x", np.int32), ("y", np.float64)])
+    v = Vector.from_coo([0, 1], values)
+    A = Matrix.from_coo([0, 1], [0, 1], values)
+    iso = Vector(v.dtype, size=2)
+    iso[:] = values[0]
+    getters = [w.to_dense for w in [v, iso]]
+    getters += [lambda w=w, **kw: w.to_coo(**kw)[-1] for w in [v, iso, A]]
+    getters += [lambda **kw: A.to_csr(**kw)[-1], lambda **kw: A.to_dcsc(**kw)[-1]]
+    for get in getters:
+        got = get(dtype=[("x", np.float32), ("y", np.int64)])
+        assert got.dtype == [("x", np.float32), ("y", np.int64)]
+        assert got[0].tolist() == (1.0, 2)
+        for other in [
+            [("y", np.float64), ("x", np.int32)],
+            [("a", np.int32), ("b", np.float64)],
+            [("x", np.int32)],
+            [("x", np.int32), ("y", [("x", np.float64)])],
+        ]:
+            with pytest.raises(DomainMismatch, match="must have the same field names"):
+                get(dtype=other)
+        with pytest.raises(DomainMismatch, match="a record UDT and an array UDT"):
+            get(dtype="FP64[2]")
+
+    # numpy would drop the third number
+    w = Vector.from_coo([0], np.array([([1, 2, 3],)], dtype=[("x", np.int64, (3,))]))
+    with pytest.raises(DomainMismatch, match="must have the same shape for each field"):
+        w.to_coo(dtype=[("x", np.int64, (2,))])
+
+
 @pytest.mark.skipif("not supports_udfs")
 def test_subarray_dtypes():
     a = np.arange(3 * 4, dtype=np.int64).reshape(3, 4)
