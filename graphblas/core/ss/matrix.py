@@ -48,6 +48,7 @@ from ._utils import (
     _resolve_serialized_dtype,
     _retype,
     _serialized_udt,
+    _set_object_name,
     _unclaim_taken,
     njit,
     prange,
@@ -4583,16 +4584,14 @@ class ss:
                 # registered name instead; anonymous UDTs cannot round-trip without dtype=.
                 if not parent.dtype._is_anonymous:
                     val_obj = ffi.new("char[]", parent.dtype.name.encode())
-                    status = lib.GrB_Matrix_set_String(parent._carg, val_obj, lib.GrB_NAME)
-                    check_status_carg(status, "Matrix", parent._carg)
+                    _set_object_name(parent, val_obj)
             else:
                 # Then get the name
                 dtype_char = ffi_new(f"char[{dtype_size[0]}]")
                 status = lib.GrB_Type_get_String(parent.dtype.gb_obj[0], dtype_char, lib.GrB_NAME)
                 check_status_carg(status, "Type", parent.dtype.gb_obj[0])
                 # Then set the name
-                status = lib.GrB_Matrix_set_String(parent._carg, dtype_char, lib.GrB_NAME)
-                check_status_carg(status, "Matrix", parent._carg)
+                _set_object_name(parent, dtype_char)
 
         if get_ident() != _sole[0]:
             _finish_pending((parent,))
