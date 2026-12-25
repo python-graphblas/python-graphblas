@@ -22,6 +22,7 @@ from graphblas import (
     indexbinary,
     indexunary,
     monoid,
+    select,
     semiring,
     unary,
 )
@@ -558,6 +559,92 @@ def test_ewise_mult_with_accum_and_turned_mask():
             assert D.isequal(expected.T.new())
 
 
+def test_ewise_add_with_operand_as_mask():
+    """The mask and both operands are the same object, so each value was read only once."""
+    dtype_pairs = itertools.product(["INT8", "INT64"], ["INT8", "FP64"])
+    ops = [(dtype, binary.second[op_dtype]) for dtype, op_dtype in dtype_pairs]
+    if supports_udfs:
+        op = binary.register_anonymous(lambda x, y: 10 * x + y, is_udt=True)
+        ops.append(("INT64", op["INT64", "FP64"]))
+    # With few entries, the objects are sparse or hypersparse
+    A = Matrix.from_coo([1, 1, 90], [5, 70, 6], [1, 2, 3], nrows=100, ncols=100)
+    v = Vector.from_coo([10, 50, 90], [1, 2, 3], size=100)
+    for x, (dtype, op) in itertools.product([v, A], ops):
+        x = x.dup(dtype)
+        expected = op(x & x).new()
+        assert op(x | x).new(mask=x.S).isequal(expected, check_dtype=True)
+        assert op(x | x, left_default=0, right_default=0).new(mask=x.S).isequal(expected)
+
+        # The accumulator adds the output and the result of the expression, which is the output
+        expected = expected.dup(dtype)
+        for expr in [
+            lambda y: y.apply(unary.identity),
+            lambda y: y.apply(binary.first, right=1),
+            lambda y: y.select(select.rowgt, -2),
+        ]:
+            for replace in [False, True]:
+                y = x.dup()
+                y(y.S, op, replace=replace) << expr(y)
+                assert y.isequal(expected, check_dtype=True)
+
+
+@pytest.mark.parametrize("dtype", [bool, int, float])
+def test_reduce_after_all_elements_are_deleted(dtype):
+    """The value of the deleted elements was returned instead of the identity of the monoid."""
+    op = monoid.lor if dtype is bool else monoid.plus
+    # Half of the elements are present, so SuiteSparse:GraphBLAS uses bitmap
+    v = Vector(dtype, 1000)
+    v[::2] = 1
+    A = Matrix(dtype, 1000, 1)
+    A[::2, 0] = 1
+    v.wait()
+    A.wait()
+    for i in range(0, 1000, 2):
+        del v[i]
+        del A[i, 0]
+    for expr in [
+        v.reduce(op, allow_empty=False),
+        A.reduce_scalar(op, allow_empty=False),
+        A.T.reduce_scalar(op, allow_empty=False),
+    ]:
+        assert expr.new().value == 0
+        for is_cscalar in [False, True]:
+            s = Scalar.from_value(0, dtype, is_cscalar=is_cscalar)
+            s(op.binaryop) << expr
+            assert s.value == 0
+    assert v.reduce(op).new().is_empty
+    assert A.reduce_scalar(op).new().is_empty
+
+
+@pytest.mark.parametrize("dtype", [bool, int])
+@pytest.mark.parametrize("value", [0, 1])
+@pytest.mark.parametrize("is_built", [True, False])
+def test_copy_one_entry_under_its_own_mask(dtype, value, is_built):
+    """The value of the only entry was not used for the mask."""
+    # Half of the elements of w and C are present, so SuiteSparse:GraphBLAS uses bitmap. They must
+    # be stored as one value, which a scalar assign does on both backends
+    w = Vector(dtype, 1000)
+    w[::2] = value
+    C = Matrix(dtype, 100, 1)
+    C[::2, 0] = value
+    if is_built:
+        v = Vector.from_coo([1], [value], dtype, size=1000)
+        A = Matrix.from_coo([1], [0], [value], dtype, nrows=100, ncols=1)
+    else:  # Before 10.5, only an object that had other entries before was wrong
+        v = Vector.from_coo([1, 3], [value, 1 - value], dtype, size=1000)
+        A = Matrix.from_coo([1, 3], [0, 0], [value, 1 - value], dtype, nrows=100, ncols=1)
+        del v[3]
+        del A[3, 0]
+    for output, x, index in [(w, v, 1), (C, A, (1, 0))]:
+        expected = output.dup()
+        if value:
+            expected[index] = value
+        for expr in [x, x.apply(unary.identity), x.select(select.rowgt, -2)]:
+            result = output.dup()
+            result(x.V) << expr
+            assert result.isequal(expected, check_dtype=True)
+
+
 @pytest.mark.skipif("not suitesparse")
 @pytest.mark.parametrize("mult", ["firsti", "firsti1", "secondj", "secondj1"])
 @pytest.mark.parametrize("axb_method", ["default", "dot"])
@@ -671,6 +758,37 @@ def test_fill_after_delete():
         assert w.reduce().new() == 99
 
 
+def test_fill_after_product():
+    """Assigning a scalar to every element of an unsorted Matrix gives one that can be updated.
+
+    Without the workaround, this test crashes the process in non-blocking mode. In blocking mode,
+    a product is sorted right away.
+    """
+    n = 200
+    rows, cols = np.random.default_rng(0).integers(n, size=(2, 600))
+    B = Matrix.from_coo(rows, cols, 1.5, nrows=n, ncols=n)
+    product = semiring.plus_times(B @ B)
+    expected = 1 + product.new().to_dense(0)
+    every = list(range(n))
+    all_false = Matrix.from_scalar(False, n, n)
+    for fill in [
+        lambda C: C << 1,
+        lambda C: C[...].update(1),
+        lambda C: C[0:n, :].update(1),
+        lambda C: C[every, every].update(1),
+        lambda C: C(~all_false.V)[...].update(1),
+    ]:
+        C = product.new()
+        fill(C)
+        C(binary.plus) << product
+        assert_array_equal(C.to_dense(), expected)
+        C = product.new()
+        fill(C)
+        del C[0, 0]
+        assert C.nvals == n * n - 1
+        assert C.reduce_scalar().new() == n * n - 1
+
+
 @pytest.mark.skipif("not suitesparse")
 @pytest.mark.parametrize("opname", ["min_firstj", "min_secondi", "max_firstj", "max_secondi"])
 def test_index_semiring_with_unsorted_input(opname):
@@ -733,6 +851,142 @@ def test_delete_from_object_that_becomes_full(n, dtype):
                 assert y.nvals == n - 1
                 assert indices[-1] not in y
                 assert_array_equal(y.to_coo()[-1], values[:-1])
+
+
+def test_assign_rows_without_entries():
+    """A row that is assigned without entries has no sum, nor has a column stored by column.
+
+    Without the workaround, this test may crash the process instead of failing.
+    """
+    n = 100
+    empty = Vector(int, n)
+    rows = [Vector.from_dict(row, int, size=n) for row in [{1: 5, 3: 6}, {}, {0: 9, 7: 20}, {}]]
+    ones = Vector.from_scalar(1, n)
+    by_row = Matrix.from_csr([0] * (n + 1), [], [], dtype=int, ncols=n)
+    by_col = Matrix.from_csc([0] * (n + 1), [], [], dtype=int, nrows=n)
+
+    def check(A, sums):
+        """Check A, and A.T stored by column."""
+        assert A.reduce_rowwise(monoid.plus).new().to_dict() == sums
+        assert A.reduce_rowwise(agg.count).new().nvals == len(sums)
+        assert A.mxv(ones, semiring.plus_times).new().to_dict() == sums
+        assert A.mxm(ones._as_matrix(), semiring.plus_times).new().nvals == len(sums)
+        assert set(A.to_coo()[0].tolist()) == set(sums)
+
+    def set_rows(A, rows):
+        for i, row in enumerate(rows):
+            A[i, :] << row
+
+    A = by_row.dup()
+    set_rows(A, rows)
+    check(A, {0: 11, 2: 29})
+    set_rows(A, rows[::-1])  # these rows were set before
+    check(A, {1: 29, 3: 11})
+    A = by_col.dup()
+    for j, col in enumerate(rows):
+        A[:, j] << col
+    check(A.T, {0: 11, 2: 29})
+    A = by_row.dup()
+    set_rows(A, [empty] * 3)
+    check(A, {})
+
+    # Assign or delete a row with an empty Scalar
+    empty_scalar = Scalar(int, is_cscalar=False)  # pragma: is_grbscalar
+    for clear in [
+        lambda A: A[1, :].update(empty_scalar),
+        lambda A: A[[1], :].update(empty_scalar),
+        lambda A: A.__delitem__(([1], slice(None))),
+    ]:
+        A = by_row.dup()
+        A[0, :] << rows[0]
+        clear(A)
+        A[2, :] << rows[2]
+        check(A, {0: 11, 2: 29})
+
+    # More rows at once. The last block has more entries than rows
+    blocks = [
+        ([0, 2, 3], {5: 1, 7: 2, 8: 3}),
+        ([1, 2, 4], {6: 1, 7: 2, 9: 3}),
+        ([0, 0, 0, 1, 3, 4], {5: 6, 6: 4, 8: 5, 9: 6}),
+    ]
+    for block_rows, sums in blocks:
+        k = len(block_rows)
+        B = Matrix.from_coo(block_rows, range(k), range(1, k + 1), nrows=5, ncols=n)
+        B_by_col = Matrix.from_csc(*B.to_csc(), nrows=5)
+        for value in [B, B_by_col, B.T.new().T]:
+            for index in [slice(5, 10), [5, 6, 7, 8, 9]]:
+                A = by_row.dup()
+                A[4, 0] = 7
+                A[index, :] << value
+                check(A, {4: 7, **sums})
+                A = by_col.dup()
+                A[0, 4] = 7
+                A[:, index] << value.T
+                check(A.T, {4: 7, **sums})
+
+    # If a column is repeated, only the last one counts, so the entry in the first one is ignored
+    cols = [0, *range(n)]
+    A = by_row.dup()
+    A[0, :] << rows[0]
+    A[1, cols] << Vector.from_coo([0], [7], size=n + 1)
+    A[2:4, cols] << Matrix.from_coo([0, 1], [0, 9], [7, 8], nrows=2, ncols=n + 1)
+    check(A, {0: 11, 3: 8})
+    A = by_col.dup()
+    A[:, 0] << rows[0]
+    A[cols, 1] << Vector.from_coo([0], [7], size=n + 1)
+    A[cols, 2:4] << Matrix.from_coo([0, 9], [0, 1], [7, 8], nrows=n + 1, ncols=2)
+    check(A.T, {0: 11, 3: 8})
+
+    # A transposed value
+    for k in [1, 3]:
+        A = by_row.dup()
+        A[0, :] << rows[0]
+        A[1 : k + 1, :] << Matrix(int, n, k).T
+        A[k + 1, :] << rows[2]
+        check(A, {0: 11, k + 1: 29})
+        A = by_col.dup()
+        A[:, 0] << rows[0]
+        A[:, 1 : k + 1] << Matrix(int, k, n).T
+        A[:, k + 1] << rows[2]
+        check(A.T, {0: 11, k + 1: 29})
+
+    # GraphBLAS ignores these masks, since they select every element
+    all_false = Matrix.from_scalar(False, n, n)
+    for assign in [
+        lambda A: A[1, :](~all_false[1, :].new().V) << empty,
+        lambda A: A(~all_false.V)[1, :] << empty,
+        lambda A: A(~all_false.V)[[1], :] << empty_scalar,
+        lambda A: A(~all_false.V)[1:2, :] << by_row[1:2, :].new(),
+        lambda A: A(~all_false.V)[1:2, :] << Matrix(int, n, 1).T,
+    ]:
+        A = by_row.dup()
+        A[0, :] << rows[0]
+        assign(A)
+        A[2, :] << rows[2]
+        check(A, {0: 11, 2: 29})
+
+    # Other types
+    dtype = dtypes.register_anonymous(np.dtype([("x", np.int64), ("y", np.int64)]))
+    A = Matrix(dtype, n, n)
+    A[0, 1] = (1, 2)
+    A[1, :] << Vector(dtype, n)
+    A[2, :] << A[0, :].new()
+    assert A.reduce_rowwise(agg.count).new().to_dict() == {0: 1, 2: 1}
+
+
+def test_delete_the_only_element_of_a_row():
+    """A row with a single column has no sum after its element is deleted.
+
+    Without the workaround, this test fails in SuiteSparse:GraphBLAS 9.3.1, even though there is
+    no element to delete.
+    """
+    for A, reduce in [
+        (Matrix.from_csr([0] * 41, [], [], dtype=int, ncols=1), "reduce_rowwise"),
+        (Matrix.from_csc([0] * 41, [], [], dtype=int, nrows=1), "reduce_columnwise"),
+    ]:
+        del A[0, 0]
+        for op in [monoid.plus, agg.count]:
+            assert getattr(A, reduce)(op).new().nvals == 0
 
 
 @pytest.mark.parametrize("dtypes", [("FP64", "INT64"), ("BOOL", "FP64"), ("FP32", "INT8")])
