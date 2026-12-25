@@ -40,6 +40,20 @@ from .descriptor import get_descriptor
 ffi_new = ffi.new
 
 
+def _pad_one_vector(indptr, hyperlist, nvec, nvectors):
+    """Pad the arrays of an empty hypersparse Matrix that has only one row (or column).
+
+    SuiteSparse requires two index pointers and one hyperlist entry for such a Matrix, even
+    when ``nvec`` is 0 and it does not read them. An export gives ``nvec + 1`` and ``nvec``.
+    """
+    if nvec == 0 and nvectors == 1:
+        if indptr.size == 1:
+            indptr = _ownable_copy(np.repeat(indptr, 2), "C")
+        if hyperlist.size == 0:
+            hyperlist = _ownable_copy(np.zeros(1, np.uint64), "C")
+    return indptr, hyperlist
+
+
 def _claim_values_2d(cdata, cdata_size, nrows, ncols, dtype, is_c_order):
     """Like ``claim_buffer_2d``, for values, but keep each array-UDT element contiguous.
 
@@ -1846,12 +1860,14 @@ class ss:
         if not is_iso and values.ndim == 0:
             is_iso = True
         indptr, rows, col_indices, values = _distinct_buffers(indptr, rows, col_indices, values)
+        if nvec is None:
+            nvec = rows.size
+        nvectors = matrix._nrows if method == "pack" else nrows
+        indptr, rows = _pad_one_vector(indptr, rows, nvec, nvectors)
         Ap = ffi_new("GrB_Index**", ffi.from_buffer("GrB_Index*", indptr))
         Ah = ffi_new("GrB_Index**", ffi.from_buffer("GrB_Index*", rows))
         Aj = ffi_new("GrB_Index**", ffi.from_buffer("GrB_Index*", col_indices))
         Ax = ffi_new("void**", ffi.from_buffer("void*", values))
-        if nvec is None:
-            nvec = rows.size
         if method == "import":
             mhandle = ffi_new("GrB_Matrix*")
             if nrows is None:
@@ -2087,12 +2103,14 @@ class ss:
         indptr, cols, row_indices, values = _distinct_buffers(indptr, cols, row_indices, values)
         if not is_iso and values.ndim == 0:
             is_iso = True
+        if nvec is None:
+            nvec = cols.size
+        nvectors = matrix._ncols if method == "pack" else ncols
+        indptr, cols = _pad_one_vector(indptr, cols, nvec, nvectors)
         Ap = ffi_new("GrB_Index**", ffi.from_buffer("GrB_Index*", indptr))
         Ah = ffi_new("GrB_Index**", ffi.from_buffer("GrB_Index*", cols))
         Ai = ffi_new("GrB_Index**", ffi.from_buffer("GrB_Index*", row_indices))
         Ax = ffi_new("void**", ffi.from_buffer("void*", values))
-        if nvec is None:
-            nvec = cols.size
         if method == "import":
             mhandle = ffi_new("GrB_Matrix*")
             if nrows is None:
