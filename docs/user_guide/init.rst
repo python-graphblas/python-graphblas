@@ -69,8 +69,9 @@ often several times slower. The JIT control, ``gb.ss.config["jit_c_control"]``, 
 ``"run"`` by default: run only kernels already loaded in the process, and compile nothing.
 Built-in operators on user-defined types, and types and operators registered from C
 source, raise this default to ``"on"`` the first time they need a kernel, for the rest of
-the process and for every operation (see :doc:`udt`). To opt in for everything, set the
-control to ``"on"`` (compile, load and run):
+the process and for every operation (see :doc:`udt`). Where SuiteSparse compiles through
+cmake, as conda-forge's does on Windows, they do not: only an ``"on"`` that you set
+compiles. To opt in for everything, set the control to ``"on"`` (compile, load and run):
 
 .. code-block:: bash
 
@@ -95,9 +96,10 @@ same; a ``"run"`` set there is not always kept.
 Where the JIT cannot work, a configured ``"on"`` becomes ``"run"``, with no error: for
 example, SuiteSparse built without the JIT (as in the PyPI wheels), or no working C
 compiler (in an activated conda environment, ``conda install c-compiler`` provides one).
-``gb.ss.fix_jit_config()`` repairs the compiler setting where it can and checks it. The
-exact rules, for ``"run"`` and for an ``"on"`` set after initialization too, are in
-:ref:`tn_jit_control`.
+``gb.ss.fix_jit_config()`` repairs the compiler setting where it can and checks it. On
+Windows, where conda-forge's SuiteSparse compiles kernels through cmake, ``"on"`` needs
+cmake (``conda install cmake``) and Visual Studio or its Build Tools. The exact rules, for
+``"run"`` and for an ``"on"`` set after initialization too, are in :ref:`tn_jit_control`.
 
 With the JIT on:
 
@@ -107,16 +109,17 @@ With the JIT on:
   invalid or cleared, return wrong values with no error, or hang
   (`GraphBLAS issue #449 <https://github.com/DrTimothyAldenDavis/GraphBLAS/issues/449>`_).
   At the default, the first built-in operator on a user-defined type that needs a kernel
-  turns the JIT on, so such processes race too. With multiprocessing, dask, pytest-xdist
+  normally turns the JIT on, so such processes race too. With multiprocessing, dask, pytest-xdist
   and the like, set ``GRAPHBLAS_JIT_C_CONTROL=run`` in the environment the workers start
   in, so that none of them compiles. That costs user-defined types their compiled
   kernels: their built-in operators call Numba functions instead, often several times
   slower, and registering types or operators from C source fails. To keep the kernels,
   give each process its own cache instead, by setting the ``GRAPHBLAS_CACHE_PATH``
   environment variable before graphblas initializes.
-- The first use of each new kernel compiles it, typically in 0.2 to 1 second. Kernels are
-  cached on disk, in ``gb.ss.config["jit_cache_path"]`` (by default under
-  ``~/.SuiteSparse`` on Linux and macOS), so later runs load them instead.
+- The first use of each new kernel compiles it, typically in 0.2 to 1 second (longer through
+  cmake; see :ref:`tn_jit_control`). Kernels are cached on disk, in
+  ``gb.ss.config["jit_cache_path"]`` (by default under ``~/.SuiteSparse`` on Linux and
+  macOS), so later runs load them instead.
 - The cache is keyed only on the SuiteSparse:GraphBLAS version, so two builds of one
   version (a conda build and a source build, say) can load each other's kernels, and get
   wrong results or errors if their internals differ. Give each build its own cache path.

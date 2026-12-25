@@ -52,6 +52,8 @@ def main():
         conda_path = pathlib.Path(conda) / "bin" / name if conda else None
         conda_exists = conda_path.exists() if conda_path else False
         print(f"  {name}: which={which}, conda={'yes' if conda_exists else 'no'}")
+    # SuiteSparse built with MSVC (Windows) compiles only through cmake.
+    print(f"  cmake: which={shutil.which('cmake')}")
 
     try:
         import graphblas as gb
@@ -64,6 +66,7 @@ def main():
     print("\n--- GraphBLAS JIT settings after graphblas init ---")
     for key in [
         "jit_c_control",
+        "jit_use_cmake",
         "jit_c_compiler_name",
         "jit_c_compiler_flags",
         "jit_c_linker_flags",
