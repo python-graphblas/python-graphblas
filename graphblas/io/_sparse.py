@@ -1,8 +1,9 @@
+import numpy as np
+
 from ..core.matrix import Matrix
-from ..core.utils import output_type
 from ..core.vector import Vector
 from ..exceptions import GraphblasException
-from ._scipy import from_scipy_sparse, to_scipy_sparse
+from ._scipy import from_scipy_sparse
 
 
 def from_pydata_sparse(s, *, dup_op=None, name=None):
@@ -93,17 +94,11 @@ def to_pydata_sparse(A, format="coo"):
     if format not in {"coo", "dok", "gcxs"}:
         raise ValueError(f"Invalid format: {format}")
 
-    if output_type(A) is Vector:
-        indices, values = A.to_coo(sort=False)
-        s = COO(indices, values, shape=A.shape)
-    else:
-        if format == "gcxs":
-            B = to_scipy_sparse(A, format="csr")
-        else:
-            # obtain an intermediate conversion via hardcoded 'coo' intermediate object
-            B = to_scipy_sparse(A, format="coo")
-        # convert to pydata.sparse
-        s = COO.from_scipy_sparse(B)
+    # COO.from_scipy_sparse would drop stored zeros, and pydata's operations need signed
+    # coordinates, not the uint64 ones of to_coo. COO sorts the coordinates.
+    *indices, values = A.to_coo(sort=False)
+    coords = np.stack(indices).astype(np.int64)
+    s = COO(coords, values, shape=A.shape, has_duplicates=False)
 
     # express in the desired format
     return s.asformat(format)
