@@ -172,8 +172,17 @@ def test_from_coo_scalar():
         assert C.ss.is_iso
         assert C.ss.iso_value == 7
     assert C.reduce_scalar(monoid.any).new() == 7
-    with pytest.raises(ValueError, match="dup_op must be None"):
-        Matrix.from_coo([0, 1, 3, 0], [1, 1, 2, 1], 7, dup_op=binary.plus)
+    # Given a dup_op, duplicates are combined as with one value per index
+    C2 = Matrix.from_coo([0, 1, 3, 0], [1, 1, 2, 1], 7, dup_op=binary.any)
+    assert C2.isequal(C, check_dtype=True)
+    if suitesparse:
+        assert C2.ss.is_iso
+    for dup_op in [binary.plus, "min", monoid.times]:
+        C2 = Matrix.from_coo([0, 1, 3, 0], [1, 1, 2, 1], 7, dup_op=dup_op)
+        expected = Matrix.from_coo([0, 1, 3, 0], [1, 1, 2, 1], [7, 7, 7, 7], dup_op=dup_op)
+        assert C2.isequal(expected, check_dtype=True)
+    counts = Matrix.from_edgelist([(0, 1), (2, 0), (0, 1)], 1, dup_op=binary.plus)
+    assert counts.isequal(Matrix.from_coo([0, 2], [1, 0], [2, 1]), check_dtype=True)
     C[0, 0] = 0
     if suitesparse:
         with pytest.raises(ValueError, match="not iso"):
