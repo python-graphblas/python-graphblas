@@ -67,8 +67,7 @@ class Recorder:
     def record(self, cfunc_name, args, *, exc=None):
         if not self._is_running:
             # It was stopped in another context, or a moment ago
-            _drop_stopped()
-            if (rec := base._prev_recorder) is not None:
+            if (rec := _find_running()) is not None:
                 rec.record(cfunc_name, args, exc=exc)
             return
         if not hasattr(lib, cfunc_name):
@@ -80,8 +79,7 @@ class Recorder:
 
     def record_raw(self, text):
         if not self._is_running:
-            _drop_stopped()
-            if (rec := base._prev_recorder) is not None:
+            if (rec := _find_running()) is not None:
                 rec.record_raw(text)
             return
         self.data.append(text)
@@ -197,6 +195,13 @@ class Recorder:
         lines.append("-" * len(lines[0]))
         lines.extend(self._get_repr_lines(indent="  "))
         return "\n".join(lines)
+
+
+def _find_running():
+    """Return the Recorder that records in this context now, or None."""
+    _drop_stopped()
+    rec = _recorder.get(None)
+    return rec if rec is not None and rec._is_running else base._prev_recorder
 
 
 def _drop_stopped():

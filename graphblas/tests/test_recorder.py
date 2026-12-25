@@ -296,6 +296,44 @@ def test_stop_outer_recorder_first():
     _check_stopped(a, b)
 
 
+@pytest.mark.parametrize("nested", [False, True])
+def test_stopped_recorder_hands_calls_to_the_running_one(nested):
+    """The next call goes to the outer Recorder, or else to one of another thread.
+
+    Regression: with an outer one, it went to the other thread's too.
+    """
+    A = gb.Matrix(int, 4, 2, name="A")
+    outer = gb.Recorder(start=False)
+    others = []
+
+    def run():
+        if nested:
+            outer.start()
+        stopped = gb.Recorder()
+        _in_thread(stopped.stop)
+        _in_thread(lambda: others.append(gb.Recorder()))
+        expected, unused = (outer, others[0]) if nested else (others[0], outer)
+        A.dup(name="B")
+        assert expected.data == ["GrB_Matrix_dup(&B, A);"]
+        if suitesparse:
+            # ``split`` first records the declaration of an array, which is no GraphBLAS call
+            expected.clear()
+            stopped.start()
+            _in_thread(stopped.stop)
+            others[0].start()
+            A.ss.split([2, 2])
+            declaration, call = expected.data[:2]
+            assert declaration == "GrB_Matrix tiles[2];"
+            assert call.startswith("GxB_Matrix_split(tiles, 2, 1, ")
+        assert not stopped.data
+        assert not unused.data
+        others[0].stop()
+        outer.stop()
+
+    contextvars.Context().run(run)  # An empty context: ``--record`` starts a Recorder in this one
+    _check_stopped(outer, *others)
+
+
 def test_recorders_overlap_in_two_threads():
     started = threading.Event()
     stopped = threading.Event()
