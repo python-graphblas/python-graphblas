@@ -908,6 +908,27 @@ def test_square_is_that_of_numpy(dtype, values):
 
 
 @autocompute
+@pytest.mark.parametrize("dtype", ["BOOL", "INT8", "INT64", "UINT64", "FP32", "FP64"])
+def test_other_powers_are_those_of_numpy(dtype):
+    """Only a real or integer base with the int 2 is squared; the rest uses ``binary.pow``."""
+    values = np.array([0, 1, 3], dtypes.lookup_dtype(dtype).np_type)
+    v = Vector.from_coo([0, 1, 2], values)
+    A = v.diag()
+    for power in [0, 1, 3, 2.0, 0.5, np.int64(2)]:
+        expected = np.power(values, power)  # old versions of ``**`` ignore the type of np.int64
+        for x in [A, A.T, v]:
+            result = (x**power).new()
+            assert result.dtype == expected.dtype
+            np.testing.assert_allclose(result.to_coo()[-1], expected, rtol=1e-6)
+    np.testing.assert_array_equal((v**v).new().to_coo()[-1], [1, 1, 27 if dtype != "BOOL" else 1])
+    np.testing.assert_array_equal((3**v).new().to_coo()[-1], [1, 3, 27 if dtype != "BOOL" else 3])
+    # In place, the result is cast back, as in any update
+    v **= 3
+    assert v.dtype == dtype
+    np.testing.assert_array_equal(v.to_coo()[-1], (values**3).astype(values.dtype))
+
+
+@autocompute
 def test_numpy_value_on_the_left():
     # numpy's operators defer to ours (__array_priority__), so a numpy scalar or 0-d array on
     # the left is a literal operand, as on the right, and numpy does not compute the result
