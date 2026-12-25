@@ -1113,6 +1113,7 @@ class ss:
                 _check_owns_arrays(parent)
             # GraphBLAS frees the Matrix as it hands the arrays over, and sets this
             # handle to NULL, so an error after that cannot leave it dangling
+            parent.gb_obj[0]  # see DeletedEntries
             mhandle = parent.gb_obj
             type_ = ffi_new("GrB_Type*")
             nrows_ = ffi_new("GrB_Index*")

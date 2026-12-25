@@ -4,6 +4,8 @@ import shutil
 import subprocess
 import sys
 import sysconfig
+import threading
+import time
 import uuid
 from pathlib import Path
 
@@ -27,6 +29,7 @@ from graphblas import (
 from graphblas.core import _supports_udfs as supports_udfs
 from graphblas.core.operator.indexbinary import _has_idxbinop
 from graphblas.core.ss.jit_config import _enable_jit_for_udt
+from graphblas.core.udt_deletes import HAS_BUG, jit_paused
 from graphblas.exceptions import EmptyObject
 
 from .conftest import autocompute, burble, skip_on_emscripten, skip_without_jit
@@ -2683,6 +2686,26 @@ def test_udt_mixed_jit_cfunc_parity():
     assert checked > 60
 
 
+def test_c_source_waits_until_the_jit_is_not_paused():
+    """Another thread may pause the JIT for a moment, to delete entries of a UDT."""
+    _require_jit_on()
+    paused = threading.Event()
+
+    def pause():
+        with jit_paused():
+            paused.set()
+            time.sleep(0.2)
+
+    thread = threading.Thread(target=pause)
+    thread.start()
+    paused.wait()
+    name = f"c_source_waits_{uuid.uuid4().hex}"
+    cdef = f"void {name} (double *z, const double *x) {{ (*z) = (*x) + 1 ; }}"
+    op = unary.ss.register_new(name, cdef, "FP64", "FP64")
+    thread.join()
+    assert Vector.from_coo([0], [1.5]).apply(op).new()[0].new() == 2.5
+
+
 @pytest.mark.skipif("not supports_udfs")
 def test_udt_mixed_semiring_runs_jit(capfd):
     """The scalar x array semiring compiles as one JIT kernel (burble), with the result of the
@@ -2708,7 +2731,8 @@ def test_udt_mixed_semiring_runs_jit(capfd):
         w.wait()
     out = capfd.readouterr().out
     assert "GrB_mxv" in out
-    assert "generic" not in out
+    # If SuiteSparse has the bug that udt_deletes.py avoids, such a product runs without the JIT
+    assert ("generic" in out) is HAS_BUG
     # (and burble names the generic kernel when it runs)
     with _jit_mode("off"), burble():
         w_generic = A.mxv(u, semi).new()

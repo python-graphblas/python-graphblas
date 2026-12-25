@@ -1002,7 +1002,7 @@ def test_index_semiring_with_unsorted_input(opname):
 
 
 @pytest.mark.parametrize("n", [1, 100])  # With 100 elements, an object with one entry is sparse
-@pytest.mark.parametrize("dtype", [bool, float])
+@pytest.mark.parametrize("dtype", [bool, float, "udt"])
 def test_delete_from_object_that_becomes_full(n, dtype):
     """An element can be deleted after the last missing elements were set one at a time.
 
@@ -1027,12 +1027,18 @@ def test_delete_from_object_that_becomes_full(n, dtype):
         all_false = type(x).from_scalar(False, *x.shape)
         x(~all_false.V)[index] << Scalar(dtype, is_cscalar=False)  # pragma: is_grbscalar
 
+    values = np.ones(n, bool) if dtype is bool else np.arange(n) + 0.5
+    if dtype == "udt":  # deleted in another way; see udt_deletes.py
+        np_dtype = np.dtype([("x", np.float64), ("y", np.int8)])
+        values = np.array([(value, 1) for value in values], np_dtype)
+        dtype = dtypes.register_anonymous(np_dtype)
     for x, indices in [
-        (Vector.from_coo([0], 1, dtype=dtype, size=n), list(range(n))),
-        (Matrix.from_coo([0], [0], 1, dtype=dtype, nrows=1, ncols=n), [(0, i) for i in range(n)]),
-        (Matrix.from_coo([0], [0], 1, dtype=dtype, nrows=n, ncols=1), [(i, 0) for i in range(n)]),
+        (Vector(dtype, n), list(range(n))),
+        (Matrix(dtype, 1, n), [(0, i) for i in range(n)]),
+        (Matrix(dtype, n, 1), [(i, 0) for i in range(n)]),
     ]:
-        values = np.ones(n, bool) if dtype is bool else np.arange(n) + 0.5
+        x[indices[0]] = values[0]
+        x.wait()
         for delete in [by_del, by_list, by_scalar, by_cscalar, by_masked_scalar]:
             y = x.dup()
             for index, value in zip(indices, values.tolist(), strict=True):
