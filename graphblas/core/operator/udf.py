@@ -96,8 +96,8 @@ def _finalize_udt_op(parent_op, dtype, dtype2, ret_type, wrapper, wrapper_sig, t
         )
         op = typed_user_cls(parent_op, parent_op.name, dtype, ret_type, gb_obj[0], dtype2=dtype2)
         key = (dtype, dtype2)
-    parent_op._udt_types[key] = ret_type
     parent_op._udt_ops[key] = op
+    parent_op._udt_types[key] = ret_type
     return op
 
 

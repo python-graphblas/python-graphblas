@@ -130,7 +130,7 @@ class TypedBuiltinMonoid(TypedOpBase):
             from ..recorder import skip_record
             from ..vector import Vector
 
-            with skip_record:
+            with skip_record():
                 self._identity = (
                     Vector(self.type, size=1, name="").reduce(self, allow_empty=False).new().value
                 )
@@ -376,8 +376,8 @@ class Monoid(OpBase):
             binaryop,
             identity,
         )
-        self._udt_types[dtype] = ret_type
         self._udt_ops[dtype] = op
+        self._udt_types[dtype] = ret_type
         return op
 
     @classmethod

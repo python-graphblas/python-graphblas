@@ -528,7 +528,7 @@ utils._output_types[MatrixMatMulExpr] = Matrix
 
 
 def _dummy(obj):
-    with recorder.skip_record:
+    with recorder.skip_record():
         return output_type(obj)(BOOL, *obj.shape, name="")
 
 
