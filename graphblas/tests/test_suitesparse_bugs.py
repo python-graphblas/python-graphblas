@@ -45,7 +45,19 @@ def test_negative_zero_in_value_mask(dtype):
         pytest.skip("no complex dtypes")
     values = np.array([-0.0, 0.0, 1, np.nan, -2, -0.0, 0.0, 3, -0.0])
     if dtype[1] == "C":
-        values = np.conj(values.astype(complex))  # the imaginary part of each zero is -0.0
+        values = np.array(
+            [
+                complex(-0.0, 0.0),
+                complex(0.0, -0.0),
+                complex(-0.0, 1.0),
+                complex(np.nan, -0.0),
+                complex(1.0, -0.0),
+                complex(-0.0, -0.0),
+                0,
+                complex(0.0, np.nan),
+                complex(-0.0, -0.0),
+            ]
+        )
     n = len(values)
     v = Vector.from_coo(range(n), values, dtype)
     is_true = Vector.from_coo(range(n), [False, False, True, True, True, False, False, True, False])
@@ -169,8 +181,48 @@ def test_value_mask_with_floats_is_cast():
         for mask in [v.S, ~v.S, v.dup(int).V, v.dup(bool).V]:
             assert len(get_calls(update, mask)) == 1
         # GraphBLAS has no value mask of a user-defined type, not even of one that is a float
-        with pytest.raises(DomainMismatch):
-            update(Vector(np.float16, 2).V)
+        for dtype in [np.float16, np.dtype([("x", np.float64)])]:
+            u = Vector(dtype, 2)
+            assert len(get_calls(update, u.S)) == 1
+            with pytest.raises(DomainMismatch):
+                update(u.V)
+
+
+def test_value_mask_with_floats_that_is_an_operand_is_copied_once():
+    """Other workarounds copy a mask that is also an input or the output. A cast is enough."""
+    v = Vector.from_coo([1], [-0.0], size=3)  # see _ignores_mask_value
+    w = Vector(float, 3)
+    A = Matrix.from_coo([0, 1], [0, 1], [-0.0, 2.0], nrows=3, ncols=3)  # see _copy_output
+    A.wait()
+    B = A.dup()
+    for update in [
+        lambda: w(v.V) << v,
+        lambda: w(v.V) << binary.second(v | v),
+        lambda: w(~v.V) << v,
+        lambda: A(A.V, replace=True) << binary.plus(A & B),
+    ]:
+        with gb.Recorder() as rec:
+            update()
+        assert sum("_new(" in call or "_dup(" in call for call in rec.data) == 1
+    assert w.isequal(Vector.from_coo([1], [-0.0], size=3))
+    assert A.isequal(Matrix.from_coo([1], [1], [4.0], nrows=3, ncols=3))
+
+
+def test_negative_zero_in_value_mask_that_is_a_view():
+    """The mask can be a Vector as a Matrix, or a Matrix as a Vector."""
+    v = Vector.from_coo([0, 1, 2], [-0.0, 0.0, 2.0], size=4)
+    A = Matrix(int, 4, 1)
+    A(v._as_matrix().V) << 1
+    assert A.isequal(Matrix.from_coo([2], [0], [1], nrows=4, ncols=1))
+    A(~v._as_matrix().V) << A.apply(unary.ainv)
+    assert A.isequal(Matrix.from_coo([2], [0], [1], nrows=4, ncols=1))
+    w = Vector(int, 4)
+    w(~A.dup(float).apply(unary.ainv).new()._as_vector().V) << 1
+    assert w.isequal(Vector.from_coo([0, 1, 3], [1, 1, 1], size=4))
+    w(v._as_matrix()._as_vector().V, replace=True) << 2
+    assert w.isequal(Vector.from_coo([2], [2], size=4))
+    with pytest.raises(AttributeError):
+        A.T.V
 
 
 def test_ewise_into_iso_output():
