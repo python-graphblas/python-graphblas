@@ -370,7 +370,7 @@ function for each element. The first use of each kernel compiles it, typically i
 second, and kernels are cached on disk for later runs.
 
 By default, the JIT compiles nothing (``jit_c_control`` is ``"run"``). The first lifted
-operator that needs a kernel turns it on, for the rest of the process and for every
+operator that needs a kernel normally turns it on, for the rest of the process and for every
 operation. :ref:`suitesparse_jit` explains the setting, how to keep the JIT off, and why
 processes running at the same time need separate caches.
 
