@@ -1,7 +1,13 @@
-# This file imports pandas, so it should only be imported when formatting
+# The reprs show the values in a table that looks like a pandas DataFrame, but pandas is not
+# needed. If it is installed, its display options apply (see _DISPLAY_DEFAULTS for which).
+import builtins
+import html
+import shutil
+from typing import NamedTuple
+
 import numpy as np
 
-from .. import _config_bool, backend, monoid, unary
+from .. import _config_bool, backend, unary
 from ..dtypes import BOOL
 from ..exceptions import OutOfMemory
 from .infix import _is_literal
@@ -14,6 +20,22 @@ try:
     has_pandas = True
 except ImportError:  # pragma: no cover (import)
     has_pandas = False
+
+# The display options of pandas that apply, with their defaults. pandas shows as many columns
+# as fit in a terminal, but 20 in a Jupyter kernel, which it recognizes in this way.
+_ipython = getattr(builtins, "get_ipython", None)
+_DISPLAY_DEFAULTS = {
+    "max_rows": 60,
+    "min_rows": 10,
+    "max_columns": 20 if hasattr(_ipython and _ipython(), "kernel") else 0,
+    "width": 80,
+    "expand_frame_repr": True,
+    "precision": 6,
+    "max_colwidth": 50,
+    "float_format": None,
+}
+# The most rows or columns to show when an option says that there is no limit
+_NO_LIMIT = 150
 
 # This was written by a complete novice at CSS.
 # If you can help make it better, please do!
@@ -120,6 +142,25 @@ table.dataframe {
 """
 
 
+# What pandas writes before the rows of a DataFrame in a notebook
+_TABLE_START = """<div>
+<style scoped>
+    .dataframe tbody tr th:only-of-type {
+        vertical-align: middle;
+    }
+
+    .dataframe tbody tr th {
+        vertical-align: top;
+    }
+
+    .dataframe thead th {
+        text-align: right;
+    }
+</style>
+<table border="1" class="dataframe">
+  <thead>"""
+
+
 def _update_matrix_array(arr, matrix, rows, row_offset, columns, column_offset, *, mask=None):
     if rows is None and columns is None:
         if mask is None:
@@ -139,22 +180,15 @@ def _update_matrix_array(arr, matrix, rows, row_offset, columns, column_offset, 
         if type(matrix) is TransposedMatrix:
             parent = matrix._matrix
             submatrix = Matrix(parent.dtype, parent._nrows, parent._ncols, name="")
-            if parent._nvals > 0:  # pragma: no branch
-                # Get val to support iso-valued matrices
-                val = parent.reduce_scalar(monoid.any, allow_empty=False).new(name="")
-                submatrix(parent.S)[columns, rows] = val
-                submatrix(submatrix.S)[...] = parent
+            submatrix[columns, rows] = parent[columns, rows].new(name="")
             if row_offset is not None or column_offset is not None:
                 submatrix = submatrix[column_offset:, row_offset:].new(name="")
             submatrix = submatrix.T
         else:
             if mask is None:
+                # Extract and assign need no operator, which a UDT lacks without Numba
                 submatrix = Matrix(matrix.dtype, matrix._nrows, matrix._ncols, name="")
-                # Get val to support iso-valued matrices
-                if matrix._nvals > 0:
-                    val = matrix.reduce_scalar(monoid.any).new(name="")
-                    submatrix(matrix.S)[rows, columns] = val
-                    submatrix(submatrix.S)[...] = matrix
+                submatrix[rows, columns] = matrix[rows, columns].new(name="")
             else:
                 submatrix = Matrix("UINT8", matrix._nrows, matrix._ncols, name="")
                 if mask.structure:
@@ -191,12 +225,9 @@ def _update_vector_array(arr, vector, columns, column_offset, *, mask=None):
                 subvector(vector.V)[...] = 0 if mask.complement else 1
     else:
         if mask is None:
+            # Extract and assign need no operator, which a UDT lacks without Numba
             subvector = Vector(vector.dtype, vector._size, name="")
-            # Get val to support iso-valued vectors
-            if vector._nvals > 0:
-                val = vector.reduce(monoid.any).new(name="")
-                subvector(vector.S)[columns] = val
-                subvector(subvector.S)[...] = vector
+            subvector[columns] = vector[columns].new(name="")
         else:
             subvector = Vector("UINT8", vector._size, name="")
             if mask.structure:
@@ -219,52 +250,249 @@ def _update_vector_array(arr, vector, columns, column_offset, *, mask=None):
         arr[0, cols[np.isnan(vals)]] = "nan"
 
 
-def _get_max_columns():
-    max_columns = pd.options.display.max_columns
-    if max_columns == 0:
-        # We are probably in a terminal and pandas will automatically size the data correctly.
-        # In this case, let's get a sufficiently large amount of data to show and defer to pandas.
-        max_columns = 150
-    return max_columns
+class _Table(NamedTuple):
+    """The text of a repr's table: what a pandas DataFrame was used for."""
+
+    index: list  # The corner, then the label of each row
+    columns: list  # For each column, a list of its header and its cells
+    row_dots: int | None = None  # The row that "..." goes before, if rows are left out
+    col_dots: int | None = None
 
 
-def _with_ellipsis_row(df):
-    """Return a copy of ``df`` with a last row of "...", marking entries it does not show.
+def _display_option(name):
+    """Return pandas' display.<name> option, or its default when pandas is not installed."""
+    if has_pandas:
+        return pd.get_option(f"display.{name}")
+    return _DISPLAY_DEFAULTS[name]
 
-    pandas 3.1 deprecates setting a str into a new row of a numeric column (Pandas4Warning),
-    so the columns are made object first, as the "..." would make them anyway.
+
+def _display_limits():
+    """Return the most rows to show whole, the rows to show of more, and the most columns.
+
+    pandas takes None as no limit, but a repr cannot read all 2**60 rows of a Matrix.
     """
-    df = df.astype(object)
-    df.loc["..."] = ["..."] * df.shape[1]
-    return df
+    max_rows = _display_option("max_rows")
+    min_rows = _display_option("min_rows")
+    max_columns = _display_option("max_columns")
+    if max_rows is None:
+        max_rows = min_rows = _NO_LIMIT
+    elif max_rows == 0:  # As many as fit the terminal, with the header, dots and prompt
+        max_rows = min_rows = max(shutil.get_terminal_size().lines - 3, 1)
+    # A max_columns of 0 is as many as fit the terminal, which is for the renderer to work out
+    return max_rows, min(min_rows or max_rows, max_rows), max_columns or _NO_LIMIT
 
 
-def _get_chunk(length, min_length, max_length):
+def _get_chunk(length, max_length, num_shown):
+    """Return which of ``length`` rows or columns to show, and how to read them.
+
+    If there are more than ``max_length``, these are the first and last ``num_shown // 2``.
+    Returns their positions, the groups to read as (positions, offset into the table), and
+    the place of the dots.
+    """
     if length <= max_length:
-        chunk = list(range(length))
-        chunk_groups = [(None, None)]
+        return list(range(length)), [(None, None)], None
+    half = num_shown // 2
+    if half == 0:
+        return [0], [([0], None)], 1
+    first = list(range(half))
+    last = list(range(length - half, length))
+    return first + last, [(first, None), (last, length - 2 * half)], half
+
+
+def _to_str(val):
+    """Like ``str(val)``, but NumPy scalars in a list, tuple or array show as plain numbers."""
+    if isinstance(val, (list, np.ndarray)):
+        return f"[{', '.join(map(_to_str, val))}]"
+    if isinstance(val, tuple):
+        return f"({', '.join(map(_to_str, val))}{',' * (len(val) == 1)})"
+    return str(val).translate({9: r"\t", 10: r"\n", 13: r"\r"})
+
+
+def _format_cells(vals):
+    """Format each value by itself. None is a missing value."""
+    precision = _display_option("precision")
+    float_format = _display_option("float_format")
+    rv = []
+    for val in vals:
+        if val is None:
+            cell = ""
+        elif isinstance(val, (float, complex)) and val != val:
+            cell = " NaN"
+        elif not isinstance(val, float):
+            cell = f" {_to_str(val)}"
+        elif float_format is not None:
+            cell = float_format(val)
+        else:
+            cell = f"{val: .{precision}f}"
+            if "." in cell:
+                cell = cell.rstrip("0")
+                if cell.endswith("."):
+                    cell += "0"
+        rv.append(cell)
+    return rv
+
+
+def _format_inexact(vals):
+    """Format an array of floats or complex numbers alike, by the rules of pandas.
+
+    They get the fewest decimals that lose none of the ``display.precision`` digits, or
+    scientific notation if a number is too small for that, or too large and long.
+    """
+    if (float_format := _display_option("float_format")) is not None:
+        return ["NaN" if val != val else float_format(val) for val in vals]
+    precision = _display_option("precision")
+    is_complex = vals.dtype.kind == "c"
+    numbers = [*vals.real.tolist(), *vals.imag.tolist()] if is_complex else vals.tolist()
+
+    def format_as(kind):
+        rv = ["NaN" if x != x else f"{x: .{precision}{kind}}" for x in numbers]
+        decimals = [s for s in rv if "." in s and "e" not in s]
+        if zeros := min((len(s) - len(s.rstrip("0")) for s in decimals), default=0):
+            rv = [s[:-zeros] if "." in s else s for s in rv]
+            rv = [f"{s}0" if s.endswith(".") else s for s in rv]
+        if is_complex:
+            width = max(map(len, rv)) - 1
+            rv = [
+                f"{real}{'-' if imag[0] == '-' else '+'}{imag.lstrip(' -'):>{width}}j"
+                for real, imag in zip(rv[: vals.size], rv[vals.size :], strict=True)
+            ]
+        return rv
+
+    rv = format_as("f")
+    size = np.abs(vals)
+    if ((size > 0) & (size < 10.0**-precision)).any() or (
+        (size > 1e6).any() and max(map(len, rv)) > precision + 6
+    ):
+        rv = format_as("e")
+    return rv
+
+
+def _make_column(header, cells):
+    max_width = _display_option("max_colwidth")
+    if max_width is not None and max_width > 3:
+        cells = [s if len(s) <= max_width else f"{s[: max_width - 3]}..." for s in cells]
+    return [header, *cells]
+
+
+def _make_dense_table(arr, rows, columns, row_dots, col_dots):
+    width = max((len(str(j)) for j in columns), default=0)
+    return _Table(
+        ["", *map(str, rows)],
+        [
+            _make_column(str(j).ljust(width), _format_cells(vals))
+            for j, vals in zip(columns, arr.T, strict=True)
+        ],
+        row_dots,
+        col_dots,
+    )
+
+
+def _make_coo_table(arrays, is_truncated):
+    columns = []
+    for name, vals in arrays.items():
+        # With dots or the values of a UDT, a column is not one of numbers
+        kind = "O" if is_truncated or vals.ndim > 1 else vals.dtype.kind
+        if kind in "fc":
+            cells = _format_inexact(vals)
+        elif kind in "iu":
+            cells = [f"{val: d}" for val in vals.tolist()]
+        else:
+            cells = _format_cells(vals.tolist() + ["..."] * is_truncated)
+        columns.append(_make_column(f" {name}" if kind in "biufc" else name, cells))
+    index = ["", *map(str, range(vals.shape[0]))]
+    if is_truncated:
+        index.append("...")
+    return _Table(index, columns)
+
+
+def _get_text_columns(table):
+    """Return the index and columns with dots where some are left out, each padded to a width."""
+    columns = [table.index, *table.columns]
+    if table.col_dots is not None:
+        columns.insert(table.col_dots + 1, [" ..."] * len(table.index))
+    rv = []
+    for i, column in enumerate(columns):
+        justify = str.rjust if i else str.ljust
+        width = max(map(len, column))
+        column = [justify(s, width) for s in column]
+        if table.row_dots is not None:
+            column.insert(table.row_dots + 1, justify("..." if width > 3 else "..", width))
+            column = [s.ljust(2) for s in column]  # The dots may be the widest
+        rv.append(column)
+    return rv
+
+
+def _limit_columns(table, num_shown):
+    """Leave out middle columns if there are more than ``num_shown``."""
+    if num_shown >= len(table.columns):
+        return table
+    half = num_shown // 2
+    return table._replace(columns=table.columns[:half] + table.columns[-half:], col_dots=half)
+
+
+def _render_text(table):
+    expand = _display_option("expand_frame_repr")
+    fit = _display_option("max_columns") == 0
+    if fit:
+        terminal_width = shutil.get_terminal_size().columns
+        table = _limit_columns(table, terminal_width)
+        if expand:
+            # Leave out middle columns until the table is narrower than the terminal
+            widths = [len(column[0]) for column in _get_text_columns(table)]
+            excess = sum(widths) + len(widths) - terminal_width
+            while excess > 0 and len(widths) > 1:
+                excess -= widths.pop(round(len(widths) / 2)) + 1
+            table = _limit_columns(table, max(len(widths) - 1, 2))
+    index, *columns = _get_text_columns(table)
+    blocks = [[index]]
+    if expand and not fit:
+        # Put the columns that do not fit in display.width below the others
+        limit = _display_option("width") or shutil.get_terminal_size().columns
+        room = limit - len(index[0]) - 1
+        used = 0
+        for i, column in enumerate(columns, 1):
+            width = len(column[0]) + 1
+            used += width
+            if i > 1 and used + (1 if i == len(columns) else 2) > room:
+                blocks[-1].append([" \\"] + ["  "] * (len(index) - 1))
+                blocks.append([index])
+                used = width
+            blocks[-1].append(column)
+        if len(blocks) > 1:
+            blocks[-1].append([" "] * len(index))
     else:
-        half = min_length // 2
-        first_chunk = list(range(half))
-        second_chunk = list(range(length - half, length))
-        chunk = list(range(max_length + 1))
-        chunk[-half:] = second_chunk
-        chunk_groups = [(first_chunk, None), (second_chunk, length - len(chunk))]
-    return chunk, chunk_groups
+        blocks[0].extend(columns)
+    return "\n\n".join("\n".join(map(" ".join, zip(*block, strict=True))) for block in blocks)
 
 
-def _get_matrix_dataframe(matrix, max_rows, min_rows, max_columns, *, mask=None):
-    if not has_pandas:
-        return
-    if max_rows is None:  # pragma: no branch
-        max_rows = pd.options.display.max_rows
-    if min_rows is None:  # pragma: no branch
-        min_rows = pd.options.display.min_rows
-    if max_columns is None:  # pragma: no branch
-        max_columns = _get_max_columns()
-    rows, row_groups = _get_chunk(matrix._nrows, min_rows, max_rows)
-    columns, column_groups = _get_chunk(matrix._ncols, max_columns, max_columns)
-    arr = np.full((len(rows), len(columns)), np.nan, dtype=object)
+def _render_html(table):
+    if _display_option("max_columns") == 0:
+        table = _limit_columns(table, shutil.get_terminal_size().columns)
+    lines = []
+
+    def add_row(cells, num_labels, attrs=""):
+        lines.append(f"    <tr{attrs}>")
+        for i, cell in enumerate(cells):
+            tag = "th" if i < num_labels else "td"
+            cell = html.escape(cell.strip(), quote=False).replace("  ", "&nbsp;&nbsp;")
+            lines.append(f"      <{tag}>{cell}</{tag}>")
+        lines.append("    </tr>")
+
+    header, *rows = zip(*_get_text_columns(table), strict=True)
+    if table.row_dots is not None:
+        rows[table.row_dots] = ["..."] * len(header)
+    add_row(header, len(header), ' style="text-align: right;"')
+    lines.extend(["  </thead>", "  <tbody>"])
+    for row in rows:
+        add_row(row, 1)
+    return "\n".join([_TABLE_START, *lines, "  </tbody>", "</table>", "</div>"])
+
+
+def _get_matrix_table(matrix, *, mask=None):
+    max_rows, min_rows, max_columns = _display_limits()
+    rows, row_groups, row_dots = _get_chunk(matrix._nrows, max_rows, min_rows)
+    columns, column_groups, col_dots = _get_chunk(matrix._ncols, max_columns, max_columns)
+    arr = np.full((len(rows), len(columns)), None, dtype=object)
     for row_group, row_offset in row_groups:
         for column_group, column_offset in column_groups:
             _update_matrix_array(
@@ -276,12 +504,13 @@ def _get_matrix_dataframe(matrix, max_rows, min_rows, max_columns, *, mask=None)
                 column_offset,
                 mask=mask,
             )
-    df = pd.DataFrame(arr, columns=columns, index=rows)
+    is_truncated = row_dots is not None or col_dots is not None
+    num_entries = sum(val is not None for val in arr.flat)
     if (
         (mask is None or mask.structure)
-        and df.shape != matrix.shape
+        and is_truncated
         and min(matrix._nvals, max_rows if matrix._nvals <= max_rows else min_rows)
-        > 2 * df.count().sum()
+        > 2 * num_entries
     ):
         # The data is sparse and it's better to show in COO format.
         num_rows = matrix._nvals if matrix._nvals <= max_rows else min_rows
@@ -291,79 +520,63 @@ def _get_matrix_dataframe(matrix, max_rows, min_rows, max_columns, *, mask=None)
             rows, cols, vals = _head(matrix, num_rows)
         if mask is not None:
             if mask.complement:
-                vals = np.zeros(vals.size, dtype=np.uint8)
+                vals = np.zeros(len(vals), dtype=np.uint8)
             else:
-                vals = np.ones(vals.size, dtype=np.uint8)
-        df = pd.DataFrame({"row": rows, "col": cols, "val": vals})
-        if num_rows < matrix._nvals:
-            df = _with_ellipsis_row(df)
-        return df
-    if mask is not None and not mask.structure and df.shape != matrix.shape:
+                vals = np.ones(len(vals), dtype=np.uint8)
+        return _make_coo_table({"row": rows, "col": cols, "val": vals}, num_rows < matrix._nvals)
+    if mask is not None and not mask.structure and is_truncated:
         # This performs more calculation and uses more memory than I would prefer.
         # Perhaps we could use the efficient "constant vector or matrix" trick.
         nonzero = matrix.apply(unary.one["UINT8"]).new(mask=matrix.V, name="")
         num_rows = matrix._nvals if matrix._nvals <= max_rows else min_rows
-        if min(nonzero._nvals, num_rows) > 2 * df.count().sum():
+        if min(nonzero._nvals, num_rows) > 2 * num_entries:
             rows, cols, vals = _head(nonzero, num_rows)
             if mask.complement:
                 if not vals.flags.writeable:  # pragma: no cover (safety)
                     vals = vals.copy()
                 vals[:] = 0
-            df = pd.DataFrame({"row": rows, "col": cols, "val": vals})
-            if num_rows < nonzero._nvals:
-                df = _with_ellipsis_row(df)
-            return df
-    return df.where(pd.notna(df), "")
+            return _make_coo_table(
+                {"row": rows, "col": cols, "val": vals}, num_rows < nonzero._nvals
+            )
+    return _make_dense_table(arr, rows, columns, row_dots, col_dots)
 
 
-def _get_vector_dataframe(vector, max_rows, min_rows, max_columns, *, mask=None):
-    if not has_pandas:
-        return
-    if max_rows is None:  # pragma: no branch
-        max_rows = pd.options.display.max_rows
-    if min_rows is None:  # pragma: no branch
-        min_rows = pd.options.display.min_rows
-    if max_columns is None:  # pragma: no branch
-        max_columns = _get_max_columns()
-    columns, column_groups = _get_chunk(vector._size, max_columns, max_columns)
-    arr = np.full((1, len(columns)), np.nan, dtype=object)
+def _get_vector_table(vector, *, mask=None):
+    max_rows, min_rows, max_columns = _display_limits()
+    columns, column_groups, col_dots = _get_chunk(vector._size, max_columns, max_columns)
+    arr = np.full((1, len(columns)), None, dtype=object)
     for column_group, column_offset in column_groups:
         _update_vector_array(arr, vector, column_group, column_offset, mask=mask)
-    df = pd.DataFrame(arr, columns=columns, index=[""])
+    is_truncated = col_dots is not None
+    num_entries = sum(val is not None for val in arr.flat)
     if (
         (mask is None or mask.structure)
-        and df.size != vector._size
+        and is_truncated
         and min(vector._nvals, max_rows if vector._nvals <= max_rows else min_rows)
-        > 2 * df.count().sum()
+        > 2 * num_entries
     ):
         # The data is sparse and it's better to show in COO format.
         num_rows = vector._nvals if vector._nvals <= max_rows else min_rows
         indices, vals = _head(vector, num_rows)
         if mask is not None:
             if mask.complement:
-                vals = np.zeros(vals.size, dtype=np.uint8)
+                vals = np.zeros(len(vals), dtype=np.uint8)
             else:
-                vals = np.ones(vals.size, dtype=np.uint8)
-        df = pd.DataFrame({"index": indices, "val": vals})
-        if num_rows < vector._nvals:
-            df = _with_ellipsis_row(df)
-        return df
-    if mask is not None and not mask.structure and df.size != vector._size:
+                vals = np.ones(len(vals), dtype=np.uint8)
+        return _make_coo_table({"index": indices, "val": vals}, num_rows < vector._nvals)
+    if mask is not None and not mask.structure and is_truncated:
         # This performs more calculation and uses more memory than I would prefer.
         # Perhaps we could use the efficient "constant vector or matrix" trick.
         nonzero = vector.apply(unary.one["UINT8"]).new(mask=vector.V, name="")
         num_rows = vector._nvals if vector._nvals <= max_rows else min_rows
-        if min(nonzero._nvals, num_rows) > 2 * df.count().sum():
+        if min(nonzero._nvals, num_rows) > 2 * num_entries:
             indices, vals = _head(nonzero, num_rows)
             if mask.complement:
                 if not vals.flags.writeable:  # pragma: no cover (safety)
                     vals = vals.copy()
                 vals[:] = 0
-            df = pd.DataFrame({"index": indices, "val": vals})
-            if num_rows < nonzero._nvals:
-                df = _with_ellipsis_row(df)
-            return df
-    return df.where(pd.notna(df), "")
+            return _make_coo_table({"index": indices, "val": vals}, num_rows < nonzero._nvals)
+    return _make_dense_table(arr, [""], columns, None, col_dots)
 
 
 def _head(x, n):
@@ -455,14 +668,8 @@ def vector_expression_header_html(matrix, expr):
     return create_header_html(name, keys, vals)
 
 
-def _format_html(name, header, df, collapse):
-    if has_pandas:
-        state = "" if collapse else " open"
-        with pd.option_context("display.show_dimensions", False, "display.large_repr", "truncate"):
-            details = df._repr_html_()
-    else:
-        state = ""
-        details = "<em>(Install</em> <tt>pandas</tt> <em>to see a preview of the data)</em>"
+def _format_html(name, header, table, collapse):
+    state = "" if collapse else " open"
     return (
         "<div>"
         f"{CSS_STYLE}"
@@ -470,50 +677,30 @@ def _format_html(name, header, df, collapse):
         '<summary class="gb-arg-summary">'
         f"<tt>{name}</tt>{header}"
         "</summary>"
-        f"{details}"
+        f"{_render_html(table)}"
         "</details>"
         "</div>"
     )
 
 
-def format_matrix_html(
-    matrix,
-    *,
-    max_rows=None,
-    min_rows=None,
-    max_columns=None,
-    mask=None,
-    collapse=False,
-    expr=None,
-):
+def format_matrix_html(matrix, *, mask=None, collapse=False, expr=None):
     if expr is not None:
         header = matrix_expression_header_html(matrix, expr)
         name = "__EXPR__"
     else:
         header = matrix_header_html(matrix, mask=mask)
         name = (matrix if mask is None else mask)._name_html
-    df = _get_matrix_dataframe(matrix, max_rows, min_rows, max_columns, mask=mask)
-    return _format_html(name, header, df, collapse)
+    return _format_html(name, header, _get_matrix_table(matrix, mask=mask), collapse)
 
 
-def format_vector_html(
-    vector,
-    *,
-    max_rows=None,
-    min_rows=None,
-    max_columns=None,
-    mask=None,
-    collapse=False,
-    expr=None,
-):
+def format_vector_html(vector, *, mask=None, collapse=False, expr=None):
     if expr is not None:
         header = vector_expression_header_html(vector, expr)
         name = "__EXPR__"
     else:
         header = vector_header_html(vector, mask=mask)
         name = (vector if mask is None else mask)._name_html
-    df = _get_vector_dataframe(vector, max_rows, min_rows, max_columns, mask=mask)
-    return _format_html(name, header, df, collapse)
+    return _format_html(name, header, _get_vector_table(vector, mask=mask), collapse)
 
 
 def format_scalar_html(scalar, expr=None):
@@ -680,47 +867,35 @@ def create_header(type_name, keys, vals, *, lower_border=False, name="", quote=T
     return "\n".join(lines)
 
 
-def format_matrix(matrix, *, max_rows=None, min_rows=None, max_columns=None, mask=None, expr=None):
+def format_matrix(matrix, *, mask=None, expr=None):
     name, keys, vals = matrix_info(matrix, mask=mask, expr=expr, for_html=False)
     header = create_header(
         name,
         keys,
         vals,
-        lower_border=has_pandas,
+        lower_border=True,
         name=matrix.name if mask is None else mask.name,
     )
-    if has_pandas:
-        df = _get_matrix_dataframe(matrix, max_rows, min_rows, max_columns, mask=mask)
-        if 0 not in matrix.shape:
-            with pd.option_context(
-                "display.show_dimensions", False, "display.large_repr", "truncate"
-            ):
-                df_repr = df.__repr__()
-            return f"{header}\n{df_repr}"
-    return header
+    if 0 in matrix.shape:
+        return header
+    return f"{header}\n{_render_text(_get_matrix_table(matrix, mask=mask))}"
 
 
-def format_vector(vector, *, max_rows=None, min_rows=None, max_columns=None, mask=None, expr=None):
+def format_vector(vector, *, mask=None, expr=None):
     name, keys, vals = vector_info(vector, mask=mask, expr=expr, for_html=False)
     header = create_header(
         name,
         keys,
         vals,
-        lower_border=has_pandas,
+        lower_border=True,
         name=vector.name if mask is None else mask.name,
     )
-    if has_pandas:
-        df = _get_vector_dataframe(vector, max_rows, min_rows, max_columns, mask=mask)
-        if vector._size > 0:
-            if df.columns[0] != "index":
-                df.columns.name = "index"
-                df.index = ["value"]
-            with pd.option_context(
-                "display.show_dimensions", False, "display.large_repr", "truncate"
-            ):
-                df_repr = df.__repr__()
-            return f"{header}\n{df_repr}"
-    return header
+    if vector._size == 0:
+        return header
+    table = _get_vector_table(vector, mask=mask)
+    if table.index == ["", ""]:  # One row, as opposed to the COO form
+        table = table._replace(index=["index", "value"])
+    return f"{header}\n{_render_text(table)}"
 
 
 def _format_infix_expression(expr, header, expr_name):
@@ -866,7 +1041,7 @@ def format_matrix_infix_expression_html(expr):
     expr_html = expr._format_expr_html()
     header = create_header_html(
         expr_html,
-        ["nrows", "ncols", "right_dtype", "left_dtype"],
+        ["nrows", "ncols", "left_dtype", "right_dtype"],
         [expr._nrows, expr._ncols, expr.left.dtype, expr.right.dtype],
     )
     return _format_infix_expression(expr, header, expr_html)

@@ -60,7 +60,7 @@ To run python-graphblas in the browser with [Pyodide](https://pyodide.org), see 
 
 The following are not required by python-graphblas, but may be needed for certain functionality to work.
 
-- `pandas` – required for nicer `__repr__`;
+- `pandas` – its display options apply to `__repr__` when it is installed;
 - `matplotlib` – required for basic plotting of graphs;
 - `scipy` – used in `io` module to read/write `scipy.sparse` format;
 - `networkx` – used in `io` module to interface with `networkx` graphs.
