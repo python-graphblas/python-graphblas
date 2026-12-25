@@ -206,9 +206,10 @@ jobs:
             echo "KMP_DUPLICATE_LIB_OK=TRUE" >> "$GITHUB_ENV"
           fi
 
-          # Decide whether to install numba and sparse.
+          # Decide whether to install numba and the packages that depend on it.
           # Random skip: pypy always, 20% on Windows, 40% on other OSes (unless notebooks).
           awkward=awkward${akver}
+          datashade=""
           if [[ ${{ contains(steps.pyver.outputs.selected, 'pypy') }} == true ||
                 ( ${{ matrix.slowtask != 'notebooks'}} == true && (
                   ( ${{ matrix.os == 'windows-latest' }} == true && $(python -c 'import random ; print(random.random() < .2)') == True ) ||
@@ -236,6 +237,10 @@ jobs:
             sparsever=NA
           else
             numba=numba${numbaver}
+            # graphblas.viz.datashade's dependencies, which the notebooks job installs so its
+            # tests run and count for coverage. datashader depends on numba, so they come
+            # only where numba does.
+            datashade="datashader holoviews hvplot bokeh"
             if [[ $sparsever == "NA" ]] ; then
               sparse=""
             else
@@ -268,6 +273,7 @@ jobs:
             ${{ matrix.slowtask == 'pytest_bizarro' && 'black' || '' }} \
             ${{ matrix.slowtask == 'notebooks' && 'matplotlib nbconvert jupyter "ipython>=7" drawsvg' || '' }} \
             ${{ steps.sourcetype.outputs.selected == 'upstream' && 'cython' || '' }} \
+            ${{ matrix.slowtask == 'notebooks' && '${datashade}' || '' }} \
             ${graphblas} ${blas:+"$blas"} \
             ${interpreter} \
             ${{ matrix.os == 'windows-latest' && 'cmake' || 'm4' }} \
