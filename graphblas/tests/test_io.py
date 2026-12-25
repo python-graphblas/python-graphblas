@@ -1,6 +1,9 @@
 import functools
+import gc
+import itertools
 import sys
 import types
+import weakref
 from io import BytesIO, StringIO
 
 import numpy as np
@@ -8,7 +11,7 @@ import pytest
 
 import graphblas as gb
 from graphblas import Matrix, Vector, dtypes
-from graphblas.exceptions import GraphblasException
+from graphblas.exceptions import GraphblasException, OutputIsReadonly
 
 try:
     import networkx as nx
@@ -406,6 +409,101 @@ def test_from_scipy_sparse_keeps_signed_zeros(format):
     assert np.isnan(A.to_coo()[2]).all()
     if suitesparse and format != "coo":
         assert A.ss.is_iso
+
+
+# SuiteSparse 10 can read scipy's arrays in place
+can_borrow = suitesparse and hasattr(gb.core.lib, "GxB_load_Matrix_from_Container")
+
+
+@pytest.mark.skipif("not ss")
+@pytest.mark.skipif("not can_borrow")
+@pytest.mark.parametrize("format", ["csr", "csc"])
+@pytest.mark.parametrize("index_dtype", [np.int32, np.int64])
+def test_from_scipy_sparse_in_place(format, index_dtype):
+    lib = gb.core.lib
+    cls = getattr(ss, f"{format}_array")
+    for dtype, shape in itertools.product([bool, np.int8, np.float64], [(3, 4), (0, 5), (5, 0)]):
+        a = cls(np.arange(shape[0] * shape[1]).reshape(shape) % 3, dtype=dtype)
+        a.indptr = a.indptr.astype(index_dtype)
+        a.indices = a.indices.astype(index_dtype)
+        for copy in [False, None]:
+            A = gb.io.from_scipy_sparse(a, copy=copy)
+            assert A.isequal(gb.io.from_scipy_sparse(a), check_dtype=True)
+            assert A.ss.format.startswith(format)
+            info = lib.GxB_Matrix_fprint(A.gb_obj[0], b"A", lib.GxB_SILENT, gb.core.NULL)
+            assert info == lib.GrB_SUCCESS
+    a = cls([[1.0, 0], [2, 3]])
+    A = gb.io.from_scipy_sparse(a, copy=False, name="A")
+    B = gb.io.from_scipy_sparse(a)
+    assert A.name == "A"
+    a.data[0] = 10
+    assert A[0, 0].new() == 10
+    assert B[0, 0].new() == 1
+    # The Matrix keeps the arrays alive, and only as long as it needs them
+    refs = [weakref.ref(x if x.base is None else x.base) for x in (a.indptr, a.indices, a.data)]
+    del a
+    gc.collect()
+    assert all(ref() is not None for ref in refs)
+    del A
+    gc.collect()
+    assert all(ref() is None for ref in refs)
+
+
+@pytest.mark.skipif("not ss")
+def test_from_scipy_sparse_cannot_read_in_place():
+    a = ss.csr_array([[1.0, 0, 2], [0, 3, 0]])
+    unsorted = ss.csr_array(([2.0, 1, 3], [2, 0, 1], [0, 2, 3]))
+    strided = a.copy()
+    strided.data = np.repeat(a.data, 2)[::2]
+    for b, match in [
+        (a.tocoo(), "only csr and csc"),
+        (unsorted, "not sorted, or repeat"),
+        (strided, "not all contiguous"),
+    ]:
+        if not can_borrow:
+            match = "always copies|10.0 or later"
+        with pytest.raises(ValueError, match=match):
+            gb.io.from_scipy_sparse(b, copy=False)
+        A = gb.io.from_scipy_sparse(b, copy=None)
+        A[0, 1] = 4  # a copy is not read-only
+        np.testing.assert_array_equal(A.to_dense(fill_value=0), [[1, 4, 2], [0, 3, 0]])
+
+
+@pytest.mark.skipif("not ss")
+@pytest.mark.skipif("not can_borrow")
+def test_from_scipy_sparse_in_place_is_read_only():
+    a = ss.csr_array([[1.0, 0], [2, 3]])
+    original = a.copy()
+    A = gb.io.from_scipy_sparse(a, copy=False)
+    B = Matrix.from_dense([[1.0, 2], [3, 4]])
+
+    def setitem():
+        A[0, 0] = 5
+
+    def delitem():
+        del A[0, 0]
+
+    for write in [
+        setitem,
+        delitem,
+        lambda: A(B.S, accum=gb.binary.plus) << B,
+        lambda: A.resize(3, 3),
+        lambda: A.ss.config.__setitem__("format", "by_col"),
+        A.ss.unpack,
+        lambda: A.ss.pack_csr(**B.ss.export("csr")),
+        # NumPy would free scipy's arrays
+        lambda: A.ss.export("csr", give_ownership=True),
+        lambda: A.ss.export("coor", give_ownership=True),
+    ]:
+        with pytest.raises(OutputIsReadonly, match="reads arrays it does not own"):
+            write()
+        assert (gb.io.to_scipy_sparse(A) != original).nnz == 0
+        assert (a != original).nnz == 0
+    C = A.dup()
+    C[0, 0] = 5
+    A.clear()
+    A[0, 0] = 5
+    assert (a != original).nnz == 0
 
 
 @pytest.mark.skipif("not ss")

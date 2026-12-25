@@ -75,6 +75,30 @@ that drop zero-weighted edges. The conversion from python-graphblas to scipy.spa
 zero-weighted edges, but the user should be aware of the potential for errors occurring when zero-weighted
 edges are handled by scipy.sparse.
 
+.. _scipy-zero-copy:
+
+Reading scipy.sparse arrays without a copy
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``gb.io.from_scipy_sparse(A, copy=False)`` returns a Matrix that reads the arrays of ``A`` in place
+instead of copying them, which saves memory:
+
+.. code-block:: python
+
+    >>> A = scipy.sparse.csr_array([[0, 1.5], [2.5, 0]])
+    >>> M = gb.io.from_scipy_sparse(A, copy=False)
+    >>> M.reduce_scalar().value
+    4.0
+
+The Matrix is read-only: ``M[0, 0] = 1`` raises :class:`~graphblas.exceptions.OutputIsReadonly`. Use
+``M.dup()`` to get a copy that can change. It shares its memory with ``A``, so a change to ``A.data``
+shows in it. **Do not change the structure of** ``A`` (``A.indices`` and ``A.indptr``, which methods such
+as ``A.eliminate_zeros()`` change in place) while the Matrix exists: using it could then crash Python.
+
+This needs the suitesparse backend with SuiteSparse:GraphBLAS 10.0 or later, and ``A`` in csr or csc
+format with sorted indices and no repeats (``A.sum_duplicates()`` makes them so). Otherwise
+``copy=False`` raises ValueError, and ``copy=None`` makes a copy.
+
 PyData.Sparse
 -------------
 
