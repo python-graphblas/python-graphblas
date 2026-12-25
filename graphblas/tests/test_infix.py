@@ -932,6 +932,9 @@ def test_other_powers_are_those_of_numpy(dtype):
     A = v.diag()
     for power in [0, 1, 3, 2.0, 0.5, np.int64(2)]:
         expected = np.power(values, power)  # old versions of ``**`` ignore the type of np.int64
+        if expected.dtype == np.int32:  # pragma: no cover (32-bit)
+            # NumPy's default integer there, but Python ints make INT64 for us
+            expected = expected.astype(np.int64)
         for x in [A, A.T, v]:
             result = (x**power).new()
             assert result.dtype == expected.dtype
