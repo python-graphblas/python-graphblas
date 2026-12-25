@@ -271,6 +271,24 @@ def check_values_size(values, dtype, count, is_iso, *, indptr=None, indices=None
         raise ValueError(f"values must have {count} or more elements of dtype {dtype}, not {have}")
 
 
+def cast_for_export(self, dtype):
+    """Return ``self.dup(dtype)`` if both types are built in, else ``self``.
+
+    GraphBLAS casts a float to an integer by saturating, and makes NaN 0. numpy's result for
+    a NaN or a value out of range depends on the platform. numpy still casts to or from a UDT,
+    in ``normalize_values``, since GraphBLAS does not.
+    """
+    if dtype is None:
+        return self
+    try:
+        dtype = lookup_dtype(dtype)
+    except ValueError:
+        return self  # not a GraphBLAS type, so leave it to ``normalize_values``, which raises
+    if dtype == self.dtype or dtype._is_udt or self.dtype._is_udt:
+        return self
+    return self.dup(dtype, name=self.name)
+
+
 def normalize_values(self, values, dtype, shape=None, is_iso=False):
     """Expand and/or update dtype of values array."""
     if dtype is not None:
