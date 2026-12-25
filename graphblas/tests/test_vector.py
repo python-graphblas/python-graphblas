@@ -1073,6 +1073,15 @@ def test_reduce_agg_count_exists_outputs(v):
     assert w.reduce(agg.mean).new() == 1
 
 
+@pytest.mark.parametrize(("dtype", "big"), [("FP32", 2.0**65), ("FP64", 2.0**511)])
+def test_sample_variance_of_large_values(dtype, big):
+    """The square of the sum overflows here, and the sum of the squares does not."""
+    v = Vector.from_coo(range(4), [big, 0, big, 0], dtype=dtype)
+    assert v.reduce(agg.stds).new().isclose(big / 3**0.5, rel_tol=1e-6)
+    A = v._as_matrix()
+    assert A.reduce_columnwise(agg.stds).new()[0].new().isclose(big / 3**0.5, rel_tol=1e-6)
+
+
 def test_reduce_agg_logaddexp2_integers():
     """logaddexp2 on integers computes 2**x in floating point, as on floats."""
     v = Vector.from_coo([0, 1], [-1, -1])
@@ -1231,6 +1240,21 @@ def test_reduce_agg_sum_of_squares_is_exact():
     r = Vector.from_coo([0, 1], [1, 1])
     r(v.S, accum=binary.plus) << A.reduce_rowwise(agg.sum_of_squares)
     assert r.to_coo()[1].tolist() == [x**2 + 5, 10]
+
+
+@pytest.mark.skipif("not dtypes._supports_complex")
+def test_reduce_agg_composite_real_result_of_complex():
+    """A composite aggregator with a real result still reduces complex values as complex."""
+    mean_abs = agg.Aggregator(
+        "mean_abs",
+        composite=[agg.count, agg.L1norm],
+        finalize=lambda c, x, opts: binary.truediv(x & c),
+        types=[unary.abs],
+    )
+    v = Vector.from_coo([0, 1], [3 + 4j, 1j])
+    result = v.reduce(mean_abs).new()
+    assert result.dtype == "FP64"
+    assert result == 3
 
 
 def test_reduce_agg_argminmax(v):
