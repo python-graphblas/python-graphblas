@@ -250,8 +250,10 @@ def test_build(v):
     v.build([1, 2, 5], [2, 3, 4], clear=True)
     assert v.nvals == 3
     v.clear()
-    with pytest.raises(IndexOutOfBound):
+    with pytest.raises(IndexOutOfBound, match="index 11 is out of range for size=7"):
         v.build([0, 11], [1, 1])
+    with pytest.raises(IndexOutOfBound, match="index 7 is out of range for size=7"):
+        Vector.from_coo([0, 7], 1, size=7)  # one value for all
     w = Vector(int, size=3)
     w.build([0, 11], [1, 1], size=12)
     assert w.isequal(Vector.from_coo([0, 11], [1, 1]))

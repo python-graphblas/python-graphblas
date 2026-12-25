@@ -122,7 +122,7 @@ def test_from_coo():
     with pytest.raises(ValueError, match="Duplicate indices found"):
         # Duplicate indices requires a dup_op
         Matrix.from_coo([0, 1, 1], [2, 1, 1], [True, True, True])
-    with pytest.raises(IndexOutOfBound):
+    with pytest.raises(IndexOutOfBound, match="column index 2 is out of range for ncols=2"):
         # Specified ncols can't hold provided indexes
         Matrix.from_coo([0, 1, 3], [1, 1, 2], [12.3, 12.4, 12.5], nrows=17, ncols=2)
     with pytest.raises(ValueError, match="No row indices provided. Unable to infer nrows."):
@@ -318,8 +318,10 @@ def test_build(A):
     A.build([1, 2, 5], [1, 2, 3], [2, 3, 4], clear=True)
     assert A.nvals == 3
     A.clear()
-    with pytest.raises(IndexOutOfBound):
+    with pytest.raises(IndexOutOfBound, match="row index 11 is out of range for nrows=7"):
         A.build([0, 11], [0, 0], [1, 1])
+    with pytest.raises(IndexOutOfBound, match="column index 11 is out of range for ncols=7"):
+        Matrix.from_coo([0, 8], [11, 0], 1, nrows=9, ncols=7)  # one value for all
     B = Matrix(int, nrows=2, ncols=2)
     B.build([0, 11], [0, 0], [1, 1], nrows=12)
     assert B.isequal(Matrix.from_coo([0, 11], [0, 0], [1, 1], ncols=2))
