@@ -4285,6 +4285,15 @@ def test_ss_serialize(A):
 
 
 @pytest.mark.skipif("not suitesparse")
+def test_ss_serialize_every_builtin_dtype():
+    for name, dtype in vars(dtypes).items():
+        if type(dtype) is dtypes.DataType and not dtype._is_udt and name != "_INDEX":
+            A = Matrix(dtype, 2, 3)
+            B = Matrix.ss.deserialize(A.ss.serialize())
+            assert B.isequal(A, check_dtype=True)
+
+
+@pytest.mark.skipif("not suitesparse")
 def test_ss_config(A):
     d = {}
     for key in A.ss.config:
