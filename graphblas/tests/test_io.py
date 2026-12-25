@@ -484,6 +484,32 @@ def test_from_scipy_sparse_keeps_signed_zeros(format):
 
 
 @pytest.mark.skipif("not ss")
+@pytest.mark.parametrize("format", ["csr_array", "csc_array"])
+def test_from_scipy_sparse_invalid(format):
+    """Scipy accepts these changes to its arrays, but they would make an invalid Matrix."""
+
+    def change(attr, index, value):
+        a = getattr(ss, format)([[1.0, 0, 2], [0, 3, 4], [5, 6, 0]])
+        assert a.has_canonical_format  # scipy caches this
+        getattr(a, attr)[index] = value
+        return a
+
+    for attr, index, value in [
+        ("indices", -1, 3),  # past the last column (row)
+        ("indices", 0, -1),
+        ("indptr", 1, 5),  # more than the next index pointer
+        ("indptr", 0, 1),
+        ("indptr", -1, 7),  # more than the number of entries
+    ]:
+        a = change(attr, index, value)
+        with pytest.raises(ValueError, match="ind"):
+            gb.io.from_scipy_sparse(a)
+        a.data[:] = 7  # imported as iso
+        with pytest.raises(ValueError, match="ind"):
+            gb.io.from_scipy_sparse(a)
+
+
+@pytest.mark.skipif("not ss")
 @pytest.mark.parametrize("engine", ["auto", "scipy", "fast_matrix_market"])
 def test_matrix_market_sparse_duplicates(engine):
     if engine == "fast_matrix_market" and fmm is None:  # pragma: no cover (import)
