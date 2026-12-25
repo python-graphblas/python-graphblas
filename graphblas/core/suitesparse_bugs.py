@@ -25,10 +25,16 @@ _sort_indices          ``C(M.S) << A.apply(op)`` changes A, or ``A(M.S) <<``    
                        is wrong, if A is a new product such as ``B @ B``
 _sort_indices          ``semiring.ss.min_firstj(A @ B)`` and others like it    10.0.0
                        are wrong, if A is a new product and B is dense
-_copy_output           ``C(M.S, replace=True) << C.ewise_mult(B)`` corrupts C   not yet
+_copy_output           ``C(M.S, replace=True) << C.ewise_mult(B)`` corrupts C   10.6.0
                        if few of its rows have entries
 _turn_mask             ``C(M.S, accum) << A.ewise_mult(B)`` is wrong or        not yet
                        crashes if M is stored by column and C by row
+_reads_mask_once       ``w(v.S) << binary.second(v | v)`` is wrong if few       not yet
+                       elements of v have entries
+_ignores_mask_value    ``w(v.V) << v`` adds an entry to w if v has exactly      not yet
+                       one, which is False or 0
+_without_old_values    ``v.reduce(allow_empty=False)`` is not 0 if equal        not yet
+                       elements of v were set and all were deleted
 _avoid_dot_product     ``semiring.ss.min_firsti`` and others that return an     not yet
                        index are wrong if few rows of an operand have entries
 _cast_inputs           ``w(plus) << A @ v`` is wrong if A and v have            10.0.0
@@ -37,7 +43,11 @@ _replace_ignored_udts  ``A.reduce_rowwise(agg.count)`` crashes if A has every   
                        element, all with the same value of a large UDT
 _avoid_hash_method     ``w(m.S) << v @ A`` never returns if m is bitmap and a   not yet
                        row of A has more than 256 entries
-_fills_output          ``del w[0]; w[:] = 1`` leaves out an entry              not yet
+_fills_output          ``del w[0]; w[:] = 1`` leaves out an entry              10.6.0
+_fills_output          ``C[:] = 0; del C[0, 0]`` crashes or never returns, if  10.6.0
+                       C is a new product such as ``B @ B``
+_avoid_empty_rows      ``A[1, :] << v; A.reduce_rowwise()`` is wrong or         not yet
+                       crashes if v is empty, and A is empty after row 0
 prepare_to_remove      ``w[1] = 1; del w[1]`` crashes if w[1] was the only     not yet
                        element missing from w
 =====================  =======================================================  ========
@@ -120,7 +130,8 @@ def avoid_bugs(output, expr, mask, accum, replace, opts):
     elif method == "ewise_mult":
         if accum is None:
             if (
-                replace
+                _IS_BEFORE_10_6
+                and replace
                 and (mask.parent is output or any(arg is output for arg in args))
                 and _is_hypersparse(output)
             ):
@@ -130,14 +141,27 @@ def avoid_bugs(output, expr, mask, accum, replace, opts):
     elif method == "__setitem__" and accum is None:
         if _removes_one_element(expr) and _has_no_mask(mask):
             prepare_to_remove(output, *(0 if i is _ALL_INDICES else i.array[0] for i in args[1::2]))
-        elif _fills_output(output, expr, mask):
+        elif _IS_BEFORE_10_6 and _fills_output(output, expr, mask):
             output.wait()
+        elif output.ndim == 2 and _has_no_mask(mask):
+            mask = _avoid_empty_rows(output, expr)
+    elif method in {"reduce", "reduce_scalar"} and expr._is_cscalar:
+        args = _without_old_values(args)
     if (method in _SUMS or method == "outer") and _may_never_return(
         output, method, args, mask, opts
     ):
         opts = _avoid_hash_method(output, expr, mask, accum, replace, opts)
         if opts is None:
             return None, None, None
+    if (
+        mask is not None
+        and (mask.parent is args[0] or mask.parent is args[-1])  # the mask is also an input
+        and (
+            _reads_mask_once(output, method, args, mask, accum)
+            or _ignores_mask_value(method, mask, accum)
+        )
+    ):
+        mask = type(mask)(mask.parent.dup())
     return args, mask, opts
 
 
@@ -179,7 +203,11 @@ def _remove_element(x, handle, indices):
     if memory[0] >= 4 * math.prod(x.shape):
         empty = type(x)(x.dtype, *(1 for _ in indices))
         index_args = [arg for i in indices for arg in (ffi.new("GrB_Index*", i), 1)]
-        assign(handle, ffi.NULL, ffi.NULL, empty.gb_obj[0], *index_args, ffi.NULL)
+        mask = desc = ffi.NULL
+        if x.ndim == 2 and 1 in x.shape:  # the element is a whole row; see _avoid_empty_rows
+            no_mask = type(x)(bool, *x.shape)
+            mask, desc = no_mask.gb_obj[0], ss_lib.GrB_DESC_SC
+        assign(handle, mask, ffi.NULL, empty.gb_obj[0], *index_args, desc)
 
 
 def _removes_one_element(expr):
@@ -501,12 +529,63 @@ def _turn_mask(output, mask):
     return type(mask)(copy)
 
 
+def _reads_mask_once(output, method, args, mask, accum):
+    """Whether an element-wise add may have the same object as its mask and as both operands.
+
+    SuiteSparse:GraphBLAS then reads each value once, and gives it to the operator as both inputs.
+    This goes wrong for ``second``, since it does not read the first input of ``second``, and for an
+    operator of two types. A copy as the mask avoids it.
+
+    An accumulator does an element-wise add of the output and the result of the expression. That
+    result can be the output again, if ``apply`` or ``select`` returns its input unchanged.
+
+    Call this only if the mask is also an input.
+    """
+    if method in {"ewise_add", "ewise_union"}:
+        # The arguments are x and y, or x, left_default, y and right_default
+        return args[0] is args[len(args) // 2]
+    return accum is not None and method in {"apply", "select"} and mask.parent is output
+
+
+def _ignores_mask_value(method, mask, accum):
+    """Whether the update may copy the only entry of an object under its own value mask.
+
+    SuiteSparse:GraphBLAS may treat an object with one entry as iso, and then as a structural mask,
+    although it has not looked at the value. For a bitmap output that is empty, or whose entries
+    all have that value, ``w(v.V) << v`` then copies the entry even if it is False or 0. Versions
+    before 9.4 instead lose an entry that is True. A copy as the mask avoids both.
+
+    Call this only if the mask is also an input.
+    """
+    return (
+        mask.value
+        and accum is None
+        and method in {"__setitem__", "apply", "select"}
+        and mask.parent._nvals == 1
+    )
+
+
+def _without_old_values(args):
+    """Return the input of a reduction to a C scalar, or a new object if it has no entries.
+
+    If all entries of a bitmap object had the same value and were deleted, SuiteSparse:GraphBLAS
+    returns that value instead of the identity of the monoid. A result that can be empty, which is
+    a GrB_Scalar, does not have the bug.
+    """
+    x = _get_matrix(args[0])
+    return args if x._nvals else [type(x)(x.dtype, *x.shape)]
+
+
 def _fills_output(output, expr, mask):
     """Whether ``expr`` assigns a scalar to every element of ``output``.
 
     If the output has deletions that are not finished, SuiteSparse:GraphBLAS subtracts them from
-    the number of entries of the result. A smaller assign does not have the bug, and must not
-    wait, since a loop of them is much faster when their work is finished once.
+    the number of entries of the result. If the output is a new product, its indices may not be
+    sorted yet, and SuiteSparse:GraphBLAS still tries to sort them when the result is updated,
+    although a full object has none, and crashes. Waiting before the assign avoids both.
+
+    A smaller assign does not have these bugs, and must not wait, since a loop of them is much
+    faster when their work is finished once.
 
     A complemented value mask may select every element: it does if all its values are false.
     """
@@ -514,13 +593,83 @@ def _fills_output(output, expr, mask):
         "assign_" in expr.cfunc_name  # as in GxB_Vector_subassign_INT64, for a scalar
         and (mask is None or mask.complement and mask.value)
         and all(
-            # A slice does not have the bug. Its count is GxB_BACKWARDS or more
+            # A slice does not have the bugs. Its count is GxB_BACKWARDS or more
             index is _ALL_INDICES or size <= count.value < ss_lib.GxB_BACKWARDS
             for index, count, size in zip(
                 expr.args[1::2], expr.args[2::2], output.shape, strict=True
             )
         )
     )
+
+
+def _avoid_empty_rows(output, expr):
+    """Return a mask that selects everything if ``expr`` may append rows without entries.
+
+    A hypersparse Matrix has a list of the rows that have entries (or columns, if it is stored by
+    column). For an assign to the rows right after the last one in the list, SuiteSparse:GraphBLAS
+    appends all of them to the list, also those without entries. A later sum over such a row, as in
+    ``reduce_rowwise`` or ``mxv``, uses entries of the next row, or reads past the end of an array.
+
+    If there is a mask, it uses another method, which is right. That is slower for rows that have
+    entries, so return None for them. The complement of an empty mask selects everything, and needs
+    no memory for the rows, of which a hypersparse Matrix may have very many.
+
+    A value that is wider than the output has repeated indices, as in ``C[0, [0, 0, 1]] << v``. Only
+    the last of them counts, so a row of the output may be empty even if that of the value is not.
+    """
+    value = expr.args[0]
+    ndim = getattr(value, "ndim", 0)  # a C scalar of a UDT has no ndim
+    if ndim == 1:
+        # This is quick, so check it first
+        if value._nvals > 0 and value.shape <= _get_mask_shape(output, expr):
+            return None
+    elif ndim == 0 and not (expr.cfunc_name.endswith("assign_Scalar") and value._is_empty):
+        return None
+    if _get_option(output, ss_lib.GxB_SPARSITY_STATUS) in {ss_lib.GxB_BITMAP, ss_lib.GxB_FULL}:
+        return None  # these formats have no list; the call may still change the others
+    if ndim != 1:
+        is_by_row = _get_option(output, ss_lib.GxB_FORMAT) == ss_lib.GxB_BY_ROW
+        if expr.args[1 if is_by_row else 3] is _ALL_INDICES:
+            return None  # there is nothing to append to
+        if ndim == 2:
+            if expr.at and not value._is_transposed:
+                value = value.T  # for ``C(~M.V)[i, :] << v``, the value is v as a column
+            width, output_width = (x.shape[1 if is_by_row else 0] for x in (value, output))
+            if width < output_width:
+                return None  # only whole rows are appended
+            if width == output_width and not _has_empty_rows(value, is_by_row):
+                return None
+    return ~type(value if ndim == 1 else output)(bool, *_get_mask_shape(output, expr)).S
+
+
+def _has_empty_rows(x, is_by_row):
+    """Whether ``x`` has a row without entries, or a column if not ``is_by_row``."""
+    from .vector import Vector
+
+    size, width = x.shape if is_by_row else x.shape[::-1]
+    nvals = x._nvals
+    if nvals < size:
+        return True
+    if nvals > (size - 1) * width:
+        return False  # there are too many entries for fewer rows
+    # Multiply by a full Vector, which gives an entry for each row that has one. Call GraphBLAS
+    # directly, since this is done for each assign in a loop. If a call fails, we return True.
+    result = Vector(bool, size)
+    ones = Vector(bool, width)
+    handle = ones.gb_obj[0]
+    null = ffi.NULL
+    ss_lib.GrB_Vector_assign_BOOL(handle, null, null, True, ss_lib.GrB_ALL, width, null)
+    desc = ss_lib.GrB_DESC_T0 if is_by_row == x._is_transposed else null
+    ss_lib.GrB_mxv(
+        result.gb_obj[0],
+        null,
+        null,
+        ss_lib.GxB_ANY_PAIR_BOOL,
+        _get_matrix(x).gb_obj[0],
+        handle,
+        desc,
+    )
+    return result._nvals < size
 
 
 def _avoid_dot_product(opts):
