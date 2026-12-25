@@ -38,7 +38,7 @@ Semiring aggregators with UnaryOp applied to the final result:
 Vector norms:
     - L0norm (=count_nonzero), sum(x != 0).  Note: not a proper norm.
     - L1norm, sum(abs(x))
-    - L2norm (=hypot), sum(x**2)**0.5
+    - L2norm (=hypot), sum(abs(x)**2)**0.5
     - Linfnorm, max(abs(x))
 
 Composite aggregators (require multiple aggregation steps):
@@ -51,6 +51,10 @@ Composite aggregators (require multiple aggregation steps):
     - geometric_mean
     - harmonic_mean
     - root_mean_square
+
+On complex values, the norms, ``hypot``, ``varp``, ``vars``, ``stdp``, ``stds`` and
+``root_mean_square`` use ``abs(x)`` and return real values, as numpy does. ``sum_of_squares``
+adds ``x**2``, which is complex.
 
 Position aggregators:
     - first

@@ -1833,6 +1833,76 @@ def test_reduce_agg(A):
         B.reduce_scalar(agg.vars, allow_empty=False)
 
 
+@pytest.mark.skipif("not dtypes._supports_complex")
+@pytest.mark.parametrize("dtype", ["FC32", "FC64"])
+def test_reduce_agg_complex_norm_and_variance(dtype):
+    """On complex values, the norm and the variances are real and match numpy.
+
+    Regression: they squared ``x``, not ``abs(x)``, so ``L2norm`` of ``[1, 1j]`` was 0.
+    """
+    expected = {
+        agg.hypot: np.linalg.norm,
+        agg.L2norm: np.linalg.norm,
+        agg.varp: np.var,
+        agg.vars: lambda x: np.var(x, ddof=1),
+        agg.stdp: np.std,
+        agg.stds: lambda x: np.std(x, ddof=1),
+        agg.root_mean_square: lambda x: np.sqrt(np.mean(np.abs(x) ** 2)),
+    }
+    rng = np.random.default_rng(0)
+    vals = rng.standard_normal((4, 5)) + 1j * rng.standard_normal((4, 5))
+    vals[0, :2] = [1, 1j]
+    present = np.ones(vals.shape, bool)
+    present[0, 2:] = False
+    present[2] = False  # An empty row
+    rows, cols = present.nonzero()
+    A = Matrix.from_coo(rows, cols, vals[present], dtype=dtype, nrows=4, ncols=5)
+    mask = Vector.from_coo([0, 1, 2], True, size=4)
+    for aggr, func in expected.items():
+        real = "FP32" if dtype == "FC32" and aggr not in {agg.hypot, agg.L2norm} else "FP64"
+        assert aggr[dtype].return_type == real
+        by_row = {i: func(vals[i][present[i]]) for i in [0, 1, 3]}
+        w = Vector.from_coo(list(by_row), list(by_row.values()), dtype=real, size=4)
+        for expr in [A.reduce_rowwise(aggr), A.T.reduce_columnwise(aggr)]:
+            result = expr.new()
+            assert result.isclose(w, rel_tol=1e-5, check_dtype=True)
+        for expr in [A.reduce_columnwise(aggr), A.T.reduce_rowwise(aggr)]:
+            result = expr.new()
+            assert result.dtype == real
+            for j in range(5):
+                assert result[j].new().isclose(func(vals[:, j][present[:, j]]), rel_tol=1e-5)
+        result = A.reduce_scalar(aggr).new()
+        assert result.dtype == real
+        assert result.isclose(func(vals[present]), rel_tol=1e-5)
+        result = A[1, :].new().reduce(aggr).new()
+        assert result.dtype == real
+        assert result.isclose(by_row[1], rel_tol=1e-5)
+        # With a mask and an accumulator
+        result = Vector(real, size=4)
+        result[:] = 10
+        result(mask.S, binary.plus) << A.reduce_rowwise(aggr)
+        plus = Vector.from_coo(range(4), [10 + by_row[0], 10 + by_row[1], 10, 10], dtype=real)
+        assert result.isclose(plus, rel_tol=1e-5)
+        s = Scalar.from_value(10.0)
+        s(accum=binary.plus) << A.reduce_scalar(aggr)
+        assert s.isclose(10 + func(vals[present]), rel_tol=1e-5)
+        # As a part of another aggregator
+        twice = agg.Aggregator(
+            "twice",
+            composite=[aggr, aggr],
+            finalize=lambda x, y, opts: binary.plus(x & y),
+            types=[aggr],
+        )
+        assert A.reduce_rowwise(twice).new().isclose(binary.times(w, 2).new(), rel_tol=1e-5)
+        assert A.reduce_scalar(twice).new().isclose(2 * func(vals[present]), rel_tol=1e-5)
+        empty = Matrix(dtype, nrows=2, ncols=3)
+        assert empty.reduce_scalar(aggr).new().is_empty
+        assert empty.reduce_rowwise(aggr).new().nvals == 0
+    # The sum of squares does not take the absolute value
+    v = Vector.from_coo([0, 1], [1, 2j], dtype=dtype)
+    assert v.reduce(agg.sum_of_squares).new().isclose(-3)
+
+
 def test_reduce_agg_argminmax(A):
     # reduce_rowwise
     expected = Vector.from_coo([0, 1, 2, 3, 4, 5, 6], [1, 6, 5, 0, 5, 2, 4])

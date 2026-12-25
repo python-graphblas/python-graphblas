@@ -599,7 +599,6 @@ agg.logaddexp2 = Aggregator(
 # hypot = Aggregator('hypot', applybegin=unary.abs, monoid=semiring.numpy.hypot)
 
 agg.L0norm = agg.count_nonzero
-agg.L2norm = agg.hypot
 
 # On floats, `copysign(x, True)` is `fabs(x)`.  A BOOL `True`, unlike 1.0, keeps the semiring
 # typed on FP32 for FP32 input.  As a built-in op, the JIT compiles `copysign` into the
@@ -771,6 +770,62 @@ agg.root_mean_square = Aggregator(
     finalize=_root_mean_square_finalize,
     types=[binary.truediv, unary.sqrt],
 )
+
+
+def _by_parts(agg, updater, expr, opts, *, in_composite, real_agg, parts_agg, finalize):
+    """Reduce with ``real_agg``, except that a complex type gives a real result, as in numpy.
+
+    The sum of ``abs(x)**2`` is the sum of squares of the real parts plus that of the
+    imaginary parts. The variance, the mean of ``abs(x - mean(x))**2``, splits the same way.
+    So ``parts_agg`` reduces each of the two parts, and ``finalize`` is applied to their sum.
+    """
+    if agg.type.np_type.kind != "c":
+        return real_agg[agg.type]._new(updater, expr, in_composite=in_composite)
+    x = expr.args[0]
+    mask = updater.kwargs.get("mask")
+    results = []
+    for op in [unary.creal, unary.cimag]:
+        part = x.apply(op[agg.type]).new(**opts)
+        part_expr = getattr(part, expr.method_name)(parts_agg)
+        output = expr.construct_output(part_expr.dtype)
+        typed_agg = parts_agg[part.dtype]
+        results.append(typed_agg._new(output(mask=mask, **opts), part_expr, in_composite=True))
+    real, imag = results
+    result = binary.plus(real & imag)
+    if finalize is not None:
+        result = finalize(result.new(**opts))
+    if expr.cfunc_name == "GrB_Matrix_reduce_Aggregator":
+        updater << result
+    else:
+        _store_element(updater, result.new(**opts)[0], opts)
+    if in_composite:
+        parent = updater.parent
+        return parent._as_vector() if parent._is_scalar else parent
+
+
+# On complex values, these use `abs(x)**2`, not `x**2`, so the results are real, as numpy's are.
+# `sum_of_squares` does add `x**2`.
+_mean_of_squares = Aggregator(
+    "mean_of_squares",
+    composite=[agg.count, agg.sum_of_squares],
+    finalize=_mean_finalize,
+    types=[binary.truediv],
+)
+for _agg, _parts_agg, _finalize in [
+    (agg.hypot, agg.sum_of_squares, unary.sqrt),
+    (agg.varp, agg.varp, None),
+    (agg.vars, agg.vars, None),
+    (agg.stdp, agg.varp, unary.sqrt),
+    (agg.stds, agg.vars, unary.sqrt),
+    (agg.root_mean_square, _mean_of_squares, unary.sqrt),
+]:
+    _custom = partial(_by_parts, real_agg=_agg, parts_agg=_parts_agg, finalize=_finalize)
+    # `abs` last, for the result types: it turns FC64 into FP64 and keeps the others
+    _types = [*_agg._types_orig, unary.abs]
+    _new_agg = Aggregator(_agg.name, initval=_agg._initval_orig, custom=_custom, types=_types)
+    setattr(agg, _agg.name, _new_agg)
+del _agg, _parts_agg, _finalize, _custom, _types, _new_agg
+agg.L2norm = agg.hypot
 
 
 # Position recipes, for argmin, argmax, first, last, first_index and last_index.
