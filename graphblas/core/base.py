@@ -23,7 +23,7 @@ from .mask import (
     _check_mask,
 )
 from .operator import UNKNOWN_OPCLASS, binary_from_string, find_opclass, get_typed_op
-from .suitesparse_bugs import avoid_bugs, prepare_to_remove
+from .suitesparse_bugs import avoid_bugs, mask_without_floats, prepare_to_remove
 from .udt import _fused_store_expr, _scalar_accum_operand, _store_cast_op
 from .udt_deletes import HAS_BUG, DeletedEntries, jit_paused
 from .utils import _name_bad_index, _Pointer, libget, output_type
@@ -281,7 +281,7 @@ def _assign_literal(output, value, mask, accum, replace, opts):
     per iteration.
     """
     if mask is not None:
-        mask = _check_mask(mask, output, strict_kind=True)
+        mask = mask_without_floats(_check_mask(mask, output, strict_kind=True))
     if accum is None and (mask is None or mask.complement and mask.value):
         # When every element is assigned, SuiteSparse:GraphBLAS 10.5.3 subtracts unfinished
         # deletions from the new nvals. A complemented value mask may select every element.

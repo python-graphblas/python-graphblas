@@ -2,6 +2,7 @@
 
 ``BaseType._update`` calls ``avoid_bugs`` just before the GraphBLAS call that updates an object,
 and ``_delete_element`` calls ``prepare_to_remove`` just before the one that removes an element.
+``_assign_literal``, a shortcut that skips ``avoid_bugs``, calls ``mask_without_floats``.
 Each bug has one function here, and a test in ``test_suitesparse_bugs.py`` that fails without it.
 Both backends need them, since both use SuiteSparse:GraphBLAS, but the vanilla backend does not
 have the semirings of ``_avoid_dot_product``. 9.3.1 has all of these bugs but the one of
