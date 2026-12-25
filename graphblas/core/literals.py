@@ -207,8 +207,6 @@ def _gives_another_type(op, dtype):
     parameterized op is typed with its default parameters, as
     ``get_typed_op`` types it.
     """
-    if op is None:
-        return False
     try:
         if isinstance(op, ParameterizedUdf):
             op = op()

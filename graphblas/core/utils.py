@@ -554,7 +554,6 @@ def _autogenerate_code(
     specializer=None,
     begin="# Begin auto-generated code",
     end="# End auto-generated code",
-    callblack=True,
 ):
     """Super low-tech auto-code generation used by automethods.py and infixmethods.py."""
     with filepath.open() as f:  # pragma: no branch (flaky)
@@ -581,8 +580,7 @@ def _autogenerate_code(
         f.write(new_text)
     import subprocess
 
-    if callblack:
-        try:
-            subprocess.check_call(["black", filepath])
-        except FileNotFoundError:  # pragma: no cover (safety)
-            pass  # It's okay if `black` isn't installed; pre-commit hooks will do linting
+    try:
+        subprocess.check_call(["black", filepath])
+    except FileNotFoundError:  # pragma: no cover (safety)
+        pass  # It's okay if `black` isn't installed; pre-commit hooks will do linting
