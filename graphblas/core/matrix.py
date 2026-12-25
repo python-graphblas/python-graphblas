@@ -15,7 +15,7 @@ from ..exceptions import (
     check_status_carg,
 )
 from . import _supports_udfs, automethods, ffi, lib, utils
-from .base import BaseExpression, BaseType, _is_recording, call
+from .base import BaseExpression, BaseType, _copy_kept_accum, _is_recording, call
 from .descriptor import lookup as descriptor_lookup
 from .dtypes import _raise_dtype_or_arraylike
 from .expr import _ALL_INDICES, AmbiguousAssignOrExtract, IndexerResolver, InfixExprBase, Updater
@@ -856,6 +856,7 @@ class Matrix(BaseType):
             new_mat = ffi_new("GrB_Matrix*")
             rv = Matrix._from_obj(new_mat, self.dtype, self._nrows, self._ncols, name=name)
             call("GrB_Matrix_dup", [_Pointer(rv), self])
+            _copy_kept_accum(rv, self)
         return rv
 
     def diag(self, k=0, dtype=None, *, name=None, **opts):
