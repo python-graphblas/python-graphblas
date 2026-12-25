@@ -21,6 +21,7 @@ from ..utils import (
     _CArray,
     _distinct_buffers,
     _MatrixArray,
+    _ownable,
     _ownable_copy,
     _Pointer,
     check_values_size,
@@ -111,6 +112,31 @@ def _values_in_column_order(values, dtype, copy):
         values, dtype, copy=copy, ownable=True, order="C" if sub else "F", subarray_after=2
     )
     return values, dtype, values, bool(sub)
+
+
+def _drop_empty_vectors(indptr, hyperlist, nvec, nvectors, secure_import):
+    """Leave the rows (or columns) without entries out of the list of a hypersparse Matrix.
+
+    SuiteSparse uses the entries of the next row for such a row, which gives wrong sums and
+    products, or a crash. ``nvec`` and ``nvectors``, the numbers of listed and of all rows, are
+    computed if they are None. Lists that SuiteSparse would reject are returned as they are.
+    """
+    if nvec is None:
+        nvec = hyperlist.size
+    if nvectors is None:
+        nvectors = hyperlist[-1] + np.uint64(1) if hyperlist.size else 0
+    if 0 < nvec < indptr.size and nvec <= hyperlist.size:
+        listed = hyperlist[:nvec]
+        is_empty = indptr[:nvec] == indptr[1 : nvec + 1]
+        if is_empty.any() and not (
+            secure_import and (listed[-1] >= nvectors or (listed[1:] <= listed[:-1]).any())
+        ):
+            keep = np.flatnonzero(~is_empty)
+            nvec = keep.size
+            if nvec > 0:  # Otherwise, nothing in the arrays is read
+                indptr = _ownable(indptr[np.append(keep, listed.size)], "C")
+                hyperlist = _ownable(listed[keep], "C")
+    return indptr, hyperlist, nvec, nvectors
 
 
 def head(matrix, n=10, dtype=None, *, sort=False):
@@ -1835,6 +1861,9 @@ class ss:
             indptr, np.uint64, copy=copy, ownable=True, name="index pointers"
         )
         rows = ints_to_numpy_buffer(rows, np.uint64, copy=copy, ownable=True, name="rows")
+        if method == "pack":
+            nrows = matrix._nrows
+        indptr, rows, nvec, nrows = _drop_empty_vectors(indptr, rows, nvec, nrows, secure_import)
         col_indices = ints_to_numpy_buffer(
             col_indices, np.uint64, copy=copy, ownable=True, name="column indices"
         )
@@ -1850,15 +1879,8 @@ class ss:
         Ah = ffi_new("GrB_Index**", ffi.from_buffer("GrB_Index*", rows))
         Aj = ffi_new("GrB_Index**", ffi.from_buffer("GrB_Index*", col_indices))
         Ax = ffi_new("void**", ffi.from_buffer("void*", values))
-        if nvec is None:
-            nvec = rows.size
         if method == "import":
             mhandle = ffi_new("GrB_Matrix*")
-            if nrows is None:
-                if rows.size == 0:
-                    nrows = 0
-                else:
-                    nrows = rows[-1] + np.uint64(1)
             if ncols is None:
                 if col_indices.size == 0:
                     ncols = 0
@@ -2076,6 +2098,9 @@ class ss:
             indptr, np.uint64, copy=copy, ownable=True, name="index pointers"
         )
         cols = ints_to_numpy_buffer(cols, np.uint64, copy=copy, ownable=True, name="columns")
+        if method == "pack":
+            ncols = matrix._ncols
+        indptr, cols, nvec, ncols = _drop_empty_vectors(indptr, cols, nvec, ncols, secure_import)
         row_indices = ints_to_numpy_buffer(
             row_indices, np.uint64, copy=copy, ownable=True, name="row indices"
         )
@@ -2091,8 +2116,6 @@ class ss:
         Ah = ffi_new("GrB_Index**", ffi.from_buffer("GrB_Index*", cols))
         Ai = ffi_new("GrB_Index**", ffi.from_buffer("GrB_Index*", row_indices))
         Ax = ffi_new("void**", ffi.from_buffer("void*", values))
-        if nvec is None:
-            nvec = cols.size
         if method == "import":
             mhandle = ffi_new("GrB_Matrix*")
             if nrows is None:
@@ -2100,11 +2123,6 @@ class ss:
                     nrows = 0
                 else:
                     nrows = row_indices.max() + np.uint64(1)
-            if ncols is None:
-                if cols.size == 0:
-                    ncols = 0
-                else:
-                    ncols = cols[-1] + np.uint64(1)
             args = (dtype._carg, nrows, ncols)
         else:
             mhandle = matrix._carg
