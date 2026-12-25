@@ -78,3 +78,27 @@ def test_bad_scan():
     v = Vector.from_coo(range(10), range(10))
     with pytest.raises(TypeError, match="Bad type for argument `op`"):
         v.ss.scan(op=binary.first)
+
+
+@pytest.mark.skipif("not suitesparse")
+def test_scan_iso():
+    """The result is iso or not by its own values, whether or not the input is iso."""
+
+    def check(v, op, values):
+        result = v.ss.scan(op)
+        assert result.isequal(Vector.from_coo([0, 2, 3], values, size=5))
+        for order, A in [("columnwise", v._as_matrix()), ("rowwise", v._as_matrix().T.new())]:
+            B = A.ss.scan(op, order=order)
+            B = B if order == "columnwise" else B.T.new()
+            assert B[:, 0].new().isequal(result)
+
+    v = Vector(int, 5)
+    v[[0, 2, 3]] = 2
+    assert v.ss.is_iso
+    check(v, "plus", [2, 4, 6])
+    check(v, "min", [2, 2, 2])
+    v = Vector.from_coo([0, 2, 3], [5, 5, 6], size=5)
+    v[3] = 5
+    assert not v.ss.is_iso  # although its values are equal
+    check(v, "plus", [5, 10, 15])
+    check(v, "min", [5, 5, 5])
