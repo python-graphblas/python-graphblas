@@ -607,6 +607,74 @@ def _check_udf_fills_output(numba_func, numba_ret_type, return_type, zkind, arg_
                 _raise_unless_fits(np.shape(value), expected, return_type, path, probed=True)
 
 
+def _holds_array(dtype):
+    """Whether an operand of ``dtype`` is an array, or a record with an array field."""
+    if not dtype._is_udt:
+        return False
+    if dtype.np_type.names is None:
+        return dtype.np_type.subdtype is not None
+    return any(d.subdtype is not None for _py, _c, d in _iter_record_leaves(dtype.np_type))
+
+
+def _select_func_for_bool(numba_func, numba_ret_type, name, dtype, dtype2):
+    """Return a select's function in a form whose result ``bool`` accepts, or raise.
+
+    A select keeps an element if ``bool`` of what the function returns is True, whatever its
+    type. Numba's ``bool`` raises in the two cases below. The caller would not see that
+    exception, since it is raised inside the cfunc, and GraphBLAS would read a result that was
+    never written.
+
+    - An array that does not have exactly one element, whether the function returns it or uses
+      it as a condition (``x[0] > t and x[1] > t`` with an array ``t``). Numba does not know the
+      shape, so the function is called on sample values, and ``UdfParseError`` raised here.
+    - ``None`` from a function that returns something else on another path, such as one with no
+      final ``return``. It counts as False, as in Python.
+    """
+    nt = numba.core.types
+    can_be_none = isinstance(numba_ret_type, nt.Optional)
+    returned = numba_ret_type.type if can_be_none else numba_ret_type
+    if isinstance(returned, nt.Array) or _holds_array(dtype) or _holds_array(dtype2):
+        _check_select_on_samples(numba_func, name, dtype, dtype2)
+    if not can_be_none:
+        return numba_func
+
+    def none_is_false(x, row, col, y):  # pragma: no cover (numba)
+        result = numba_func(x, row, col, y)
+        return result is not None and bool(result)
+
+    return numba.njit(none_is_false)
+
+
+def _check_select_on_samples(numba_func, name, dtype, dtype2):
+    """Raise ``UdfParseError`` if a select's function has an array where it needs one value.
+
+    Any other exception is ignored, since the function may raise it only for some values.
+    """
+    problem = "the function uses an array, not a single value, as a condition"
+    try:
+        result = numba_func(*map(_udf_probe_value, (dtype, UINT64, UINT64, dtype2)))
+        problem = f"the function returned an array of shape {np.shape(result)}"
+        bool(result)
+    except ValueError as exc:
+        if "truth value of an" not in str(exc):  # the words of both NumPy and Numba
+            return
+    except Exception:
+        return
+    else:
+        return
+    message = (
+        f"select.{name} does not work with ({dtype}, {dtype2}): {problem} when run on sample "
+        "values, but a select needs a single value, True to keep the element. Use `.any()` or "
+        "`.all()`."
+    )
+    if dtype2._is_udt and dtype2.np_type.subdtype is not None:
+        message += (
+            f" The thunk is an array here, because its type is {dtype2}; to compare with a "
+            "number, pass a Scalar of a built-in type, such as `Scalar.from_value(3)`."
+        )
+    raise UdfParseError(message)
+
+
 def _get_udt_wrapper(
     numba_func, return_type, dtype, dtype2=None, *, include_indexes=False, numba_ret_type=None
 ):
