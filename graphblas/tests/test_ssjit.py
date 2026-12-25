@@ -247,6 +247,32 @@ def test_bad_jit_c_control_config_fails_init_before_it_starts():
     assert lines["initialized"] == "False", report
 
 
+def test_set_jit_c_control_at_init_repairs_the_compiler(monkeypatch, tmp_path):
+    """Init finds a compiler in the conda env if the configured one does not exist.
+
+    It writes the settings through ``_CConfig``, since ``gb.ss.config`` may not exist yet.
+    """
+    from graphblas.core.ss import jit_config
+
+    cfg = gb.ss.config
+    keys = ["jit_c_compiler_name", "jit_c_compiler_flags", "jit_c_control"]
+    prev = {key: cfg[key] for key in keys}
+    for name in ["_jit_enabled_for_udt", "_configured_jit_c_control", "_user_set_run"]:
+        monkeypatch.setattr(jit_config, name, getattr(jit_config, name))
+    compiler = tmp_path / "bin" / "clang"
+    compiler.parent.mkdir()
+    compiler.touch()
+    monkeypatch.setenv("CONDA_PREFIX", str(tmp_path))
+    monkeypatch.setattr(jit_config, "_probe_jit", lambda cfg: True)  # the file is empty
+    try:
+        cfg["jit_c_compiler_name"] = "/nonexistent/path/to/cc"
+        jit_config._set_jit_c_control_at_init("on")
+        assert cfg["jit_c_compiler_name"] == str(compiler)
+        assert cfg["jit_c_control"] == ("on" if jit_config._jit_enabled_for_udt else "run")
+    finally:
+        cfg.update(prev)
+
+
 def test_set_jit_c_control_at_init(monkeypatch):
     """Init sets each configured value as given, and ``'on'`` only where the JIT compiles.
 

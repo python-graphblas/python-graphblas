@@ -375,6 +375,20 @@ def test_context_attribute_assignment_raises():
         context.nthreads = 4
 
 
+def test_context_disengage_in_another_order():
+    """To disengage a Context after the one before it was engaged again keeps that one."""
+    threadlocal = gb.core.ss.context.threadlocal
+    before = threadlocal.context
+    first = gb.ss.Context(nthreads=2, engage=True)
+    second = gb.ss.Context(nthreads=3, engage=True)
+    first.engage()
+    assert threadlocal.context is first
+    second.disengage()
+    assert threadlocal.context is first
+    first.disengage()
+    assert threadlocal.context is before
+
+
 def test_context():
     context = gb.ss.Context()
     prev = dict(context)

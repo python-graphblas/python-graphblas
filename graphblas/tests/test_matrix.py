@@ -1406,6 +1406,30 @@ def test_select(A):
     assert pickle.loads(pickle.dumps(select.tril[bool])) is select.tril[bool]
 
 
+def test_select_row_with_an_empty_scalar(A):
+    for expr in [A < Scalar(int), A <= Scalar(int), A > Scalar(float), A >= Scalar(float)]:
+        with pytest.raises(EmptyObject):
+            select.row(expr).new()
+        with pytest.raises(EmptyObject):
+            select.column(expr).new()
+
+
+@pytest.mark.skipif("not supports_udfs")
+def test_select_row_calls_a_registered_rowlt(monkeypatch):
+    """A user's ``rowlt`` gets the bound as given, not typed to match the values.
+
+    With INT8 values, 300 would be infinity. Without a ``rowlt``, ``rowle`` gets 299.
+    """
+    rowlt = select.register_anonymous(lambda x, i, j, bound: i < bound, "rowlt")
+    monkeypatch.setattr(select, "rowlt", rowlt, raising=False)
+    n = 400
+    B = Matrix.from_coo(np.arange(n), np.zeros(n, int), 1, dtype="INT8", nrows=n, ncols=1)
+    for bound, nvals in [(300, 300), (Scalar.from_value(300), 300), (2.5, 3)]:
+        expr = select.row(B < bound)
+        assert expr.op.name == "rowlt"
+        assert expr.new().nvals == nvals
+
+
 def test_select_row_and_column_compare_indices_with_the_bound_given():
     # The bound is the number given, not the comparison's thunk, which is typed to match
     # the values: with INT8 or UINT8 values 300 becomes infinity, and with FP32 values
@@ -1544,6 +1568,43 @@ def test_reduce_row(A):
     assert w.isequal(result)
     w2 = A.reduce_rowwise(binary.plus).new()
     assert w2.isequal(result)
+
+
+def test_reduce_agg_switch_and_finalize_type(A):
+    """``switch`` makes the values the right operand, and ``finalize`` can change the type."""
+    sum_of_10_minus = agg.Aggregator(
+        "sum_of_10_minus",
+        initval=10,
+        semiring=semiring.plus_minus,
+        semiring2=semiring.plus_first,
+        switch=True,
+    )
+    B = A.apply(binary.minus, left=10).new()
+    for M, expected in [(A, B), (A.T, B.T)]:
+        for method in ["reduce_rowwise", "reduce_columnwise", "reduce_scalar"]:
+            result = getattr(M, method)(sum_of_10_minus).new()
+            assert result.isequal(getattr(expected, method)(monoid.plus).new(), check_dtype=True)
+    assert A[0, :].new().reduce(sum_of_10_minus).new() == (10 - 2) + (10 - 3)
+
+    has_nan = agg.Aggregator(
+        "has_nan",
+        semiring=semiring.plus_first,
+        semiring2=semiring.plus_first,
+        finalize=unary.isnan,
+    )
+    C = Matrix.from_coo([0, 0, 2], [0, 1, 1], [1.0, np.nan, 3.0], ncols=2, nrows=3)
+    expected = Vector.from_coo([0, 2], [True, False], size=3)
+    assert C.reduce_rowwise(has_nan).new().isequal(expected, check_dtype=True)
+    expected = Vector.from_coo([0, 1], [False, True], size=2)
+    assert C.reduce_columnwise(has_nan).new().isequal(expected, check_dtype=True)
+    for M, expected in [(C, True), (C[:, [0]].new(), False)]:
+        result = M.reduce_scalar(has_nan).new()
+        assert result.dtype == bool
+        assert result == expected
+    for v, expected in [(C[0, :].new(), True), (C[2, :].new(), False)]:
+        result = v.reduce(has_nan).new()
+        assert result.dtype == bool
+        assert result == expected
 
 
 @pytest.mark.slow
