@@ -1,15 +1,21 @@
 import math
+import weakref
 
 import numpy as np
 
 from .. import backend
+from ..core import NULL, ffi, lib
 from ..core.matrix import Matrix
 from ..core.utils import normalize_values, output_type
 from ..core.vector import Vector
 from ..dtypes import lookup_dtype
+from ..exceptions import check_status_carg
+
+# Keeps the arrays that a Matrix reads in place alive for as long as the Matrix
+_borrowed_arrays = weakref.WeakKeyDictionary()
 
 
-def from_scipy_sparse(A, *, dup_op=None, name=None):
+def from_scipy_sparse(A, *, dup_op=None, name=None, copy=True):
     """Create a Matrix from a scipy.sparse array or matrix.
 
     Input data in "csr" or "csc" format will be efficient when importing with SuiteSparse:GraphBLAS.
@@ -23,6 +29,10 @@ def from_scipy_sparse(A, *, dup_op=None, name=None):
         not in canonical format). Duplicates without it raise ValueError.
     name : str, optional
         Name of resulting Matrix
+    copy : bool or None, default True
+        If False, the Matrix reads the arrays of ``A`` in place and is read-only, and
+        ValueError is raised if that is not possible. If None, copy only if that is not
+        possible. See :ref:`scipy-zero-copy`.
 
     Returns
     -------
@@ -31,6 +41,16 @@ def from_scipy_sparse(A, *, dup_op=None, name=None):
     """
     nrows, ncols = A.shape
     dtype = lookup_dtype(A.dtype)
+    if A.format in {"csr", "csc"}:
+        # An import takes the arrays unchecked. An index out of range, or index pointers that
+        # decrease, would make an invalid Matrix, and scipy checks for them only when asked.
+        A.check_format(full_check=True)
+    if not copy:
+        reason = _why_copy(A)
+        if reason is None:
+            return _borrow(A, dtype, name)
+        if copy is not None:
+            raise ValueError(f"Unable to read the scipy.sparse array without a copy: {reason}")
     if A.format in {"csr", "csc"} and not A.has_canonical_format:
         # An index may repeat within a row (column), and an import takes the indices
         # unchecked: a repeat would make an invalid Matrix. Build from coo instead, where
@@ -71,6 +91,50 @@ def from_scipy_sparse(A, *, dup_op=None, name=None):
     return Matrix.from_coo(
         A.row, A.col, A.data, nrows=nrows, ncols=ncols, dtype=dtype, dup_op=dup_op, name=name
     )
+
+
+def _why_copy(A):
+    """Return why a Matrix cannot read the arrays of ``A`` in place, or None if it can."""
+    if backend != "suitesparse":
+        return f"the {backend} backend always copies"
+    if not hasattr(lib, "GxB_load_Matrix_from_Container"):
+        return "it needs SuiteSparse:GraphBLAS 10.0 or later"
+    if A.format not in {"csr", "csc"}:
+        return f"only csr and csc arrays can be read in place, not {A.format}"
+    if not A.has_canonical_format:
+        return "its indices are not sorted, or repeat (A.sum_duplicates() fixes both)"
+    if not all(x.flags.c_contiguous and x.flags.aligned for x in (A.indptr, A.indices, A.data)):
+        return "its arrays are not all contiguous and aligned"
+    return None
+
+
+def _borrow(A, dtype, name):
+    """Return a read-only Matrix that reads the arrays of the csr or csc ``A`` in place.
+
+    SuiteSparse neither writes to nor frees an array loaded with ``GxB_IS_READONLY``.
+    """
+    rv = Matrix(dtype, *A.shape, name=name)
+    arrays = _borrowed_arrays[rv.gb_obj] = (A.indptr, A.indices, A.data)
+    # check_format gives both index arrays the same dtype, int32 or int64
+    index_type = lib.GrB_INT32 if A.indices.dtype == np.int32 else lib.GrB_INT64
+    container = ffi.new("GxB_Container*")
+    check_status_carg(lib.GxB_Container_new(container), "Matrix", rv.gb_obj[0])
+    try:
+        c = container[0]
+        c.nrows, c.ncols = A.shape
+        c.nvals = A.nnz
+        c.format = lib.GxB_SPARSE
+        c.orientation = lib.GrB_ROWMAJOR if A.format == "csr" else lib.GrB_COLMAJOR
+        types = (index_type, index_type, dtype._carg)
+        for v, x, type_ in zip((c.p, c.i, c.x), arrays, types, strict=True):
+            data = ffi.new("void**", ffi.cast("void*", x.ctypes.data))
+            info = lib.GxB_Vector_load(v, data, type_, x.size, x.nbytes, lib.GxB_IS_READONLY, NULL)
+            check_status_carg(info, "Vector", v)
+        info = lib.GxB_load_Matrix_from_Container(rv.gb_obj[0], c, NULL)
+        check_status_carg(info, "Matrix", rv.gb_obj[0])
+    finally:
+        lib.GxB_Container_free(container)
+    return rv
 
 
 def _same_bits(data):
