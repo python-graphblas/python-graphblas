@@ -361,6 +361,8 @@ class OpBase:
         if not self._is_udt:
             type_ = lookup_dtype(type_)
             if type_ not in self._typed_ops:
+                if type_ in self.types:
+                    return self._compile_deferred(type_)
                 if self._udt_types is None:
                     if self.is_positional:
                         return self._typed_ops[UINT64]
@@ -394,8 +396,8 @@ class OpBase:
 
     def __delitem__(self, type_):
         type_ = lookup_dtype(type_)
-        del self._typed_ops[type_]
         del self.types[type_]
+        self._typed_ops.pop(type_, None)  # a built-in UDF may not have compiled it yet
 
     def __contains__(self, type_):
         try:

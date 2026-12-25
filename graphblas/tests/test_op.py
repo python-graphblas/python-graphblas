@@ -7729,7 +7729,36 @@ def test_builtin_udf_compiles_uncached_where_numba_cannot_cache(monkeypatch):
     from graphblas.core.operator.binary import _floordiv
 
     monkeypatch.setattr(caching.CacheImpl, "_locator_classes", [])
-    op = BinaryOp._build("floordiv", _floordiv, anonymous=True, cache=True)
+    op = BinaryOp._build("floordiv", _floordiv, anonymous=True, types=binary.floordiv.types)
     assert isinstance(op._numba_func._cache, caching.NullCache)
     v = Vector.from_coo([0, 1], [-3, 4])
     assert v.ewise_mult(v, op).new().isequal(Vector.from_coo([0, 1], [1, 1]))
+
+
+@pytest.mark.skipif("not supports_udfs")
+@pytest.mark.parametrize("name", ["floordiv", "rfloordiv", "absfirst", "abssecond", "rpow"])
+def test_builtin_udf_types(name):
+    # The result types that BinaryOp._initialize lists are the ones that compiling gives
+    op = getattr(binary, name)
+    assert BinaryOp._build(name, op.orig_func, anonymous=True).types == op.types
+
+
+@pytest.mark.skipif("not supports_udfs")
+def test_builtin_udf_compiles_a_dtype_when_first_used():
+    op = BinaryOp._build(None, binary.floordiv.orig_func, types=binary.floordiv.types)
+    assert not op._typed_ops
+    typed = op[INT64]
+    assert op._typed_ops == {INT64: typed}
+    assert op[INT64] is typed
+    del op[INT32]
+    assert INT32 not in op
+    assert list(Semiring._build(None, monoid.plus, op).types) == list(op._typed_ops)
+    assert op._typed_ops.keys() == op.types.keys() == binary.floordiv.types.keys() - {INT32}
+
+
+@pytest.mark.skipif("not supports_udfs")
+def test_commutes_to_a_builtin_udf_not_compiled_yet():
+    typed = binary.floordiv[INT64]
+    binary.rfloordiv._typed_ops.pop(INT64, None)
+    assert typed.commutes_to is not None
+    assert typed.commutes_to is binary.rfloordiv[INT64]
