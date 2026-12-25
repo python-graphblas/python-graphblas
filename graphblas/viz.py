@@ -1,3 +1,4 @@
+import inspect as _inspect
 from importlib import import_module as _import_module
 
 from .core.matrix import Matrix as _Matrix
@@ -42,11 +43,14 @@ def _get_imports(names, within):
     return rv
 
 
-def draw(m):  # pragma: no cover
+def draw(m):
     """Draw a square adjacency Matrix as a graph.
 
     Requires `networkx <https://networkx.org/>`_ and
     `matplotlib <https://matplotlib.org/>`_ to be installed.
+
+    Two edges between the same nodes, ``u -> v`` and ``v -> u``, are drawn as curves, so
+    that both arrows and both weights are visible. This needs networkx 3.3 or later.
 
     Example output:
 
@@ -56,12 +60,24 @@ def draw(m):  # pragma: no cover
     typ = _output_type(m)
     if typ is not _Matrix and typ is not _TransposedMatrix:
         raise TypeError(f"Can only draw a Matrix, not {type(m)}")
+    if m.dtype._is_udt or m.dtype.np_type.kind == "c":
+        # The layout reads the values as edge weights, which networkx needs as floats
+        raise TypeError(f"Can only draw a Matrix of booleans or real numbers, not {m.dtype}")
 
     g = to_networkx(m)
     pos = nx.spring_layout(g)
-    edge_labels = {(i, j): d["weight"] for i, j, d in g.edges(data=True)}
-    nx.draw_networkx(g, pos, node_color="red", node_size=500)
-    nx.draw_networkx_edge_labels(g, pos, edge_labels=edge_labels)
+    nx.draw_networkx_nodes(g, pos, node_color="red", node_size=500)
+    nx.draw_networkx_labels(g, pos)
+    curved = set()
+    if "connectionstyle" in _inspect.signature(nx.draw_networkx_edge_labels).parameters:
+        # From networkx 3.3 on, labels can follow a curved edge
+        curved = {(u, v) for u, v in g.edges if u != v and g.has_edge(v, u)}
+    straight = set(g.edges) - curved
+    for edges, style in [(straight, {}), (curved, {"connectionstyle": "arc3,rad=0.1"})]:
+        if edges:
+            labels = {(u, v): g[u][v]["weight"] for u, v in edges}
+            nx.draw_networkx_edges(g, pos, edgelist=list(edges), node_size=500, **style)
+            nx.draw_networkx_edge_labels(g, pos, edge_labels=labels, **style)
     plt.show()
 
 
@@ -88,12 +104,12 @@ def spy(M, *, centered=False, show=True, figure=None, axes=None, figsize=None, *
         plt.show()
     if axes is None:
         if figure is None:
-            fig = mpl.figure.Figure(figsize=figsize)
-        axes = fig.subplots()
+            figure = mpl.figure.Figure(figsize=figsize)
+        axes = figure.subplots()
     if kwargs.get("markersize") is None:
         # Make the square markers "fill" their space
         markersize = min(axes.bbox.width / A.shape[1], axes.bbox.height / A.shape[0])
-        kwargs["markersize"] = max(0.002, markersize * 72 / fig.dpi)
+        kwargs["markersize"] = max(0.002, markersize * 72 / axes.figure.dpi)
     axes.spy(A, **kwargs)
     # Fix offsets
     if not centered:
@@ -133,18 +149,16 @@ def datashade(M, agg="count", *, width=None, height=None, opts_kwargs=None, **kw
 
     """
     np, pd, bk, hv, _hp, _ds = _get_imports(["np", "pd", "bk", "hv", "hp", "ds"], "datashade")
+    # An error while the plot is drawn, which is later, is only logged and leaves it blank
+    if M.dtype._is_udt or M.dtype.np_type.kind == "c":
+        raise TypeError(f"Can only datashade a Matrix of booleans or real numbers, not {M.dtype}")
+    if M.nrows == 0 or M.ncols == 0:
+        raise ValueError(f"Can only datashade a Matrix with rows and columns, not shape {M.shape}")
     if "df" not in kwargs:
         rows, cols, vals = M.to_coo()
-        max_int = np.iinfo(np.int64).max
-        if M.nrows > max_int and rows.max() > max_int:
-            rows = rows.astype(np.float64)
-        else:
-            rows = rows.astype(np.int64)
-        if M.ncols > max_int and cols.max() > max_int:
-            cols = cols.astype(np.float64)
-        else:
-            cols = cols.astype(np.int64)
-        df = pd.DataFrame({"row": rows, "col": cols, "val": vals})
+        if vals.dtype == np.bool_:
+            vals = vals.astype(np.uint8)  # datashader takes only numbers
+        df = pd.DataFrame({"row": rows.astype(np.int64), "col": cols.astype(np.int64), "val": vals})
     else:
         df = kwargs.pop("df")
 
@@ -192,8 +206,9 @@ def datashade(M, agg="count", *, width=None, height=None, opts_kwargs=None, **kw
         "frame_height": height,
         "cmap": "fire",
         "cnorm": "eq_hist",
-        "xlim": (0, M.ncols),
-        "ylim": (0, M.nrows),
+        # Center each element on its tick, as spy does
+        "xlim": (-0.5, M.ncols - 0.5),
+        "ylim": (-0.5, M.nrows - 0.5),
         "rasterize": True,
         "flip_yaxis": True,
         "hover": True,
