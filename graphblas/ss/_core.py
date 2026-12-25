@@ -119,7 +119,8 @@ class GlobalConfig(BaseConfig):
     bitmap_switch : List[double]
         Threshold that determines when to switch to bitmap format
     nthreads : int
-        Maximum number of OpenMP threads to use
+        Maximum number of OpenMP threads to use. None, 0 or negative restores the
+        default, which GraphBLAS gets from OpenMP when it is initialized.
     chunk : double
         Control the number of threads used for small problems.
         For example, ``nthreads = floor(work / chunk)``.

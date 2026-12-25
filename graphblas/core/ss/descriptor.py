@@ -123,7 +123,7 @@ def get_descriptor(**opts):
     Extended descriptor parameters
     ------------------------------
     nthreads : int
-        Maximum number of OpenMP threads to use. 0 or negative means no limit.
+        Maximum number of OpenMP threads to use. 0 or negative means the default.
         If not set, use nthreads from global config ``gb.ss.config["nthreads"]``
     chunk : double
     axb_method : str, {"gustavson", "dot", "hash", "saxpy", "default"}

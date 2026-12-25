@@ -190,6 +190,11 @@ class BaseConfig(MutableMapping):
             if key not in self._defaults:
                 raise ValueError(f"Unable to set default value for {key!r}")
             val = self._defaults[key]
+        if key == "nthreads" and val <= 0:
+            # SuiteSparse:GraphBLAS before 10.6 takes this as one thread, not the default
+            from .context import default_nthreads
+
+            val = default_nthreads
         if val is None:
             val_obj = NULL
         elif "[" in ctype:
