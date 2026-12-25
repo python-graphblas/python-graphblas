@@ -3403,6 +3403,28 @@ def test_record_values_in_another_record_dtype():
         w.to_coo(dtype=[("x", np.int64, (2,))])
 
 
+@pytest.mark.skipif("not suitesparse and not supports_udfs")  # As above
+def test_date_and_array_values_in_a_builtin_dtype():
+    """A store of these raises, but numpy can convert the arrays that an export returns."""
+    dates = np.array(["1970-01-03", "2020-01-01"], "M8[D]")
+    days = [2, 18262]
+    v = Vector.from_coo([0, 1], dates)
+    for get in [v.to_dense, lambda **kw: v.to_coo(**kw)[1]]:
+        got = get(dtype=int)
+        assert got.dtype == np.int64
+        assert got.tolist() == days
+    got = Vector.from_coo([0, 1], days).to_coo(dtype=dates.dtype)[1]
+    assert got.dtype == dates.dtype
+    np.testing.assert_array_equal(got, dates)
+    with pytest.raises(DomainMismatch):
+        v.dup(int)
+
+    w = Vector.from_coo([0, 1], [[1.5, 2.5], [3.5, 4.5]], dtype="FP64[2]")
+    got = w.to_coo(dtype=int)[1]
+    assert got.dtype == np.int64
+    assert got.tolist() == [[1, 2], [3, 4]]
+
+
 @pytest.mark.skipif("not supports_udfs")
 def test_subarray_dtypes():
     a = np.arange(3 * 4, dtype=np.int64).reshape(3, 4)
