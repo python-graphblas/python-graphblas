@@ -61,6 +61,17 @@ def _by_kind(agg, updater, expr, opts, *, in_composite, aggs):
     return sub[agg.type]._new(updater, expr, in_composite=in_composite)
 
 
+def _sum_of_squares(agg, updater, expr, opts, *, in_composite):
+    # Multiply in the result type: faster than `pow`, which computes integers in FP64
+    x = expr.args[0]
+    squares = x.ewise_mult(x, binary.times[agg.return_type]).new(**opts)
+    is_scalar = expr.output_type.__name__ == "Scalar"
+    kwargs = {"allow_empty": not expr._is_cscalar} if is_scalar else {}
+    updater << getattr(squares, expr.method_name)(monoid.plus, **kwargs)
+    if in_composite:
+        return updater.parent._as_vector() if is_scalar else updater.parent
+
+
 class Aggregator:
     """A reduction operator that collapses the values of a Matrix or Vector.
 
@@ -439,10 +450,9 @@ agg.count_zero = Aggregator(
 )
 agg.sum_of_squares = Aggregator(
     "sum_of_squares",
-    initval=2,
-    semiring=semiring.plus_pow,
-    semiring2=semiring.plus_first,
-    vector_apply=True,
+    custom=_sum_of_squares,
+    initval=2,  # with `types`, for the result types
+    types=[semiring.plus_pow],
 )
 # On real types, `rdiv(x, 1.0)` is `1.0 / x`: correctly rounded, and 8 times faster rowwise
 # than `pow(x, -1.0)`.  Complex types use `pow`, which returns inf+0j at 0 and nan+0j at
