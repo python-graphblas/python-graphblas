@@ -25,7 +25,7 @@ _sort_indices          ``C(M.S) << A.apply(op)`` changes A, or ``A(M.S) <<``    
                        is wrong, if A is a new product such as ``B @ B``
 _sort_indices          ``semiring.ss.min_firstj(A @ B)`` and others like it    10.0.0
                        are wrong, if A is a new product and B is dense
-_copy_output           ``C(M.S, replace=True) << C.ewise_mult(B)`` corrupts C   not yet
+_copy_output           ``C(M.S, replace=True) << C.ewise_mult(B)`` corrupts C   10.6.0
                        if few of its rows have entries
 _turn_mask             ``C(M.S, accum) << A.ewise_mult(B)`` is wrong or        not yet
                        crashes if M is stored by column and C by row
@@ -43,7 +43,9 @@ _replace_ignored_udts  ``A.reduce_rowwise(agg.count)`` crashes if A has every   
                        element, all with the same value of a large UDT
 _avoid_hash_method     ``w(m.S) << v @ A`` never returns if m is bitmap and a   not yet
                        row of A has more than 256 entries
-_fills_output          ``del w[0]; w[:] = 1`` leaves out an entry              not yet
+_fills_output          ``del w[0]; w[:] = 1`` leaves out an entry              10.6.0
+_fills_output          ``C[:] = 0; del C[0, 0]`` crashes or never returns, if  10.6.0
+                       C is a new product such as ``B @ B``
 _avoid_empty_rows      ``A[1, :] << v; A.reduce_rowwise()`` is wrong or         not yet
                        crashes if v is empty, and A is empty after row 0
 prepare_to_remove      ``w[1] = 1; del w[1]`` crashes if w[1] was the only     not yet
@@ -128,7 +130,8 @@ def avoid_bugs(output, expr, mask, accum, replace, opts):
     elif method == "ewise_mult":
         if accum is None:
             if (
-                replace
+                _IS_BEFORE_10_6
+                and replace
                 and (mask.parent is output or any(arg is output for arg in args))
                 and _is_hypersparse(output)
             ):
@@ -138,7 +141,7 @@ def avoid_bugs(output, expr, mask, accum, replace, opts):
     elif method == "__setitem__" and accum is None:
         if _removes_one_element(expr) and _has_no_mask(mask):
             prepare_to_remove(output, *(0 if i is _ALL_INDICES else i.array[0] for i in args[1::2]))
-        elif _fills_output(output, expr, mask):
+        elif _IS_BEFORE_10_6 and _fills_output(output, expr, mask):
             output.wait()
         elif output.ndim == 2 and _has_no_mask(mask):
             mask = _avoid_empty_rows(output, expr)
@@ -577,8 +580,12 @@ def _fills_output(output, expr, mask):
     """Whether ``expr`` assigns a scalar to every element of ``output``.
 
     If the output has deletions that are not finished, SuiteSparse:GraphBLAS subtracts them from
-    the number of entries of the result. A smaller assign does not have the bug, and must not
-    wait, since a loop of them is much faster when their work is finished once.
+    the number of entries of the result. If the output is a new product, its indices may not be
+    sorted yet, and SuiteSparse:GraphBLAS still tries to sort them when the result is updated,
+    although a full object has none, and crashes. Waiting before the assign avoids both.
+
+    A smaller assign does not have these bugs, and must not wait, since a loop of them is much
+    faster when their work is finished once.
 
     A complemented value mask may select every element: it does if all its values are false.
     """
@@ -586,7 +593,7 @@ def _fills_output(output, expr, mask):
         "assign_" in expr.cfunc_name  # as in GxB_Vector_subassign_INT64, for a scalar
         and (mask is None or mask.complement and mask.value)
         and all(
-            # A slice does not have the bug. Its count is GxB_BACKWARDS or more
+            # A slice does not have the bugs. Its count is GxB_BACKWARDS or more
             index is _ALL_INDICES or size <= count.value < ss_lib.GxB_BACKWARDS
             for index, count, size in zip(
                 expr.args[1::2], expr.args[2::2], output.shape, strict=True

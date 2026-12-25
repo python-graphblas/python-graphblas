@@ -758,6 +758,37 @@ def test_fill_after_delete():
         assert w.reduce().new() == 99
 
 
+def test_fill_after_product():
+    """Assigning a scalar to every element of an unsorted Matrix gives one that can be updated.
+
+    Without the workaround, this test crashes the process in non-blocking mode. In blocking mode,
+    a product is sorted right away.
+    """
+    n = 200
+    rows, cols = np.random.default_rng(0).integers(n, size=(2, 600))
+    B = Matrix.from_coo(rows, cols, 1.5, nrows=n, ncols=n)
+    product = semiring.plus_times(B @ B)
+    expected = 1 + product.new().to_dense(0)
+    every = list(range(n))
+    all_false = Matrix.from_scalar(False, n, n)
+    for fill in [
+        lambda C: C << 1,
+        lambda C: C[...].update(1),
+        lambda C: C[0:n, :].update(1),
+        lambda C: C[every, every].update(1),
+        lambda C: C(~all_false.V)[...].update(1),
+    ]:
+        C = product.new()
+        fill(C)
+        C(binary.plus) << product
+        assert_array_equal(C.to_dense(), expected)
+        C = product.new()
+        fill(C)
+        del C[0, 0]
+        assert C.nvals == n * n - 1
+        assert C.reduce_scalar().new() == n * n - 1
+
+
 @pytest.mark.skipif("not suitesparse")
 @pytest.mark.parametrize("opname", ["min_firstj", "min_secondi", "max_firstj", "max_secondi"])
 def test_index_semiring_with_unsorted_input(opname):
