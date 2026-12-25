@@ -50,6 +50,7 @@ from .scalar import (
     _scalar_index,
     _union_default,
 )
+from .suitesparse_bugs import prepare_to_remove
 from .udt import (
     _cast_for_store,
     _element_shapes_differ,
@@ -3312,10 +3313,10 @@ class Matrix(BaseType):
             # After the conversion: an autocomputed element of another UDT type
             # arrives here as a Scalar too.
             value = _cast_for_store(value, self.dtype)
+        if value._is_empty:
+            self._delete_element(resolved_indexes)
+            return
         if value._is_cscalar:
-            if value._empty:
-                call("GrB_Matrix_removeElement", [self, rowidx.index, colidx.index])
-                return
             if value.dtype._is_udt:
                 dtype_name = "UDT"
                 value = _Pointer(value)
@@ -3750,6 +3751,7 @@ class Matrix(BaseType):
 
     def _delete_element(self, resolved_indexes):
         rowidx, colidx = resolved_indexes.indices
+        prepare_to_remove(self, rowidx.index.value, colidx.index.value)
         call("GrB_Matrix_removeElement", [self, rowidx.index, colidx.index])
 
 

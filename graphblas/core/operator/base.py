@@ -187,6 +187,9 @@ class TypedOpBase:
     # ``_BoundIndexBinaryOp``), so ``__del__`` frees it. A built-in typed op points
     # at a SuiteSparse built-in, which must never be freed.
     _owns_gb_obj = False
+    # Whether this is a Semiring whose multiplier returns an index of the output, such as
+    # ``min_firsti``. ``suitesparse_bugs.avoid_bugs`` works around a bug for these.
+    _returns_output_index = False
 
     def __init__(self, parent, name, type_, return_type, gb_obj, gb_name, dtype2=None):
         self.parent = parent

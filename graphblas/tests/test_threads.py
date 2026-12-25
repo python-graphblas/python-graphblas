@@ -642,3 +642,59 @@ def test_threads_reading_deferred_work_at_once(kind, rounds):
         env=dict(os.environ, PYTHONPATH=pythonpath),
     )
     assert result.returncode == 0, f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+
+
+# Run in a child process, since it crashes without the guard. Every mask selects all elements,
+# as its values are false, so each update should replace the ones of its own output.
+_MASK_RACE_SCRIPT = """
+import sys, threading
+import numpy as np
+import graphblas as gb
+
+gb.init(sys.argv[1], blocking=False)
+from graphblas import Vector, binary
+
+n = 20_000
+v = Vector.from_dense(np.arange(n))
+rng = np.random.default_rng(0)
+bad = 0
+for _ in range(20):
+    mask = Vector(bool, n)
+    mask[np.sort(rng.choice(n, 3000, replace=False))] << False
+    for i in rng.choice(n, 5).tolist():
+        mask[i] = False  # this work is left for later
+    outputs = [Vector.from_scalar(1, n) for _ in range(8)]
+    barrier = threading.Barrier(8)
+
+    def update(w):
+        barrier.wait()
+        w(~mask.V) << v.ewise_add(v, binary.min)
+
+    threads = [threading.Thread(target=update, args=(w,)) for w in outputs]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    bad += sum(not w.isequal(v) for w in outputs)
+print(f"{bad} wrong")
+sys.exit(1 if bad else 0)
+"""
+
+
+def test_threads_sharing_a_mask_with_deferred_work():
+    """Threads can use the same mask at once, also if a workaround reads its value first.
+
+    Fails if suitesparse_bugs.py reads the value without the guard: each thread then finishes the
+    mask's deferred work at the same time, which crashes the process.
+    """
+    package_root = pathlib.Path(gb.__file__).resolve().parents[1]
+    pythonpath = os.pathsep.join(filter(None, [str(package_root), os.environ.get("PYTHONPATH")]))
+    result = subprocess.run(
+        [sys.executable, "-c", _MASK_RACE_SCRIPT, gb.backend],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=600,
+        env=dict(os.environ, PYTHONPATH=pythonpath),
+    )
+    assert result.returncode == 0, f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
