@@ -1,4 +1,5 @@
 import itertools
+from threading import get_ident
 
 import numpy as np
 from suitesparse_graphblas.utils import claim_buffer
@@ -9,7 +10,7 @@ from ... import binary, monoid
 from ...dtypes import _INDEX, INT64, UINT64, lookup_dtype
 from ...exceptions import InvalidValue, _error_code_lookup, check_status, check_status_carg
 from .. import NULL, ffi, lib, vector_build
-from ..base import call
+from ..base import _finish_pending, _sole, call
 from ..operator import get_typed_op
 from ..utils import (
     _CArray,
@@ -108,12 +109,16 @@ class ss:
 
     @property
     def nbytes(self):
+        if get_ident() != _sole[0]:
+            _finish_pending((self._parent,))
         size = ffi_new("size_t*")
         check_status(lib.GxB_Vector_memoryUsage(size, self._parent._carg), self._parent)
         return size[0]
 
     @property
     def is_iso(self):
+        if get_ident() != _sole[0]:
+            _finish_pending((self._parent,))
         is_iso = ffi_new("bool*")
         check_status(lib.GxB_Vector_iso(is_iso, self._parent._carg), self._parent)
         return is_iso[0]
@@ -136,6 +141,8 @@ class ss:
 
     @property
     def format(self):
+        if get_ident() != _sole[0]:
+            _finish_pending((self._parent,))
         parent = self._parent
         sparsity_ptr = ffi_new("int32_t*")
         check_status(
@@ -242,6 +249,8 @@ class ss:
         return rv
 
     def _concat(self, tiles, m, opts):
+        if get_ident() != _sole[0]:
+            _finish_pending(tiles)
         ctiles = ffi_new("GrB_Matrix[]", m)
         for i, tile in enumerate(tiles):
             ctiles[i] = tile.gb_obj[0]
@@ -306,6 +315,8 @@ class ss:
         info = lib.GxB_Iterator_new(it_ptr)
         it = it_ptr[0]
         success = lib.GrB_SUCCESS
+        if get_ident() != _sole[0]:
+            _finish_pending((self._parent,))
         info = lib.GxB_Vector_Iterator_attach(it, self._parent._carg, NULL)
         if info != success:  # pragma: no cover (safety)
             lib.GxB_Iterator_free(it_ptr)
@@ -1677,6 +1688,8 @@ class ss:
         else:
             p = None
         desc = get_descriptor(**opts)
+        if get_ident() != _sole[0]:
+            _finish_pending((parent,))
         check_status(
             lib.GxB_Vector_sort(
                 NULL if w is None else w._carg,
@@ -1747,6 +1760,8 @@ class ss:
                 status = lib.GrB_Vector_set_String(parent._carg, dtype_char, lib.GrB_NAME)
                 check_status_carg(status, "Vector", parent._carg)
 
+        if get_ident() != _sole[0]:
+            _finish_pending((parent,))
         check_status(
             lib.GxB_Vector_serialize(
                 blob_handle,

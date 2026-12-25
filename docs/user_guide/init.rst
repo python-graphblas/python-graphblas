@@ -125,3 +125,33 @@ If you hit a bug, freeze or crash that may involve the JIT, set
 ``GRAPHBLAS_JIT_C_CONTROL=run`` and delete the cache directory, then try again. Please
 `report it <https://github.com/python-graphblas/python-graphblas/issues>`_ either way. The
 ``suitesparse-vanilla`` backend leaves the control as the SuiteSparse build sets it.
+
+.. _threads:
+
+Threads
+-------
+
+Several threads may read the same Matrix or Vector at once, each computing into objects of its
+own. A thread that changes an object while other threads use it must be kept apart from them,
+for example with a lock.
+
+Use graphblas once before you start the threads, for example ``gb.Matrix``. The first use
+imports and initializes it, and can raise an error if several threads do that at once.
+
+SuiteSparse:GraphBLAS defers some work on an object. In nonblocking mode, entries set one at a
+time are inserted later and the indices of a result may be left unsorted; in either mode, deleted
+entries are removed later, and a lookup table for a very sparse Matrix is built later, even if the
+Matrix is new and unchanged. The next operation that reads the object does that work in place. If
+several threads read the object at once, each would do it at the same time, and the object would
+be corrupted. So once a second thread uses python-graphblas, that work is done once, under a
+lock, before GraphBLAS reads the object. ``wait()`` does the work ahead of time. The first use by a
+second thread waits until an operation that the first thread is running has ended.
+
+As long as only one thread uses python-graphblas, nothing changes, even if other threads run, as
+they do in Jupyter. After a second thread has used it, and until the program ends, each read of a
+Matrix or Vector first asks SuiteSparse whether it has deferred work, which takes a fraction of a
+microsecond, and then does all of it: unsorted indices are sorted and deleted entries removed,
+even for an operation that could have read around them. So a loop that deletes an entry and then
+reads the Matrix, such as ``del A[i, j]`` followed by ``A.get(k, l)``, removes each deleted entry
+at once. That takes time proportional to the size of the Matrix, in each step of the loop. Only
+the dimensions (``nrows``, ``ncols``, ``size``) are read without it.
