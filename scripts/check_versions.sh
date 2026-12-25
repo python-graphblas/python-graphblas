@@ -24,5 +24,5 @@ conda search 'numba[channel=conda-forge]>=0.68'
 conda search 'pyyaml[channel=conda-forge]>=6.0'
 # matplotlib is installed unpinned for the notebooks job.
 conda search 'matplotlib-base[channel=conda-forge]>=3.11'
-conda search 'python-suitesparse-graphblas[channel=conda-forge]>=10.5.2'
+conda search 'python-suitesparse-graphblas[channel=conda-forge]>=10.5.3'
 # conda search 'python[channel=conda-forge]>=3.12 *pypy*'
