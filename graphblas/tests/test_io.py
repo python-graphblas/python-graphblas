@@ -441,6 +441,43 @@ def test_matrix_market_bad_engine():
 
 
 @pytest.mark.skipif("not ss")
+def test_mmwrite_mmread_round_trip():
+    """Every stored value is written, whatever the format and symmetry of the Matrix."""
+    S = Matrix.from_coo([0, 1], [2, 0], [1.5, -2.0], nrows=2, ncols=3)
+    F = Matrix.from_dense(np.arange(6).reshape(2, 3))
+    iso = Matrix.from_scalar(1.5, 2, 3)
+    matrices = [S, F, iso, S.T, F.T, iso.T]
+    matrices += [Matrix.from_scalar(1.5, 0, 3), Matrix.from_scalar(1.5, 3, 0)]
+    matrices += [
+        # With each missing value read as 0, the first two look symmetric and skew-symmetric
+        Matrix.from_coo([0, 1], [0, 3], [-1, 0], nrows=4, ncols=4),
+        Matrix.from_coo([0, 0, 1], [0, 1, 0], [0, 3, -3]),
+        Matrix.from_coo([0, 1], [1, 0], [True, True]),
+    ]
+    for A in matrices:
+        f = BytesIO()
+        gb.io.mmwrite(f, A, engine="scipy")
+        f.seek(0)
+        # A bool is written as an integer
+        assert gb.io.mmread(f, engine="scipy").isequal(A, check_dtype=A.dtype != bool)
+
+
+@pytest.mark.skipif("not ss")
+def test_mmwrite_symmetry():
+    A = Matrix.from_coo([0, 1, 1], [1, 0, 1], [3, 3, 4])
+    for kwargs, symmetry in [
+        ({}, "general"),
+        ({"symmetry": "symmetric"}, "symmetric"),
+        ({"symmetry": None}, "symmetric"),  # scipy chooses
+    ]:
+        f = BytesIO()
+        gb.io.mmwrite(f, A, engine="scipy", **kwargs)
+        assert f.getvalue().splitlines()[0].decode().endswith(f" integer {symmetry}")
+        f.seek(0)
+        assert gb.io.mmread(f, engine="scipy").isequal(A)
+
+
+@pytest.mark.skipif("not ss")
 @pytest.mark.skipif("fmm is not None")
 def test_matrix_market_fmm_engine_unavailable():
     # Naming the deprecated engine warns before anything else, so the caller hears
