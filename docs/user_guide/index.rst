@@ -22,6 +22,7 @@ Topics
     types
     operators
     operations
+    tensor
     init
     io
     udf

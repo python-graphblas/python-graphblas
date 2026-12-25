@@ -199,7 +199,7 @@ class ComplementedValueMask(Mask):
 def _check_mask(mask, output=None, strict_kind=False):
     if not isinstance(mask, Mask):
         # Convert bool objects to value masks
-        if utils.output_type(mask).__name__ in {"Vector", "Matrix"}:
+        if utils.output_type(mask).__name__ in {"Vector", "Matrix", "Tensor"}:
             if mask.dtype != BOOL:
                 raise TypeError(
                     f"Mask must be boolean objects (got {mask.dtype}) "
@@ -209,6 +209,11 @@ def _check_mask(mask, output=None, strict_kind=False):
         else:
             raise TypeError(f"Invalid mask: {type(mask)}")
     if output is not None:
+        if type(mask.parent).__name__ == "Tensor":  # a Tensor output does not come here
+            raise TypeError(
+                f"A Tensor cannot be the mask of a {type(output).__name__}; use a mask of "
+                "`T.to_matrix()` or `T.to_vector()`"
+            )
         if output.ndim == 1 and mask.parent.ndim != 1:
             raise TypeError(f"Mask object must be type Vector; got {type(mask.parent)}")
         # A whole-object op (ewise, mxm, apply, extract, ...) into a Matrix needs a
