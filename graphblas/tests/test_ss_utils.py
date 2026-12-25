@@ -1470,6 +1470,7 @@ print("done")
 """
 
 
+@skip_on_emscripten("no subprocesses")
 def test_serialize_one_object_in_threads():
     _run_probe(_SERIALIZE_IN_THREADS_PROBE, MallocScribble="1", MALLOC_PERTURB_="165")
 
