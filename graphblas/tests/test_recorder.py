@@ -1,3 +1,4 @@
+import contextvars
 import threading
 
 import pytest
@@ -261,6 +262,7 @@ def test_record_failed_call():
     assert "ERROR: OutOfMemory" in rec.data[-1]
 
 
+@skip_on_emscripten("no threads")
 def test_repr_in_two_threads_at_once():
     """Each thread skips recording for its own ``repr`` only.
 
@@ -308,3 +310,138 @@ def test_ss_record_inner(switch):
             "  GrB_vxm((GrB_Vector)s_0, NULL, NULL, GrB_PLUS_TIMES_SEMIRING_INT64, v_0, "
             "(GrB_Matrix)v_0, NULL);"
         )
+
+
+def _in_thread(func):
+    thread = threading.Thread(target=func)
+    thread.start()
+    thread.join()
+
+
+def _check_stopped(*recorders):
+    """Check that nothing records any more, here or in another thread."""
+    from graphblas.core import base
+
+    counts = [len(rec.data) for rec in recorders]
+    gb.Vector(int, 3)
+    _in_thread(lambda: gb.Vector(int, 3))
+    assert [len(rec.data) for rec in recorders] == counts
+    assert not any(rec.is_recording for rec in recorders)
+    # so the fast paths are on again (unless the tests run with ``--record``)
+    assert base._recorder.get(base._prev_recorder) not in recorders
+
+
+@skip_on_emscripten("no threads")
+def test_stop_outer_recorder_first():
+    a = gb.Recorder()
+    b = gb.Recorder()
+    a.stop()
+    gb.Vector(int, 3)
+    assert not a.data
+    assert len(b.data) == 1
+    b.stop()
+    _check_stopped(a, b)
+
+
+@skip_on_emscripten("no threads")
+@pytest.mark.parametrize("nested", [False, True])
+def test_stopped_recorder_hands_calls_to_the_running_one(nested):
+    """The next call goes to the outer Recorder, or else to one of another thread.
+
+    Regression: with an outer one, it went to the other thread's too.
+    """
+    A = gb.Matrix(int, 4, 2, name="A")
+    outer = gb.Recorder(start=False)
+    others = []
+
+    def run():
+        if nested:
+            outer.start()
+        stopped = gb.Recorder()
+        _in_thread(stopped.stop)
+        _in_thread(lambda: others.append(gb.Recorder()))
+        expected, unused = (outer, others[0]) if nested else (others[0], outer)
+        A.dup(name="B")
+        assert expected.data == ["GrB_Matrix_dup(&B, A);"]
+        if suitesparse:
+            # ``split`` first records the declaration of an array, which is no GraphBLAS call
+            expected.clear()
+            stopped.start()
+            _in_thread(stopped.stop)
+            others[0].start()
+            A.ss.split([2, 2])
+            declaration, call = expected.data[:2]
+            assert declaration == "GrB_Matrix tiles[2];"
+            assert call.startswith("GxB_Matrix_split(tiles, 2, 1, ")
+        assert not stopped.data
+        assert not unused.data
+        others[0].stop()
+        outer.stop()
+
+    contextvars.Context().run(run)  # An empty context: ``--record`` starts a Recorder in this one
+    _check_stopped(outer, *others)
+
+
+@skip_on_emscripten("no threads")
+def test_recorders_overlap_in_two_threads():
+    started = threading.Event()
+    stopped = threading.Event()
+    recorders = []
+
+    def run():
+        with gb.Recorder() as rec:
+            recorders.append(rec)
+            started.set()
+            assert stopped.wait(30)
+
+    with gb.Recorder() as outer:  # goes on, and then records for other threads again
+        with gb.Recorder() as rec:
+            thread = threading.Thread(target=run)
+            thread.start()
+            assert started.wait(30)
+        stopped.set()
+        thread.join()
+        _in_thread(lambda: gb.Vector(int, 3))
+        assert len(outer.data) == 1
+        assert not rec.data
+    _check_stopped(outer, rec, *recorders)
+
+
+@skip_on_emscripten("no threads")
+@pytest.mark.parametrize("run", [_in_thread, lambda func: contextvars.copy_context().run(func)])
+def test_stop_recorder_in_another_context(run):
+    """Such as in another thread, or in the notebook cell after one that has ``await``."""
+    rec = gb.Recorder()
+    gb.Vector(int, 3)
+    run(rec.stop)
+    assert not rec.is_recording
+    assert len(rec.data) == 1
+    _check_stopped(rec)
+    rec.start()
+    gb.Vector(int, 3)
+    rec.stop()
+    assert len(rec.data) == 2
+    _check_stopped(rec)
+
+
+@skip_on_emscripten("no threads")
+def test_stop_recorder_during_call_in_another_thread():
+    in_record = threading.Event()
+    stopped = threading.Event()
+
+    class SlowList(list):
+        def append(self, item):
+            super().append(item)
+            in_record.set()
+            assert stopped.wait(30)
+
+    rec = gb.Recorder()
+    rec.data = SlowList()
+    thread = threading.Thread(target=lambda: gb.Vector(int, 3))
+    thread.start()
+    assert in_record.wait(30)
+    rec.stop()
+    stopped.set()
+    thread.join()
+    assert len(rec.data) == 1
+    _check_stopped(rec)
