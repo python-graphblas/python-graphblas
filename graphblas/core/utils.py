@@ -428,11 +428,11 @@ def normalize_chunks(chunks, shape):
         if chunk is None:
             cur_chunks = [size]
         elif (c := maybe_integral(chunk)) is not None:
-            if c < 0:
+            if c <= 0:
                 raise ValueError(f"Chunksize must be greater than 0; got: {c}")
             div, mod = divmod(size, c)
             cur_chunks = [c] * div
-            if mod:
+            if mod or size == 0:  # a 0-length axis has one 0-length chunk
                 cur_chunks.append(mod)
         elif isinstance(chunk, (list, tuple)):
             cur_chunks = []

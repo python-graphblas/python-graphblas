@@ -3131,6 +3131,7 @@ def test_normalize_chunks():
     assert normalize_chunks((None, np.array([10, 10])), shape) == [[20], [10, 10]]
     assert normalize_chunks([[5, None], (None, 6)], shape) == [[5, 15], [14, 6]]
     assert normalize_chunks(np.array([10, 10]), shape) == [[10, 10], [10, 10]]
+    assert normalize_chunks(10, (0, 20)) == [[0], [10, 10]]
 
     with pytest.raises(TypeError, match="chunks argument must be a list"):
         normalize_chunks(None, shape)
@@ -3149,6 +3150,8 @@ def test_normalize_chunks():
         normalize_chunks([10], shape)
     with pytest.raises(ValueError, match="Chunksize must be greater than 0"):
         normalize_chunks(-10, shape)
+    with pytest.raises(ValueError, match="Chunksize must be greater than 0"):
+        normalize_chunks(0, shape)
     with pytest.raises(ValueError, match="Chunksize must be greater than 0"):
         normalize_chunks([-10, -10], shape)
     with pytest.raises(ValueError, match="Chunksize must be greater than 0"):
