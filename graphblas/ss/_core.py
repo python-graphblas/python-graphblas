@@ -236,6 +236,7 @@ class GlobalConfig(BaseConfig):
         # default 'run', which is raised for C source, so saving and restoring the
         # default changes nothing. None is always the default.
         super().__setitem__(key, "run" if val is None else val)
+        jit_config._jit_is_unused = None
         if isinstance(val, str):
             val = val.lower()
         elif val is not None:

@@ -1625,9 +1625,10 @@ def _set_jit_c_strings(gb_obj, c_name, c_defn, set_string_func):
     also where SuiteSparse's default control, which compiles nothing, is
     raised (``_enable_jit_for_udt``).
     """
-    from ..ss.jit_config import _enable_jit_for_udt
+    from ..ss.jit_config import _enable_jit_for_udt, jit_lock
 
-    _enable_jit_for_udt()
+    with jit_lock:  # else another thread may have paused the JIT for a moment
+        _enable_jit_for_udt()
     # SuiteSparse refuses a name of GxB_MAX_NAME_LEN (128) characters or more, then takes the
     # definition under the empty name: its kernels call no function and leave their outputs
     # uninitialized. So the definition goes only with the name, and without it the op keeps

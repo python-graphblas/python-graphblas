@@ -47,6 +47,7 @@ its line above. The test can stay.
 """
 
 import math
+from contextlib import nullcontext
 
 from suitesparse_graphblas import lib as ss_lib
 
@@ -56,6 +57,7 @@ from . import ffi
 from .descriptor import lookup as descriptor_lookup
 from .expr import _ALL_INDICES
 from .ss import version_bug, version_major, version_minor
+from .udt_deletes import HAS_BUG, jit_paused
 
 _HAS_WRONG_MASK_KERNEL = (9, 4) <= (version_major, version_minor, version_bug) < (10, 3, 1)
 _IS_BEFORE_10_1 = (version_major, version_minor) < (10, 1)
@@ -179,7 +181,9 @@ def _remove_element(x, handle, indices):
     if memory[0] >= 4 * math.prod(x.shape):
         empty = type(x)(x.dtype, *(1 for _ in indices))
         index_args = [arg for i in indices for arg in (ffi.new("GrB_Index*", i), 1)]
-        assign(handle, ffi.NULL, ffi.NULL, empty.gb_obj[0], *index_args, ffi.NULL)
+        # In blocking mode, this removes the entry at once, which needs care for a UDT
+        with jit_paused() if HAS_BUG and x.dtype._is_udt else nullcontext():
+            assign(handle, ffi.NULL, ffi.NULL, empty.gb_obj[0], *index_args, ffi.NULL)
 
 
 def _removes_one_element(expr):
