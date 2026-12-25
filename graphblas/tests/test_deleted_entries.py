@@ -13,8 +13,10 @@ suitesparse = backend == "suitesparse"
 # JIT kernel of the first one. Load that kernel for elements of two numbers, then delete elements
 # of three numbers in each way, and compare with the same without the JIT.
 _SCRIPT = """
+import sys
 import numpy as np
 import graphblas as gb
+gb.init("suitesparse", blocking=sys.argv[1] == "True")
 from graphblas import Matrix, Scalar, Vector, binary, dtypes, semiring
 from graphblas.core import _supports_udfs, lib
 from graphblas.core.ss.jit_config import _enable_jit_for_udt
@@ -76,6 +78,13 @@ def delete_and_cast(w):
     delete(w)
     return w._as_matrix().dup()
 
+def delete_from_full(w):
+    # Before 10.4, this is done in another way if every element is present
+    w = Vector.from_coo(range(50), np.arange(150.0).reshape(50, 3))
+    w.ss.config["sparsity_control"] = "sparse"
+    w[[49]] = Scalar(w.dtype, is_cscalar=False)  # pragma: is_grbscalar
+    return w
+
 def delete_after_outer(w):
     expr = w.outer(w, binary.eq)
     delete(w)
@@ -106,6 +115,7 @@ cases = dict(
     vector=delete,
     vector_mask=lambda w: w(vector(1, 5).S) << vector(3, 6),
     vector_cast=delete_and_cast,
+    vector_full=delete_from_full,
     vector_outer=delete_after_outer,
 )
 
@@ -152,13 +162,14 @@ print("done:", True)
 
 
 @pytest.mark.skipif("not suitesparse")
-def test_deleted_entries_of_udts_are_removed_correctly(tmp_path):
+@pytest.mark.parametrize("blocking", [False, True])
+def test_deleted_entries_of_udts_are_removed_correctly(blocking, tmp_path):
     repo_root = pathlib.Path(__file__).resolve().parents[2]
     pythonpath = os.pathsep.join(filter(None, [str(repo_root), os.environ.get("PYTHONPATH")]))
     # The wrong kernel must not get into the user's cache
     env = dict(os.environ, PYTHONPATH=pythonpath, GRAPHBLAS_CACHE_PATH=str(tmp_path))
     result = subprocess.run(
-        [sys.executable, "-c", _SCRIPT],
+        [sys.executable, "-c", _SCRIPT, str(blocking)],
         capture_output=True,
         text=True,
         check=False,

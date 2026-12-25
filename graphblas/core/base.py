@@ -9,6 +9,7 @@ from .expr import AmbiguousAssignOrExtract, Updater
 from .literals import _literal_store_dtype
 from .mask import Mask, _check_mask
 from .operator import UNKNOWN_OPCLASS, binary_from_string, find_opclass, get_typed_op
+from .suitesparse_bugs import avoid_bugs, prepare_to_remove
 from .udt import _fused_store_expr, _scalar_accum_operand, _store_cast_op
 from .udt_deletes import HAS_BUG, DeletedEntries, jit_paused
 from .utils import _Pointer, libget, output_type
@@ -68,6 +69,8 @@ def _call_deleting(cfunc_name, args):
         output.gb_obj = output.gb_obj.gb_obj  # no need to remove them yet
     try:
         with jit_paused():
+            if cfunc_name.endswith("_removeElement"):
+                prepare_to_remove(output, *(index.value for index in args[1:]))
             call(cfunc_name, args)
     finally:
         output.gb_obj = DeletedEntries(output)
@@ -523,15 +526,19 @@ class BaseType:
                     arg._parent.gb_obj[0]  # see DeletedEntries
 
         # Normalize mask and separate out complement and structural flags
-        if mask is None:
-            complement = False
-            structure = False
-        else:
+        if mask is not None:
             # Assignment (`method_name == "__setitem__"`) may target a Matrix
             # row/column with a Vector mask, so only enforce the strict
             # mask-kind match for full-tensor operations.
             strict_kind = expr.method_name != "__setitem__"
             mask = _check_mask(mask, self, strict_kind=strict_kind)
+        expr_args, mask, opts = avoid_bugs(self, expr, mask, accum, replace, opts)
+        if expr_args is None:
+            return
+        if mask is None:
+            complement = False
+            structure = False
+        else:
             complement = mask.complement
             structure = mask.structure
 
@@ -568,7 +575,7 @@ class BaseType:
             cfunc_name = expr.cfunc_name
         if expr.op is not None:
             args.append(expr.op)
-        args.extend(expr.args)
+        args.extend(expr_args)
         args.append(desc)
         # Make the GraphBLAS call
         if self.dtype._is_udt and (

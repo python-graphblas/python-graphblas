@@ -32,13 +32,14 @@ from .scalar import (
     _scalar_index,
     _union_default,
 )
+from .suitesparse_bugs import prepare_to_remove
 from .udt import (
     _cast_for_store,
     _element_shapes_differ,
     _ewise_add_cast_error,
     _ewise_add_needs_cast,
 )
-from .udt_deletes import DeletedEntries
+from .udt_deletes import HAS_BUG, DeletedEntries
 from .utils import (
     _CArray,
     _Pointer,
@@ -50,6 +51,7 @@ from .utils import (
     values_to_numpy_buffer,
     wrapdoc,
 )
+from .vector_build import as_column, may_build_wrongly
 
 if backend == "suitesparse":
     from .ss.vector import ss
@@ -657,13 +659,15 @@ class Vector(BaseType):
             else:
                 self._expect_op(dup_op, "BinaryOp", within="build", argname="dup_op")
 
-        indices = _CArray(indices)
-        values = _CArray(values, self.dtype)
+        if may_build_wrongly(indices, self._size):
+            kind = "Matrix"
+            args = [as_column(self), _CArray(indices), _CArray(np.zeros(n, np.uint64))]
+        else:
+            kind = "Vector"
+            args = [self, _CArray(indices)]
+        args += [_CArray(values, self.dtype), _as_scalar(n, _INDEX, is_cscalar=True), dup_op]
         dtype_name = "UDT" if self.dtype._is_udt else self.dtype.name
-        call(
-            f"GrB_Vector_build_{dtype_name}",
-            [self, indices, values, _as_scalar(n, _INDEX, is_cscalar=True), dup_op],
-        )
+        call(f"GrB_{kind}_build_{dtype_name}", args)
 
         # Check for duplicates when dup_op was not provided
         if not dup_op_given and self._nvals < n:
@@ -2181,8 +2185,11 @@ class Vector(BaseType):
 
     def _delete_element(self, resolved_indexes):
         idx = resolved_indexes.indices[0]
-        remove_element = call_deleting if self.dtype._is_udt else call
-        remove_element("GrB_Vector_removeElement", [self, idx.index])
+        if HAS_BUG and self.dtype._is_udt:
+            call_deleting("GrB_Vector_removeElement", [self, idx.index])
+        else:
+            prepare_to_remove(self, idx.index.value)
+            call("GrB_Vector_removeElement", [self, idx.index])
 
     @classmethod
     def from_dict(cls, d, dtype=None, *, size=None, name=None):

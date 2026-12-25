@@ -40,6 +40,7 @@ from .scalar import (
     _scalar_index,
     _union_default,
 )
+from .suitesparse_bugs import prepare_to_remove
 from .udt import (
     _cast_for_store,
     _element_shapes_differ,
@@ -48,7 +49,7 @@ from .udt import (
     _fused_store_expr,
     _store_cast_op,
 )
-from .udt_deletes import DeletedEntries
+from .udt_deletes import HAS_BUG, DeletedEntries
 from .utils import (
     _CArray,
     _Pointer,
@@ -3733,8 +3734,11 @@ class Matrix(BaseType):
 
     def _delete_element(self, resolved_indexes):
         rowidx, colidx = resolved_indexes.indices
-        remove_element = call_deleting if self.dtype._is_udt else call
-        remove_element("GrB_Matrix_removeElement", [self, rowidx.index, colidx.index])
+        if HAS_BUG and self.dtype._is_udt:
+            call_deleting("GrB_Matrix_removeElement", [self, rowidx.index, colidx.index])
+        else:
+            prepare_to_remove(self, rowidx.index.value, colidx.index.value)
+            call("GrB_Matrix_removeElement", [self, rowidx.index, colidx.index])
 
 
 if backend == "suitesparse":
