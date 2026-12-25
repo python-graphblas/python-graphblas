@@ -53,6 +53,19 @@ def test_record_novalue(switch):
     rec.stop()
 
 
+def test_record_only_after_start():
+    A = gb.Matrix(int, 3, 3, name="A")
+    rec = gb.Recorder(start=False)
+    assert not rec.is_recording
+    A.dup(name="B")
+    assert rec.data == []
+    with rec:
+        assert rec.is_recording
+        A.dup(name="C")
+    assert not rec.is_recording
+    assert rec.data == ["GrB_Matrix_dup(&C, A);"]
+
+
 def test_record_scalars(switch):
     A = gb.Matrix(int, 3, 3, name="A")
     with gb.Recorder() as rec:
