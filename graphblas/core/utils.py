@@ -229,6 +229,39 @@ def values_to_numpy_buffer(
     return array, dtype
 
 
+def _is_nan(x):
+    """Whether ``x`` is a float or complex NaN, as a number, a 0-d array or a Scalar."""
+    if getattr(x, "_is_scalar", False):
+        x = x.value
+    elif isinstance(x, np.ndarray) and x.ndim == 0:
+        x = x[()]
+    return isinstance(x, (float, complex, np.inexact)) and bool(np.isnan(x))
+
+
+def _from_dense_without_nans(cls, values, dtype, name, opts):
+    """``cls.from_dense`` with a NaN ``missing_value``, for Matrix and Vector.
+
+    NaN is not equal to itself, so the NaNs cannot be found by comparing with it. In numbers,
+    they are found before the cast to ``dtype``, which may turn a NaN into another value.
+    """
+    given = values
+    values = np.array(given)
+    if values.dtype.kind not in "biufc":  # such as strings or objects
+        values, _ = values_to_numpy_buffer(values, dtype)
+    if values.ndim > cls.ndim:
+        raise TypeError("missing_value may not be NaN if each value is an array")
+    if values.dtype.kind not in "biufcmM":  # such as text or records
+        raise TypeError(f"missing_value may not be NaN for values of dtype {values.dtype}")
+    is_nan = np.isnan(values)
+    if not is_nan.any():
+        # Not ``values``: NumPy may give Python ints another dtype than we do
+        return cls.from_dense(given, dtype=dtype, name=name, **opts)
+    values[is_nan] = 0
+    rv = cls.from_dense(values, dtype=dtype, name=name, **opts)
+    rv(cls.from_dense(~is_nan).V, replace=True, **opts) << rv
+    return rv
+
+
 def check_element_shape(values, dtype, ndim):
     """Raise unless ``values`` is an ``ndim``-d array of whole ``dtype`` elements.
 
