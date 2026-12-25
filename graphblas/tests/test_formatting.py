@@ -1,3 +1,5 @@
+import shutil
+
 import numpy as np
 import pytest
 
@@ -144,42 +146,160 @@ def t():
     return Scalar(int, name="t")
 
 
-def test_no_pandas_repr(A, C, v, w):
-    # This is a bit of a hack...
-    has_pandas_prev = formatting.has_pandas
-    formatting.has_pandas = False
-    try:
-        repr_printer(A, "A", indent=8)
-        assert repr(A) == (
-            '"A_1"      nvals  nrows  ncols  dtype   format\n'
-            "gb.Matrix      3      1      5  INT64  bitmapr"
-        )
-        repr_printer(A.T, "A.T", indent=8)
-        assert repr(A.T) == (
-            '"A_1.T"              nvals  nrows  ncols  dtype   format\n'
-            "gb.TransposedMatrix      3      5      1  INT64  bitmapc"
-        )
-        repr_printer(C.S, "C.S", indent=8)
-        assert repr(C.S) == (
-            '"C.S"           nvals  nrows  ncols  dtype    format\n'
-            "StructuralMask\n"
-            "of gb.Matrix        8     70     77  INT64  hypercsr"
-        )
-        repr_printer(v, "v", indent=8)
-        assert repr(v) == (
-            '"v"        nvals  size  dtype  format\ngb.Vector      3     5   FP64  bitmap'
-        )
-        repr_printer(~w.V, "~w.V", indent=8)
-        assert repr(~w.V) == (
-            '"~w.V"                 nvals  size  dtype  format\n'
-            "ComplementedValueMask\n"
-            "of gb.Vector               4    77  INT64  bitmap"
-        )
-    finally:
-        formatting.has_pandas = has_pandas_prev
+def set_options(monkeypatch, **options):
+    """Use these display options, and otherwise the defaults of pandas."""
+    options = {**formatting._DISPLAY_DEFAULTS, "max_columns": 0, **options}
+    monkeypatch.setattr(formatting, "_display_option", options.__getitem__)
 
 
-@pytest.mark.skipif("not pd")
+def get_table(x):
+    """Return the lines of the repr below the header."""
+    return repr(x).split("--\n", 1)[1].split("\n")
+
+
+def test_repr_does_not_need_pandas(A, C, v, w, monkeypatch):
+    objs = [A, A.T, C, C.S, ~C.V, v, v.S, w, ~w.V]
+    expected = [(repr(x), repr_html(x)) for x in objs]
+    monkeypatch.setattr(formatting, "has_pandas", False)
+    monkeypatch.setitem(formatting._DISPLAY_DEFAULTS, "max_columns", 0)
+    assert [(repr(x), repr_html(x)) for x in objs] == expected
+    assert get_table(A) == ["   0 1  2 3  4", "0  0    1    2"]
+
+
+@pytest.mark.parametrize(
+    ("values", "expected"),
+    [
+        # As pandas shows a column: all with the decimals that some value needs
+        ([1.0, 2.0], ["1.0", "2.0"]),
+        ([1.5, -0.25, np.nan, np.inf], ["1.50", "-0.25", "NaN", "inf"]),
+        ([1 / 3, 1e5], ["0.333333", "100000.000000"]),
+        ([1 / 3, 1e7], ["3.333333e-01", "1.000000e+07"]),
+        ([1.0, 1e-7], ["1.000000e+00", "1.000000e-07"]),
+        ([-3, 40], ["-3", "40"]),
+        ([True, False], ["True", "False"]),
+        pytest.param(
+            [1 + 2j, -1.5 - 0.25j, complex(np.nan, 10)],
+            ["1.00+ 2.00j", "-1.50- 0.25j", "NaN+10.00j"],
+            marks=pytest.mark.skipif("not dtypes._supports_complex"),
+        ),
+    ],
+)
+def test_repr_of_values_in_a_column(values, expected):
+    v = Vector.from_coo(np.arange(len(values)) + 500, values, size=1000)
+    header, *lines = get_table(v)
+    assert header.split() == ["index", "val"]
+    assert [line.split(maxsplit=2)[2] for line in lines] == expected
+
+
+def test_repr_display_options(monkeypatch):
+    A = Matrix.from_coo(np.arange(200), np.arange(200) % 3, np.arange(200) / 8)
+    head = ["       0      1      2", "0    0.0              ", "1         0.125       "]
+    tail = ["198        24.75       ", "199               24.875"]
+    default = get_table(A)
+    assert len(default) == 12
+    for options, num_rows in [
+        ({"max_rows": None}, 150),
+        ({"max_rows": 0}, shutil.get_terminal_size().lines - 3),
+        ({"max_rows": 6}, 6),
+        ({"max_rows": 8, "min_rows": None}, 8),
+        ({"max_rows": 8, "min_rows": 0}, 8),
+        ({"max_rows": 200}, 200),
+    ]:
+        set_options(monkeypatch, **options)
+        lines = get_table(A)
+        assert len(lines) == 1 + num_rows // 2 * 2 + (num_rows < 200)
+        assert [line.split() for line in lines[:3]] == [line.split() for line in head]
+        assert [line.split() for line in lines[-2:]] == [line.split() for line in tail]
+    set_options(monkeypatch, min_rows=1)
+    assert [line.split()[0] for line in get_table(A)] == ["0", "0", ".."]
+    set_options(monkeypatch, max_columns=1, max_rows=2)
+    assert get_table(A[:2, :].new()) == ["     0  ...", "0  0.0  ...", "1       ..."]
+    set_options(monkeypatch, max_columns=None, max_rows=2)
+    assert get_table(A[:2, :].new()) == ["     0      1 2", "0  0.0         ", "1       0.125  "]
+
+    v = Vector.from_coo(range(6), [1.23456, 2, 3, 4, 5, 6])
+    set_options(monkeypatch, precision=2)
+    assert get_table(v)[1] == "value  1.23  2.0  3.0  4.0  5.0  6.0"
+    set_options(monkeypatch, precision=0)
+    assert get_table(Vector.from_coo([0, 1], [10.0, 200.0]))[1] == "value  10  200"
+    set_options(monkeypatch, float_format="{:.1f}!".format)
+    assert get_table(v)[1] == "value 1.2! 2.0! 3.0! 4.0! 5.0! 6.0!"
+    w = Vector.from_coo([500, 600], [1.5, np.nan], size=1000)
+    assert get_table(w) == ["   index  val", "0    500 1.5!", "1    600  NaN"]
+    set_options(monkeypatch, max_colwidth=5, precision=3)
+    assert get_table(v)[1].split()[:3] == ["value", "1...", "2.0"]
+    set_options(monkeypatch, max_colwidth=3)  # Too short to shorten to
+    assert get_table(v)[1].split()[:3] == ["value", "1.23456", "2.0"]
+    set_options(monkeypatch, max_colwidth=None)
+    w = Vector.from_coo(np.arange(70) * 10 + 500, np.nan, size=10**6)
+    assert [line.split() for line in get_table(w)[-2:]] == [["9", "590", "NaN"], ["..."] * 3]
+    # Columns that do not fit go below the others, except with expand_frame_repr=False
+    set_options(monkeypatch, max_columns=6, width=22, precision=0)
+    assert get_table(v) == [
+        "index  0  1  2  3  \\",
+        "value  1  2  3  4   ",
+        "",
+        "index  4  5  ",
+        "value  5  6  ",
+    ]
+    set_options(monkeypatch, expand_frame_repr=False)
+    assert len(get_table(Vector.from_coo(range(70), 1000))) == 2
+
+
+def test_repr_one_row_over_the_limit():
+    # The entries are in rows that are not shown, so they are listed instead
+    A = Matrix.from_coo([20, 30], [1, 2], [3, 4], nrows=61, ncols=5)
+    assert get_table(A) == ["   row  col  val", "0   20    1    3", "1   30    2    4"]
+
+
+def test_repr_html_leaves_out_columns(monkeypatch):
+    v = Vector.from_coo(range(200), 1)
+    for options, num_columns in [({}, 80), ({"max_columns": 20}, 20)]:
+        set_options(monkeypatch, **options)
+        table = repr_html(v).split("<thead>")[1]
+        assert table.count("<th>") == 1 + num_columns + 1 + 1  # The corner, dots, and row label
+        assert table.count("<th>...</th>") == 1
+
+
+def test_repr_escapes_whitespace():
+    udt = dtypes.register_anonymous(np.dtype("U7"))
+    v = Vector.from_coo([0], np.array(["a\tb\nc\rd"], dtype=udt.np_type), dtype=udt)
+    assert get_table(v)[1] == r"value  a\tb\nc\rd"
+
+
+def test_repr_html_escapes_text():
+    table = formatting._Table(["", "0"], [["val", "<b>&  1"]])
+    assert "<td>&lt;b&gt;&amp;&nbsp;&nbsp;1</td>" in formatting._render_html(table)
+
+
+@pytest.mark.parametrize(
+    ("np_type", "values", "text"),
+    [
+        ([("x", np.int16), ("y", np.float32)], (1, 2.5), "(1, 2.5)"),
+        ((np.int32, (2,)), (3, 4), "[3, 4]"),
+        ([("x", np.int8, (2, 1))], (((3,), (4,)),), "([[3], [4]],)"),
+    ],
+)
+def test_repr_udt_large(np_type, values, text):
+    # These read values by position, since a UDT has no `any` monoid without Numba
+    udt = dtypes.register_anonymous(np.dtype(np_type))
+    values = np.array([values] * 100, dtype=udt.np_type)
+    v = Vector.from_coo(range(100), values[:100], dtype=udt)
+    assert get_table(v)[1].startswith(f"value  {text}  {text}")
+    A = v._as_matrix()
+    assert get_table(A)[-1] == f"99  {text}"
+    assert get_table(A.T)[-1].startswith(f"0  {text}  {text}")
+    for nvals in [3, 100]:
+        # As a list of the entries
+        v = Vector.from_coo(np.arange(nvals) * 10 + 500, values[:nvals], dtype=udt, size=10**6)
+        lines = get_table(v)
+        assert lines[1].split(maxsplit=2) == ["0", "500", text]
+        assert lines[-1].split()[0] == ("2" if nvals == 3 else "...")
+        assert text in repr_html(v)
+        assert get_table(v.S)[1].split() == ["0", "500", "1"]
+        assert get_table(~v.S)[1].split() == ["0", "500", "0"]
+
+
 def test_matrix_repr_small(A, B):
     repr_printer(A, "A")
     assert repr(A) == (
@@ -211,7 +331,6 @@ def test_matrix_repr_small(A, B):
     )
 
 
-@pytest.mark.skipif("not pd")
 def test_matrix_mask_repr_small(A):
     repr_printer(A.S, "A.S")
     assert repr(A.S) == (
@@ -403,7 +522,6 @@ def test_matrix_mask_repr_large(C):
         )
 
 
-@pytest.mark.skipif("not pd")
 def test_vector_repr_small(v):
     repr_printer(v, "v")
     assert repr(v) == (
@@ -428,7 +546,6 @@ def test_vector_repr_large(w):
         )
 
 
-@pytest.mark.skipif("not pd")
 def test_vector_mask_repr_small(v):
     repr_printer(v.S, "v.S")
     assert repr(v.S) == (
@@ -515,141 +632,6 @@ def test_scalar_repr(s, t):
     assert repr(t) == ('"t"        value  dtype\ngb.Scalar   None  INT64')
 
 
-def test_no_pandas_repr_html(A, C, v, w):
-    # This is a bit of a hack...
-    has_pandas_prev = formatting.has_pandas
-    formatting.has_pandas = False
-    try:
-        html_printer(A, "A", indent=8)
-        assert repr_html(A) == (
-            "<div>"
-            f"{CSS_STYLE}"
-            '<details class="gb-arg-details"><summary class="gb-arg-summary"><tt>A<sub>1</sub></tt><div>\n'
-            '<table class="gb-info-table">\n'
-            "  <tr>\n"
-            '    <td rowspan="2" class="gb-info-name-cell"><pre>gb.Matrix</pre></td>\n'
-            "    <td><pre>nvals</pre></td>\n"
-            "    <td><pre>nrows</pre></td>\n"
-            "    <td><pre>ncols</pre></td>\n"
-            "    <td><pre>dtype</pre></td>\n"
-            "    <td><pre>format</pre></td>\n"
-            "  </tr>\n"
-            "  <tr>\n"
-            "    <td>3</td>\n"
-            "    <td>1</td>\n"
-            "    <td>5</td>\n"
-            "    <td>INT64</td>\n"
-            "    <td>bitmapr</td>\n"
-            "  </tr>\n"
-            "</table>\n"
-            "</div>\n"
-            "</summary><em>(Install</em> <tt>pandas</tt> <em>to see a preview of the data)</em></details></div>"
-        )
-        html_printer(A.T, "A.T", indent=8)
-        assert repr_html(A.T) == (
-            "<div>"
-            f"{CSS_STYLE}"
-            '<details class="gb-arg-details"><summary class="gb-arg-summary"><tt>A<sub>1</sub>.T</tt><div>\n'
-            '<table class="gb-info-table">\n'
-            "  <tr>\n"
-            '    <td rowspan="2" class="gb-info-name-cell"><pre>gb.TransposedMatrix</pre></td>\n'
-            "    <td><pre>nvals</pre></td>\n"
-            "    <td><pre>nrows</pre></td>\n"
-            "    <td><pre>ncols</pre></td>\n"
-            "    <td><pre>dtype</pre></td>\n"
-            "    <td><pre>format</pre></td>\n"
-            "  </tr>\n"
-            "  <tr>\n"
-            "    <td>3</td>\n"
-            "    <td>5</td>\n"
-            "    <td>1</td>\n"
-            "    <td>INT64</td>\n"
-            "    <td>bitmapc</td>\n"
-            "  </tr>\n"
-            "</table>\n"
-            "</div>\n"
-            "</summary><em>(Install</em> <tt>pandas</tt> <em>to see a preview of the data)</em></details></div>"
-        )
-        html_printer(C.S, "C.S", indent=8)
-        assert repr_html(C.S) == (
-            "<div>"
-            f"{CSS_STYLE}"
-            '<details class="gb-arg-details"><summary class="gb-arg-summary"><tt>C.S</tt><div>\n'
-            '<table class="gb-info-table">\n'
-            "  <tr>\n"
-            '    <td rowspan="2" class="gb-info-name-cell"><pre>StructuralMask\n'
-            "of\n"
-            "gb.Matrix</pre></td>\n"
-            "    <td><pre>nvals</pre></td>\n"
-            "    <td><pre>nrows</pre></td>\n"
-            "    <td><pre>ncols</pre></td>\n"
-            "    <td><pre>dtype</pre></td>\n"
-            "    <td><pre>format</pre></td>\n"
-            "  </tr>\n"
-            "  <tr>\n"
-            "    <td>8</td>\n"
-            "    <td>70</td>\n"
-            "    <td>77</td>\n"
-            "    <td>INT64</td>\n"
-            "    <td>hypercsr</td>\n"
-            "  </tr>\n"
-            "</table>\n"
-            "</div>\n"
-            "</summary><em>(Install</em> <tt>pandas</tt> <em>to see a preview of the data)</em></details></div>"
-        )
-        html_printer(v, "v", indent=8)
-        assert repr_html(v) == (
-            "<div>"
-            f"{CSS_STYLE}"
-            '<details class="gb-arg-details"><summary class="gb-arg-summary"><tt>v</tt><div>\n'
-            '<table class="gb-info-table">\n'
-            "  <tr>\n"
-            '    <td rowspan="2" class="gb-info-name-cell"><pre>gb.Vector</pre></td>\n'
-            "    <td><pre>nvals</pre></td>\n"
-            "    <td><pre>size</pre></td>\n"
-            "    <td><pre>dtype</pre></td>\n"
-            "    <td><pre>format</pre></td>\n"
-            "  </tr>\n"
-            "  <tr>\n"
-            "    <td>3</td>\n"
-            "    <td>5</td>\n"
-            "    <td>FP64</td>\n"
-            "    <td>bitmap</td>\n"
-            "  </tr>\n"
-            "</table>\n"
-            "</div>\n"
-            "</summary><em>(Install</em> <tt>pandas</tt> <em>to see a preview of the data)</em></details></div>"
-        )
-        html_printer(~w.V, "~w.V", indent=8)
-        assert repr_html(~w.V) == (
-            "<div>"
-            f"{CSS_STYLE}"
-            '<details class="gb-arg-details"><summary class="gb-arg-summary"><tt>~w.V</tt><div>\n'
-            '<table class="gb-info-table">\n'
-            "  <tr>\n"
-            '    <td rowspan="2" class="gb-info-name-cell"><pre>ComplementedValueMask\n'
-            "of\n"
-            "gb.Vector</pre></td>\n"
-            "    <td><pre>nvals</pre></td>\n"
-            "    <td><pre>size</pre></td>\n"
-            "    <td><pre>dtype</pre></td>\n"
-            "    <td><pre>format</pre></td>\n"
-            "  </tr>\n"
-            "  <tr>\n"
-            "    <td>4</td>\n"
-            "    <td>77</td>\n"
-            "    <td>INT64</td>\n"
-            "    <td>bitmap</td>\n"
-            "  </tr>\n"
-            "</table>\n"
-            "</div>\n"
-            "</summary><em>(Install</em> <tt>pandas</tt> <em>to see a preview of the data)</em></details></div>"
-        )
-    finally:
-        formatting.has_pandas = has_pandas_prev
-
-
-@pytest.mark.skipif("not pd")
 def test_matrix_repr_html_small(A, B):
     html_printer(A, "A")
     assert repr_html(A) == (
@@ -844,7 +826,6 @@ def test_matrix_repr_html_small(A, B):
     )
 
 
-@pytest.mark.skipif("not pd")
 def test_matrix_mask_repr_html_small(A):
     html_printer(A.S, "A.S")
     assert repr_html(A.S) == (
@@ -2120,7 +2101,6 @@ def test_matrix_mask_repr_html_large(C):
         )
 
 
-@pytest.mark.skipif("not pd")
 def test_vector_repr_html_small(v):
     html_printer(v, "v")
     assert repr_html(v) == (
@@ -2266,7 +2246,6 @@ def test_vector_repr_html_large(w):
         )
 
 
-@pytest.mark.skipif("not pd")
 def test_vector_mask_repr_html_small(v):
     html_printer(v.S, "v.S")
     assert repr_html(v.S) == (
@@ -2888,7 +2867,6 @@ def test_apply_repr(v):
     )
 
 
-@pytest.mark.skipif("not pd")
 def test_apply_repr_html(v):
     html_printer(v.apply(unary.one), "v.apply(unary.one)")
     assert repr_html(v.apply(unary.one)) == (
@@ -2921,7 +2899,6 @@ def test_mxm_repr(A, B):
     )
 
 
-@pytest.mark.skipif("not pd")
 def test_mxm_repr_html(A, B):
     html_printer(A.mxm(B), "A.mxm(B)")
     assert repr_html(A.mxm(B)) == (
@@ -2956,7 +2933,6 @@ def test_mxv_repr(A, v):
     )
 
 
-@pytest.mark.skipif("not pd")
 def test_mxv_repr_html(A, v):
     html_printer(A.mxv(v), "A.mxv(v)")
     assert repr_html(A.mxv(v)) == (
@@ -2979,7 +2955,6 @@ def test_mxv_repr_html(A, v):
     )
 
 
-@pytest.mark.skipif("not pd")
 def test_matrix_reduce_columns_repr_html(A):
     # This is implemented using the transpose of A, so make sure we're oriented correctly!
     html_printer(A.reduce_columnwise(), "A.reduce_columnwise()")
@@ -3013,7 +2988,6 @@ def test_matrix_reduce_repr(C, v):
     )
 
 
-@pytest.mark.skipif("not pd")
 def test_matrix_reduce_repr_html(C, v):
     html_printer(C.reduce_scalar(), "C.reduce_scalar()", indent=8)
     assert repr_html(C.reduce_scalar()) == (
@@ -3034,7 +3008,6 @@ def test_matrix_reduce_repr_html(C, v):
     )
 
 
-@pytest.mark.skipif("not pd")
 def test_matrix_huge():
     M = Matrix(int, nrows=2**60, ncols=2**60, name="M")
     repr_printer(M, "M")
@@ -3060,7 +3033,6 @@ def test_matrix_huge():
     assert M.isequal(M2)
 
 
-@pytest.mark.skipif("not pd")
 def test_matrix_huge_html():
     M = Matrix(int, nrows=2**60, ncols=2**60, name="M")
     html_printer(M, "M")
@@ -3253,7 +3225,6 @@ def test_matrix_huge_html():
     )
 
 
-@pytest.mark.skipif("not pd")
 def test_vector_huge():
     v = Vector(int, size=2**60)
     repr_printer(v, "v")
@@ -3268,7 +3239,6 @@ def test_vector_huge():
     assert v2.isequal(v)
 
 
-@pytest.mark.skipif("not pd")
 def test_vector_huge_html():
     v = Vector(int, size=2**60)
     html_printer(v, "v")
@@ -3406,7 +3376,6 @@ def test_vector_huge_html():
     )
 
 
-@pytest.mark.skipif("not pd")
 def test_sparse_vector_repr():
     v = Vector.from_coo([100 * i for i in range(100)], [10 * i for i in range(100)], name="v")
     repr_printer(v, "v")
@@ -3560,7 +3529,6 @@ def test_sparse_vector_repr():
     )
 
 
-@pytest.mark.skipif("not pd")
 def test_sparse_matrix_repr():
     A = Matrix.from_coo(
         [100 * i for i in range(100)], [10 * i for i in range(100)], list(range(100)), name="A"
@@ -3734,7 +3702,6 @@ def test_sparse_matrix_repr():
     )
 
 
-@pytest.mark.skipif("not pd")
 def test_infix_expr_repr_html(A, B, v):
     html_printer(v & v, "v & v")
     assert repr_html(v & v) == (
@@ -3830,8 +3797,8 @@ def test_infix_expr_repr_html(A, B, v):
         '    <td rowspan="2" class="gb-info-name-cell"><pre>A<sub>1</sub> & B<sub>1</sub>.T</pre></td>\n'
         "    <td><pre>nrows</pre></td>\n"
         "    <td><pre>ncols</pre></td>\n"
-        "    <td><pre>right_dtype</pre></td>\n"
         "    <td><pre>left_dtype</pre></td>\n"
+        "    <td><pre>right_dtype</pre></td>\n"
         "  </tr>\n"
         "  <tr>\n"
         "    <td>1</td>\n"
@@ -3853,8 +3820,8 @@ def test_infix_expr_repr_html(A, B, v):
         '    <td rowspan="2" class="gb-info-name-cell"><pre>A<sub>1</sub> | A<sub>1</sub></pre></td>\n'
         "    <td><pre>nrows</pre></td>\n"
         "    <td><pre>ncols</pre></td>\n"
-        "    <td><pre>right_dtype</pre></td>\n"
         "    <td><pre>left_dtype</pre></td>\n"
+        "    <td><pre>right_dtype</pre></td>\n"
         "  </tr>\n"
         "  <tr>\n"
         "    <td>1</td>\n"
@@ -3876,8 +3843,8 @@ def test_infix_expr_repr_html(A, B, v):
         '    <td rowspan="2" class="gb-info-name-cell"><pre>A<sub>1</sub> @ B<sub>1</sub></pre></td>\n'
         "    <td><pre>nrows</pre></td>\n"
         "    <td><pre>ncols</pre></td>\n"
-        "    <td><pre>right_dtype</pre></td>\n"
         "    <td><pre>left_dtype</pre></td>\n"
+        "    <td><pre>right_dtype</pre></td>\n"
         "  </tr>\n"
         "  <tr>\n"
         "    <td>1</td>\n"
@@ -3899,8 +3866,8 @@ def test_infix_expr_repr_html(A, B, v):
         '    <td rowspan="2" class="gb-info-name-cell"><pre>A<sub>1</sub>.T @ B<sub>1</sub>.T</pre></td>\n'
         "    <td><pre>nrows</pre></td>\n"
         "    <td><pre>ncols</pre></td>\n"
-        "    <td><pre>right_dtype</pre></td>\n"
         "    <td><pre>left_dtype</pre></td>\n"
+        "    <td><pre>right_dtype</pre></td>\n"
         "  </tr>\n"
         "  <tr>\n"
         "    <td>5</td>\n"
@@ -3933,7 +3900,6 @@ def test_infix_expr_repr_html(A, B, v):
     )
 
 
-@pytest.mark.skipif("not pd")
 def test_infix_expr_repr(A, B, v):
     repr_printer(v & v, "v & v")
     assert repr(v & v) == (
@@ -4009,7 +3975,6 @@ def test_infix_expr_repr(A, B, v):
     )
 
 
-@pytest.mark.skipif("not pd")
 def test_scalar_infix_expr_repr_literal():
     # A literal shows its value and its own type, as it has no dtype until an op types it
     s = Scalar.from_value(5, dtype=dtypes.INT8, name="s_1")
@@ -4067,7 +4032,6 @@ def test_scalar_infix_expr_repr_auto():
     assert "<td>True</td>\n    <td>BOOL</td>" in html
 
 
-@pytest.mark.skipif("not pd")
 def test_inner_outer_repr_html(v):
     html_printer(v.inner(v), "v.inner(v)")
     assert repr_html(v.inner(v)) == (
@@ -4109,7 +4073,6 @@ def test_inner_outer_repr_html(v):
     )
 
 
-@pytest.mark.skipif("not pd")
 def test_inner_outer_repr(v):
     # XXX: hmm, having `(GrB_Matrix)` here isn't so pretty
     repr_printer(v.inner(v), "v.inner(v)")
@@ -4228,8 +4191,8 @@ def test_autocompute_html(A, B, v):
         '    <td rowspan="2" class="gb-info-name-cell"><pre>A<sub>1</sub> & A<sub>1</sub></pre></td>\n'
         "    <td><pre>nrows</pre></td>\n"
         "    <td><pre>ncols</pre></td>\n"
-        "    <td><pre>right_dtype</pre></td>\n"
         "    <td><pre>left_dtype</pre></td>\n"
+        "    <td><pre>right_dtype</pre></td>\n"
         "  </tr>\n"
         "  <tr>\n"
         "    <td>1</td>\n"
@@ -4539,7 +4502,6 @@ def test_autocompute_html(A, B, v):
     )
 
 
-@pytest.mark.skipif("not pd")
 def test_display_nan():
     v = Vector.from_coo([0, 1], [1.0, np.nan], size=3, name="v")
     repr_printer(v, "v")
@@ -4673,7 +4635,6 @@ def test_display_nan():
     )
 
 
-@pytest.mark.skipif("not pd")
 def test_large_iso():
     A = Matrix(int, nrows=2**60, ncols=2**60)
     A[:, :] << 1
@@ -4902,7 +4863,6 @@ def test_index_expr_matrix_html(A):
     )
 
 
-@pytest.mark.skipif("not pd")
 def test_scalar_as_vector():
     s = Scalar.from_value(5, is_cscalar=False)  # pragma: is_grbscalar
     v = s._as_vector()
@@ -5016,7 +4976,6 @@ def test_index_expr_autocompute(v):
     )
 
 
-@pytest.mark.skipif("not pd")
 def test_udt():
     record_dtype = np.dtype([("x", np.bool_), ("y", np.int64)], align=True)
     udt = dtypes.register_anonymous(record_dtype, "record_dtype")
@@ -5066,7 +5025,6 @@ def test_udt():
     )
 
 
-@pytest.mark.skipif("not pd")
 def test_empty():
     v = Vector(int, 0)
     repr_printer(v, "v")
@@ -5091,7 +5049,6 @@ def test_empty():
     )
 
 
-@pytest.mark.skipif("not pd")
 def test_vector_as_matrix():
     # Built iso with build_scalar, since the repr below names the format and
     # from_coo with equal values is not iso on SuiteSparse 10.5 (see
