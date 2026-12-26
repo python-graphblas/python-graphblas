@@ -53,6 +53,29 @@ A python-graphblas Matrix can be created from a NetworkX graph using ``gb.io.fro
 The dtype and weight label can be specified. A list of nodes can also be provided to only pull out a subset
 of the NetworkX graph.
 
+For an undirected graph, a self-loop contributes its weight once to the diagonal of the
+adjacency matrix. NetworkX counts both ends of the loop in the weighted degree. To get
+the weighted degrees, add the diagonal to the row sums. ``ewise_add`` keeps the row sums
+of nodes without self-loops. Isolated nodes have no stored entry in the result.
+
+.. code-block:: python
+
+    >>> import graphblas as gb
+    >>> import networkx as nx
+    >>> G = nx.Graph()
+    >>> G.add_weighted_edges_from([(0, 1, 2), (1, 1, 3)])
+    >>> A = gb.io.from_networkx(G, nodelist=[0, 1])
+    >>> A[1, 1].value
+    3
+    >>> row_sums = A.reduce_rowwise().new()
+    >>> row_sums[1].value
+    5
+    >>> degrees = row_sums.ewise_add(A.diag()).new()
+    >>> degrees[1].value
+    8
+    >>> degrees.to_dict() == dict(G.degree(weight="weight"))
+    True
+
 ``gb.io.to_networkx()`` goes the other direction for a square Matrix. It returns a DiGraph with a
 node for each index, including the indices with no edges. The values are stored in the edge
 attribute named by ``edge_attribute``: "weight" by default, or ``None`` to leave them out. A Matrix
