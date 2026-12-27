@@ -114,7 +114,21 @@ For example, a Matrix might be stored as 'csr' or 'csc' or 'bitmapr' or one of s
 These formats can be used to fine-tune algorithms in certain cases, but for the most part are safe to ignore.
 SuiteSparse:GraphBLAS has very good defaults which work for most use cases without any manual tuning.
 
-When manual tuning is required, look in the :ref:`api_reference` for details about the ``.ss`` namespace.
+The SuiteSparse backend exposes storage controls in the collection's ``.ss``
+namespace. For a matrix, ``A.ss.format`` reports the current storage format,
+while ``A.ss.config["format"]`` controls the row or column orientation:
+
+.. code-block:: python
+
+    import graphblas as gb
+
+    gb.init("suitesparse")
+    A = gb.Matrix.from_coo([0, 1], [0, 1], [2, 3], nrows=2, ncols=2)
+    print(A.ss.format)
+    A.ss.config["format"] = "by_col"
+
+Changing the orientation affects storage and leaves the matrix entries
+unchanged. The ``.ss`` namespace is specific to the SuiteSparse backend.
 
 Collection Methods
 ------------------
