@@ -71,8 +71,10 @@ html_theme_options = {
 html_show_sourcelink = False
 
 autodoc_member_order = "groupwise"
+# numpydoc lists __call__ by default, but it has no target in the operator docs.
+autodoc_default_options = {"exclude-members": "__call__"}
 
-numpydoc_show_class_members = False
+numpydoc_show_class_members = True
 numpydoc_show_inherited_class_members = False
 numpydoc_class_members_toctree = False
 
